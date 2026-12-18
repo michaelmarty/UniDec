@@ -30,10 +30,6 @@
  * charge contiguous.
  */
 
-/* Updates data in place; scratch must be a distinct length-element buffer. */
-void blur_it_UCCD(float *data, float *scratch, const int *upinds,
-                  const int *loinds, int length, float floor);
-
 void setup_blur_z_UCCD(int *zupind, int *zloind, const float *mzdat,
                        const float *zdat, int scan_length, float adductmass,
                        const float mzranges[4], const int size[3]);

@@ -19,6 +19,18 @@
 #include "udio.h"
 #include "udstruct.h"
 
+/* Updates data in place using a distinct length-element scratch buffer. */
+void blur_neighbors_in_place(float *data, float *scratch, const int *upinds,
+                             const int *loinds, int length, float floor);
+
+void charge_blur_neighbors(int *upper, int *lower, int index, int length, float mz,
+                           float z, float adductmass, const float mzranges[4],
+                           const int size[3]);
+
+void mass_blur_neighbors(int *upper, int *lower, int index, float mz, float z,
+                         float adductmass, const float mzranges[4],
+                         const int size[3], float molig);
+
 float extract_zcom(Config config, const float peak, const float *xvals, const float *yvals, const float *zvals, const int mlen, const int zlen, const float thresh);
 float extract_zmax(Config config, const float peak, const float *xvals, const float *yvals, const float *zvals, const int mlen, const int zlen, const float thresh);
 float charge_extract_switch(const Config config, const float peak, const float *xvals, const float *yvals, const float *zvals, const int mlen, const int zlen);

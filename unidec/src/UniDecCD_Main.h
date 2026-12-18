@@ -23,8 +23,6 @@
 //#include <fftw3.h>
 
 
-void blur_it_CD(float *output, const float *input, const int *upinds, const int *loinds, const int length, const float floor);
-
 void setup_blur_z(int *zupind, int *zloind, const float *mzdat, const float *zdat, const int lines, const float adductmass, const float mzranges[4], const int size[3]);
 
 void setup_blur_m(int *mupind, int *mloind, const float *mzdat, const float *zdat, const int lines, const float adductmass, const float mzranges[4], const int size[3], const float molig);

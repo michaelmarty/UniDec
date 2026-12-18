@@ -3,89 +3,16 @@
 //
 
 #include "UniDecCD_Main.h"
+#include "UD_charge.h"
 
-
-
-void blur_it_CD(float * output, const float * input, const int* upinds, const int *loinds, const int length, const float floor)
-{
-	// #pragma omp parallel for schedule(dynamic)
-	for (int i = 0; i < length; i++) {
-		const int lowindex = loinds[i];
-		const int uppindex = upinds[i];
-		float i1 = input[i];
-		float i2 = input[lowindex];
-		float i3 = input[uppindex];
-		if (floor > 0) {
-			// i1 = logf(clip_floor(i1, floor));
-			// i2 = logf(clip_floor(i2, floor));
-			// i3 = logf(clip_floor(i2, floor));
-			// i1 = logf(clip(i1, 0)+floor);
-			// i2 = logf(clip(i2, 0)+floor);
-			// i3 = logf(clip(i2, 0)+floor);
-			i1 = logf(i1 + floor);
-			i2 = logf(i2 + floor);
-			i3 = logf(i3 + floor);
-			// For some reason, this last one is best
-			// // Check for nan or inf
-			if (isnan(i1) || isinf(i1)) { i1 = 0; }
-			if (isnan(i2) || isinf(i2)) { i2 = 0; }
-			if (isnan(i3) || isinf(i3)) { i3 = 0; }
-
-			float newval = (i1 + i2 + i3) / 3.0f;
-			newval = expf(newval) - floor;
-			if (newval < 0) {
-				newval = 0;
-			}
-			output[i] = newval;
-		}
-		else {
-			const float ratio = fabsf(floor);
-			output[i] = (i1 + i2 * ratio + i3 * ratio) / 3.0f;
-		}
-	}
-}
 
 
 void setup_blur_z(int * zupind, int * zloind, const float *mzdat, const float *zdat, const int lines, const float adductmass, const float mzranges[4], const int size[3])
 {
 	#pragma omp parallel for schedule(dynamic)
 	for (int i = 0; i < lines; i++) {
-		const float mz = mzdat[i];
-		const float z = zdat[i];
-		const int zind = (int) (z - mzranges[2]);
-		const int zint = (int) z;
-		const float mass = calcmass(mz, zint, adductmass);
-
-		float uppermz = calcmz(mass, zint + 1, adductmass);
-
-		float lowermz = 0;
-		if (z - 1 != 0) {
-			lowermz = calcmz(mass, zint - 1, adductmass);
-		}
-
-		const int mzupind = (int) roundf((uppermz - mzranges[0]) / (mzranges[1] - mzranges[0]) * (float) (size[0] - 1));
-		if (z == mzranges[3] || mzupind < 0 || mzupind > size[0]) {
-			zupind[i] = i;
-		}
-		else
-		{
-			int newind = index2D(size[1], mzupind, zind + 1);
-			if (newind < 0) { newind = 0; }
-			if (newind >= lines) { newind = lines - 1; }
-			zupind[i] = newind;
-		}
-
-		const int mzloind = (int) roundf((lowermz - mzranges[0]) / (mzranges[1] - mzranges[0]) * (float) (size[0] - 1));
-		if (zind == 0 || mzloind < 0 || mzloind > size[0]) {
-			zloind[i] = i;
-		}
-		else
-		{
-			int newind = index2D(size[1], mzloind, zind - 1);
-			if (newind < 0) { newind = 0; }
-			if (newind >= lines) { newind = lines - 1; }
-			zloind[i] = newind;
-		}
+		charge_blur_neighbors(&zupind[i], &zloind[i], i, lines, mzdat[i], zdat[i],
+		                      adductmass, mzranges, size);
 	}
 }
 
@@ -94,38 +21,14 @@ void setup_blur_m(int* mupind, int* mloind, const float* mzdat, const float* zda
 {
 	#pragma omp parallel for schedule(dynamic)
 	for (int i = 0; i < lines; i++) {
-		const float mz = mzdat[i];
-		const float z = zdat[i];
-		const int zint = (int) z;
-		const int zind = (int) (z - mzranges[2]);
-		const float mass = calcmass(mz, zint, adductmass);
-
-		float uppermz = calcmz(mass+molig, zint, adductmass);
-		float lowermz = calcmz(mass-molig, zint, adductmass);
-
-		const int mzupind = (int)roundf((uppermz - mzranges[0]) / (mzranges[1] - mzranges[0]) * (float) (size[0] - 1));
-		if (mzupind < 0 || mzupind > size[0]) {
-			mupind[i] = i;
-		}
-		else
-		{
-			int newind = index2D(size[1], mzupind, zind);
-			if (newind < 0) { newind = 0; }
-			if (newind >= lines) { newind = lines - 1; }
-			mupind[i] = newind;
-		}
-
-		const int mzloind = (int)roundf((lowermz - mzranges[0]) / (mzranges[1] - mzranges[0]) * (float) (size[0] - 1));
-		if (mzloind < 0 || mzloind > size[0]) {
-			mloind[i] = i;
-		}
-		else
-		{
-			int newind = index2D(size[1], mzloind, zind);
-			if (newind < 0) { newind = 0; }
-			if (newind >= lines) { newind = lines - 1; }
-			mloind[i] = newind;
-		}
+		int upper, lower;
+		mass_blur_neighbors(&upper, &lower, i, mzdat[i], zdat[i], adductmass, mzranges, size, molig);
+		if (upper < 0) { upper = 0; }
+		if (upper >= lines) { upper = lines - 1; }
+		if (lower < 0) { lower = 0; }
+		if (lower >= lines) { lower = lines - 1; }
+		mupind[i] = upper;
+		mloind[i] = lower;
 	}
 }
 
@@ -362,13 +265,11 @@ int run_unidec_CD(int argc, char* argv[], Config config) {
 		}
 		// Apply charge smoothing
 		if (config.zsig!=0) {
-			blur_it_CD(newblur, blur, zupind, zloind, lines, config.zsig*maxint);
-			memcpy(blur, newblur, matsize);
+			blur_neighbors_in_place(blur, newblur, zupind, zloind, lines, config.zsig * maxint);
 		}
 		// Apply mass smoothing
 		if (config.msig != 0) {
-			blur_it_CD(newblur, blur, mupind, mloind, lines, config.msig*maxint);
-			memcpy(blur, newblur, matsize);
+			blur_neighbors_in_place(blur, newblur, mupind, mloind, lines, config.msig * maxint);
 		}
 
 		// Richardson Lucy

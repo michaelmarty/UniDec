@@ -5,6 +5,7 @@
  */
 
 #include "UCCD_Main.h"
+#include "UD_charge.h"
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -262,39 +263,6 @@ static float periodic_scan_peak_UCCD(const int length, const int index,
 }
 
 
-void blur_it_UCCD(float * restrict data, float * restrict scratch,
-                  const int * restrict upinds, const int * restrict loinds,
-                  const int length, const float floor)
-{
-    if (floor > 0) {
-#pragma omp simd
-        for (int i = 0; i < length; i++) {
-            float value = logf(data[i] + floor);
-            if (isnan(value) || isinf(value)) { value = 0; }
-            scratch[i] = value;
-        }
-        /* All logs are complete. Keep scratch immutable while gathering
-         * neighbors; writing results into it would corrupt later reads. */
-#pragma omp simd
-        for (int i = 0; i < length; i++) {
-            const float i1 = scratch[i];
-            const float i2 = scratch[loinds[i]];
-            const float i3 = scratch[upinds[i]];
-            const float newval = expf((i1 + i2 + i3) / 3.0f) - floor;
-            data[i] = newval > 0 ? newval : 0;
-        }
-    } else {
-        const float ratio = fabsf(floor);
-#pragma omp simd
-        for (int i = 0; i < length; i++) {
-            scratch[i] = (data[i] + data[loinds[i]] * ratio +
-                          data[upinds[i]] * ratio) / 3.0f;
-        }
-        memcpy(data, scratch, (size_t)length * sizeof(float));
-    }
-}
-
-
 static void softargmax_scan_UCCD(float *blur, float *scratch,
                                  const int lengthmz, const int numz,
                                  const float beta)
@@ -360,35 +328,8 @@ void setup_blur_z_UCCD(int *zupind, int *zloind, const float *mzdat,
 {
     #pragma omp parallel for schedule(static) if(scan_length >= UCCD_OMP_MIN_LENGTH)
     for (int i = 0; i < scan_length; i++) {
-        const float mz = mzdat[i];
-        const float z = zdat[i];
-        const int zind = (int)(z - mzranges[2]);
-        const int zint = (int)z;
-        const float mass = calcmass(mz, zint, adductmass);
-        const float uppermz = calcmz(mass, zint + 1, adductmass);
-        const float lowermz = zint != 1 ? calcmz(mass, zint - 1, adductmass) : 0;
-
-        const int mzupind = (int)roundf((uppermz - mzranges[0]) /
-                            (mzranges[1] - mzranges[0]) * (float)(size[0] - 1));
-        if (z == mzranges[3] || mzupind < 0 || mzupind >= size[0]) {
-            zupind[i] = i;
-        } else {
-            int newind = index2D(size[1], mzupind, zind + 1);
-            if (newind < 0) { newind = 0; }
-            if (newind >= scan_length) { newind = scan_length - 1; }
-            zupind[i] = newind;
-        }
-
-        const int mzloind = (int)roundf((lowermz - mzranges[0]) /
-                            (mzranges[1] - mzranges[0]) * (float)(size[0] - 1));
-        if (zind == 0 || mzloind < 0 || mzloind >= size[0]) {
-            zloind[i] = i;
-        } else {
-            int newind = index2D(size[1], mzloind, zind - 1);
-            if (newind < 0) { newind = 0; }
-            if (newind >= scan_length) { newind = scan_length - 1; }
-            zloind[i] = newind;
-        }
+        charge_blur_neighbors(&zupind[i], &zloind[i], i, scan_length, mzdat[i], zdat[i],
+                              adductmass, mzranges, size);
     }
 }
 
@@ -400,28 +341,8 @@ void setup_blur_m_UCCD(int *mupind, int *mloind, const float *mzdat,
 {
     #pragma omp parallel for schedule(static) if(scan_length >= UCCD_OMP_MIN_LENGTH)
     for (int i = 0; i < scan_length; i++) {
-        const float mz = mzdat[i];
-        const int zint = (int)zdat[i];
-        const int zind = (int)(zdat[i] - mzranges[2]);
-        const float mass = calcmass(mz, zint, adductmass);
-        const float uppermz = calcmz(mass + molig, zint, adductmass);
-        const float lowermz = calcmz(mass - molig, zint, adductmass);
-
-        const int mzupind = (int)roundf((uppermz - mzranges[0]) /
-                            (mzranges[1] - mzranges[0]) * (float)(size[0] - 1));
-        if (mzupind < 0 || mzupind >= size[0]) {
-            mupind[i] = i;
-        } else {
-            mupind[i] = index2D(size[1], mzupind, zind);
-        }
-
-        const int mzloind = (int)roundf((lowermz - mzranges[0]) /
-                            (mzranges[1] - mzranges[0]) * (float)(size[0] - 1));
-        if (mzloind < 0 || mzloind >= size[0]) {
-            mloind[i] = i;
-        } else {
-            mloind[i] = index2D(size[1], mzloind, zind);
-        }
+        mass_blur_neighbors(&mupind[i], &mloind[i], i, mzdat[i], zdat[i],
+                            adductmass, mzranges, size, molig);
     }
 }
 
@@ -904,12 +825,12 @@ int run_unidec_UCCD(int argc, char *argv[], Config config)
                 const int offset = scan * scan_length;
                 float *const scratch = newblur + offset;
                 if (config.zsig != 0) {
-                    blur_it_UCCD(blur + offset, scratch, zupind, zloind,
-                                 scan_length, config.zsig * dmax);
+                    blur_neighbors_in_place(blur + offset, scratch, zupind, zloind,
+                                            scan_length, config.zsig * dmax);
                 }
                 if (config.msig != 0) {
-                    blur_it_UCCD(blur + offset, scratch, mupind, mloind,
-                                 scan_length, config.msig * dmax);
+                    blur_neighbors_in_place(blur + offset, scratch, mupind, mloind,
+                                            scan_length, config.msig * dmax);
                 }
             }
         }

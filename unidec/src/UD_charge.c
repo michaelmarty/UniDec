@@ -3,6 +3,105 @@
 //
 
 #include "UD_charge.h"
+#include <stdint.h>
+
+void blur_neighbors_in_place(float *restrict data, float *restrict scratch,
+                             const int *restrict upinds, const int *restrict loinds,
+                             const int length, const float floor)
+{
+	if (floor > 0) {
+		#pragma omp simd
+		for (int i = 0; i < length; i++) {
+			const float value = logf(data[i] + floor);
+			scratch[i] = isnan(value) || isinf(value) ? 0 : value;
+		}
+		/* Keep the cached logs in scratch until all neighbor reads are complete. */
+		#pragma omp simd
+		for (int i = 0; i < length; i++) {
+			const float center = scratch[i];
+			const float lower = scratch[loinds[i]];
+			const float upper = scratch[upinds[i]];
+			const float value = expf((center + lower + upper) / 3.0f) - floor;
+			data[i] = value > 0 ? value : 0;
+		}
+	} else {
+		const float ratio = fabsf(floor);
+		#pragma omp simd
+		for (int i = 0; i < length; i++) {
+			scratch[i] = (data[i] + data[loinds[i]] * ratio + data[upinds[i]] * ratio) / 3.0f;
+		}
+		memcpy(data, scratch, (size_t)length * sizeof(float));
+	}
+}
+
+static float blur_mz_bin(const float mz, const float mz_start, const float mz_span,
+                         const int mz_count)
+{
+	return roundf((mz - mz_start) / mz_span * (float)(mz_count - 1));
+}
+
+static int charge_blur_index(const float bin, const int mz_count, const int charge_count,
+                             const int charge_index, const int index, const int length)
+{
+	if (!(bin >= 0 && bin < (double)mz_count)) { return index; }
+	const int64_t neighbor = (int64_t)charge_count * (int)bin + charge_index;
+	if (neighbor < 0) { return 0; }
+	if (neighbor >= length) { return length - 1; }
+	return (int)neighbor;
+}
+
+void charge_blur_neighbors(int *upper, int *lower, const int index, const int length,
+                           const float mz, const float z, const float adductmass,
+                           const float mzranges[4], const int size[3])
+{
+	*upper = index;
+	*lower = index;
+	const float mz_span = mzranges[1] - mzranges[0];
+	if (mz_span == 0) { return; }
+
+	const int charge = (int)z;
+	const int charge_index = (int)(z - mzranges[2]);
+	const float mass = calcmass(mz, charge, adductmass);
+	if (z != mzranges[3] && charge != -1) {
+		const float upper_mz = calcmz(mass, charge + 1, adductmass);
+		const float bin = blur_mz_bin(upper_mz, mzranges[0], mz_span, size[0]);
+		*upper = charge_blur_index(bin, size[0], size[1], charge_index + 1, index, length);
+	}
+	if (charge_index != 0 && charge != 1) {
+		const float lower_mz = calcmz(mass, charge - 1, adductmass);
+		const float bin = blur_mz_bin(lower_mz, mzranges[0], mz_span, size[0]);
+		*lower = charge_blur_index(bin, size[0], size[1], charge_index - 1, index, length);
+	}
+}
+
+static int mass_blur_index(const float mz, const float mz_start, const float mz_span,
+                           const int size[3], const int charge_index, const int index)
+{
+	const float bin = blur_mz_bin(mz, mz_start, mz_span, size[0]);
+	if (bin >= 0 && bin < (double)size[0]) {
+		return index2D(size[1], (int)bin, charge_index);
+	}
+	return index;
+}
+
+void mass_blur_neighbors(int *upper, int *lower, const int index, const float mz,
+                         const float z, const float adductmass, const float mzranges[4],
+                         const int size[3], const float molig)
+{
+	const float mz_span = mzranges[1] - mzranges[0];
+	const int charge = (int)z;
+	if (mz_span == 0 || charge == 0) {
+		*upper = index;
+		*lower = index;
+		return;
+	}
+	const int charge_index = (int)(z - mzranges[2]);
+	const float mass = calcmass(mz, charge, adductmass);
+	const float upper_mz = calcmz(mass + molig, charge, adductmass);
+	const float lower_mz = calcmz(mass - molig, charge, adductmass);
+	*upper = mass_blur_index(upper_mz, mzranges[0], mz_span, size, charge_index, index);
+	*lower = mass_blur_index(lower_mz, mzranges[0], mz_span, size, charge_index, index);
+}
 
 void z_slice(const float *ivals, const int mindex, float *zdat, const int zlen, const float thresh)
 {
