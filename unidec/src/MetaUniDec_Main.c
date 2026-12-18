@@ -14,7 +14,7 @@ static int min_int(const int a, const int b) { return a < b ? a : b; }
 
 static int can_parallel_fast_decon(const Config config, const int num) {
 #ifdef _OPENMP
-	return num > 1 && config.rawflag > 1 && config.manualflag == 0 && config.doubledec == 0 &&
+	return num > 1 && config.meta_fast && config.manualflag == 0 && config.doubledec == 0 &&
 		omp_get_max_threads() > 1;
 #else
 	return 0;
@@ -58,7 +58,7 @@ static int run_parallel_fast_decon(Config config, const int num, const int print
 			if (print_spectra) { printf("Spectrum %d/%d\n", spectrum + 1, num); }
 			configs[j] = config;
 			configs[j].silent = 1;
-			configs[j].metamode = spectrum;
+			configs[j].active_index = spectrum;
 			inputs[j] = InitInputs();
 			decons[j] = InitDecon();
 			ReadInputs(&configs[j], &inputs[j]);
@@ -99,7 +99,7 @@ static int run_parallel_fast_decon(Config config, const int num, const int print
 						for (int offset = 0; offset < batch_count; offset++) {
 							const int j = (scan_start + offset) % batch_count;
 							int state = 0;
-							#pragma omp atomic read
+							#pragma omp atomic read acquire
 							state = states[j];
 							if (state == 1) {
 								WriteDecon(configs[j], &decons[j], &inputs[j]);
@@ -128,7 +128,7 @@ static int run_parallel_fast_decon(Config config, const int num, const int print
 						const double start = omp_get_wtime();
 						run_unidec_core(configs[j], inputs[j], &decons[j], 0);
 						elapsed[j] = omp_get_wtime() - start;
-						#pragma omp atomic write
+						#pragma omp atomic write release
 						states[j] = 1;
 					}
 				}
@@ -161,12 +161,6 @@ static int run_parallel_fast_decon(Config config, const int num, const int print
 #endif
 }
 
-static int full_output_rawflag(const int rawflag) {
-	if (rawflag == 2) { return 0; }
-	if (rawflag == 3) { return 1; }
-	return rawflag;
-}
-
 static int has_full_decon_outputs(const hid_t file_id, const int num) {
 	char path[1024];
 	const char* datasets[] = { "mz_grid", "mass_grid", "charge_data" };
@@ -184,12 +178,12 @@ static int ensure_full_decon_outputs(int argc, char* argv[], Config config, cons
 	const char* reason) {
 	if (has_full_decon_outputs(config.file_id, num)) { return 1; }
 
-	config.rawflag = full_output_rawflag(config.rawflag);
+	config.meta_fast = 0;
 	config.silent = 1;
 	printf("Full per-spectrum outputs are required for %s; generating them now.\n", reason);
 	for (int i = 0; i < num; i++) {
 		printf("Spectrum %d/%d\n", i + 1, num);
-		config.metamode = i;
+		config.active_index = i;
 		run_unidec(argc, argv, config);
 	}
 
@@ -228,11 +222,11 @@ int run_metaunidec(int argc, char* argv[], Config config) {
 		else if (strcmp(argv[2], "-scanpeaks") == 0) { mode = 10; }
 	}
 
-	// Charge extraction during -all needs the grids omitted by Fast Profile and
-	// Fast Centroid. Generate them in the first pass instead of deconvolving twice.
-	if (mode == 4 && (config.exchoice == 6 || config.exchoice == 7) && config.rawflag > 1) {
+	// Charge extraction during -all needs the grids omitted by fast output.
+	// Generate them in the first pass instead of deconvolving twice.
+	if (mode == 4 && (config.exchoice == 6 || config.exchoice == 7) && config.meta_fast) {
 		printf("Full per-spectrum outputs are required for charge extraction; generating them now.\n");
-		config.rawflag = full_output_rawflag(config.rawflag);
+		config.meta_fast = 0;
 	}
 
 	if (mode == 1 || mode == 2 || mode == 4 || mode==0)
@@ -243,7 +237,7 @@ int run_metaunidec(int argc, char* argv[], Config config) {
 			for (int i = 0; i < num; i++) {
 				printf("Spectrum %d/%d\n", i + 1, num);
 				config.silent = 1;
-				config.metamode = i;
+				config.active_index = i;
 				process_data(argc, argv, config);
 			}
 			used_parallel_decon = run_parallel_fast_decon(config, num, 0);
@@ -262,7 +256,7 @@ int run_metaunidec(int argc, char* argv[], Config config) {
 				// generate per-spectrum peak products later when requested.
 				config.silent = 1;
 				// Run either deconvolution or processing
-				config.metamode = i;
+				config.active_index = i;
 				if (mode == 1)
 				{
 					//printf("Deconvolving\n");

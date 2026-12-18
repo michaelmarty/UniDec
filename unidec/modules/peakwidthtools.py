@@ -232,7 +232,7 @@ class PeakTools2d(wx.Dialog):
         self.fitmid = 0
         self.fitsig = 0
 
-    def initialize_interface(self, data3, data2, config):
+    def initialize_interface(self, data3, data2, config, width_field="dtsig"):
         """
         Initialize the parameters, create the interface, plot the initial data.
         :param data3: 2D IM-MS data
@@ -247,6 +247,7 @@ class PeakTools2d(wx.Dialog):
         self.data = data2
 
         self.config = config
+        self.width_field = width_field
         self.psfun = config.psfun
 
         if self.config.imflag ==1:
@@ -348,7 +349,7 @@ class PeakTools2d(wx.Dialog):
         :return: None
         """
         self.config.mzsig = simp_string_to_value(self.outmzsig.GetValue())
-        self.config.dtsig = simp_string_to_value(self.outdtsig.GetValue())
+        setattr(self.config, self.width_field, simp_string_to_value(self.outdtsig.GetValue()))
         self.config.psfun = self.ctlpsfun.GetSelection()
         self.Destroy()
         self.EndModal(wx.ID_OK)
@@ -381,7 +382,7 @@ class PeakTools2d(wx.Dialog):
             if self.outdtsig.GetValue() != "":
                 self.ctlsigguess.SetValue(self.outdtsig.GetValue())
             else:
-                self.ctlsigguess.SetValue(str(self.config.dtsig))
+                self.ctlsigguess.SetValue(str(getattr(self.config, self.width_field)))
             self.ctlpsfun.SetSelection(0)
         else:
             self.ctlpsfun.SetSelection(int(self.psfun))
@@ -401,7 +402,7 @@ class PeakTools2d(wx.Dialog):
         if self.flipflag == 0:
             self.ctlsigguess.SetValue(str(self.config.mzsig))
         else:
-            self.ctlsigguess.SetValue(str(self.config.dtsig))
+            self.ctlsigguess.SetValue(str(getattr(self.config, self.width_field)))
         newmin = np.amin(self.data[:, 0])
         newmax = np.amax(self.data[:, 0])
         boo1 = np.logical_and(self.data[:, 0] < newmax, self.data[:, 0] > newmin)

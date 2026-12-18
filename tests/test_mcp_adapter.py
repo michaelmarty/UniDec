@@ -1,12 +1,17 @@
+import runpy
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from subprocess import CompletedProcess
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import DEFAULT, Mock, patch
 
+from unidec import mcp_server
 from unidec.mcp_server import (
     build_parser,
+    create_server,
+    main,
     register_collection_tools,
     register_tools,
     register_unichrom_tools,
@@ -310,6 +315,150 @@ class TestMCPAdapter(unittest.TestCase):
             ]).mode,
             "unichrom",
         )
+
+    def test_direct_module_entry_point_dispatches_to_cli(self):
+        with patch("sys.argv", [mcp_server.__file__, "--help"]), redirect_stdout(StringIO()) as output:
+            with self.assertRaises(SystemExit) as result:
+                runpy.run_path(mcp_server.__file__, run_name="__main__")
+
+        self.assertEqual(result.exception.code, 0)
+        self.assertIn("--input-root", output.getvalue())
+        self.assertIn("--working-directory", output.getvalue())
+
+    def test_cli_routes_each_mode_and_starts_stdio_server(self):
+        roots = {"working_directory": "work", "allowed_input_roots": ["first", "second"]}
+        for mode in ("ms", "imms", "cdms", "metaunidec", "unichrom"):
+            with self.subTest(mode=mode), \
+                    patch.multiple("unidec.mcp_server", UniDecSession=DEFAULT,
+                                   UniDecCDSessionEngineAdapter=DEFAULT, GuiAgentBridgeClient=DEFAULT,
+                                   create_server=DEFAULT) as startup, \
+                    patch("unidec.modules.IMEng.UniDecIM") as im_engine, \
+                    patch("unidec.modules.CDEng.UniDecCD") as cd_engine, \
+                    patch("unidec.meta_session.MetaUniDecCollectionSession") as meta_session, \
+                    patch("unidec.unichrom_session.UniChromSession") as chrom_session:
+                argv = ["--input-root", "first", "--input-root", "second", "--working-directory", "work"]
+                if mode == "ms":
+                    argv += ["--gui-bridge-file", "bridge.json"]
+                else:
+                    argv += ["--mode", mode]
+                main(argv)
+
+                engine = adapter = bridge = None
+                if mode == "ms":
+                    startup["GuiAgentBridgeClient"].assert_called_once_with("bridge.json")
+                    bridge = startup["GuiAgentBridgeClient"].return_value
+                else:
+                    startup["GuiAgentBridgeClient"].assert_not_called()
+                if mode == "imms":
+                    im_engine.assert_called_once_with(ignore_args=True, silent=True)
+                    engine = im_engine.return_value
+                else:
+                    im_engine.assert_not_called()
+                if mode == "cdms":
+                    cd_engine.assert_called_once_with()
+                    engine = cd_engine.return_value
+                    startup["UniDecCDSessionEngineAdapter"].assert_called_once_with(engine)
+                    adapter = startup["UniDecCDSessionEngineAdapter"].return_value
+                else:
+                    cd_engine.assert_not_called()
+                    startup["UniDecCDSessionEngineAdapter"].assert_not_called()
+
+                constructors = {
+                    "ms": startup["UniDecSession"],
+                    "metaunidec": meta_session,
+                    "unichrom": chrom_session,
+                }
+                session_mode = mode if mode in constructors else "ms"
+                for name, constructor in constructors.items():
+                    if name == session_mode:
+                        kwargs = {"engine": engine, "engine_adapter": adapter} if name == "ms" else {}
+                        constructor.assert_called_once_with(**roots, **kwargs)
+                    else:
+                        constructor.assert_not_called()
+                create = startup["create_server"]
+                create.assert_called_once_with(
+                    constructors[session_mode].return_value, gui_bridge=bridge,
+                    collection=mode == "metaunidec", unichrom=mode == "unichrom", uccd=False,
+                )
+                create.return_value.run.assert_called_once_with(transport="stdio")
+
+    def test_create_server_registers_tools_for_each_session_type(self):
+        cases = (
+            ({}, EXPECTED_TOOLS),
+            ({"gui_bridge": FakeSession()}, EXPECTED_TOOLS | GUI_TOOLS),
+            ({"collection": True}, COLLECTION_TOOLS),
+            ({"unichrom": True}, UNICHROM_TOOLS),
+            ({"uccd": True}, {"get_parameters", "set_parameters"}),
+        )
+        for options, expected in cases:
+            with self.subTest(options=options):
+                server = FakeServer()
+                fast_mcp = Mock(return_value=server)
+                sdk = {
+                    "mcp.server.fastmcp": SimpleNamespace(FastMCP=fast_mcp),
+                    "mcp.types": SimpleNamespace(ToolAnnotations=dict),
+                }
+                with patch.dict("sys.modules", sdk):
+                    self.assertIs(create_server(self.session, **options), server)
+                args, kwargs = fast_mcp.call_args
+                self.assertEqual(args, ("UniDec",))
+                self.assertTrue(kwargs["instructions"])
+                self.assertEqual(set(server.tools), expected)
+
+    def test_create_server_reports_missing_optional_dependency(self):
+        with patch.dict("sys.modules", {"mcp.server.fastmcp": None}):
+            with self.assertRaisesRegex(RuntimeError, "requires the optional agent dependencies") as error:
+                create_server(self.session)
+        self.assertIsInstance(error.exception.__cause__, ImportError)
+        self.assertIn(".[agent]", str(error.exception))
+
+    def test_imms_cli_exposes_and_validates_calibration_tools(self):
+        server = FakeServer()
+        server.run = Mock()
+        sdk = {
+            "mcp.server.fastmcp": SimpleNamespace(FastMCP=lambda *args, **kwargs: server),
+            "mcp.types": SimpleNamespace(ToolAnnotations=lambda **kwargs: kwargs),
+        }
+        with tempfile.TemporaryDirectory(prefix="unidec-im-mcp-") as directory:
+            with patch.dict("sys.modules", sdk), redirect_stderr(StringIO()):
+                main(["--mode", "imms", "--input-root", directory, "--working-directory", directory])
+            server.run.assert_called_once_with(transport="stdio")
+            get_parameters = server.tools["get_parameters"][0]
+            set_parameters = server.tools["set_parameters"][0]
+            self.assertEqual(get_parameters(["twaveflag"])["schema"]["tnaught"]["text_key"], "tnaught")
+            failed = set_parameters({"twaveflag": 5})
+            self.assertEqual(failed["error"]["code"], "invalid_parameters")
+            self.assertIn("tcal4", failed["error"]["message"])
+            settings = {"twaveflag": 5, "tcal3": 0, "tcal4": 0.004, "edc": 0}
+            result = set_parameters(settings)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(get_parameters(list(settings))["values"], settings)
+
+    def test_uccd_cli_exposes_live_parameter_tools(self):
+        server = FakeServer()
+        server.run = Mock()
+        sdk = {
+            "mcp.server.fastmcp": SimpleNamespace(FastMCP=lambda *args, **kwargs: server),
+            "mcp.types": SimpleNamespace(ToolAnnotations=lambda **kwargs: kwargs),
+        }
+        with tempfile.TemporaryDirectory(prefix="unidec-uccd-mcp-") as directory:
+            with patch.dict("sys.modules", sdk), redirect_stderr(StringIO()):
+                main(["--mode", "uccd", "--input-root", directory, "--working-directory", directory])
+            server.run.assert_called_once_with(transport="stdio")
+            self.assertEqual(set(server.tools), {"get_parameters", "set_parameters"})
+
+            get_parameters = server.tools["get_parameters"][0]
+            set_parameters = server.tools["set_parameters"][0]
+            initial = get_parameters(["HTtimepad", "htbit"])
+            self.assertIn("demultiplexmode", initial["schema"])
+            self.assertEqual(initial["values"], {"HTtimepad": 0, "htbit": "3"})
+            result = set_parameters({"HTtimepad": 2, "demultiplexmode": "MRS"})
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["state"]["mode"], "uccd")
+            failed = set_parameters({"HTtimepad": 4, "demultiplexmode": "invalid"})
+            self.assertEqual(failed["error"]["code"], "invalid_parameters")
+            self.assertEqual(get_parameters(["HTtimepad", "demultiplexmode"])["values"],
+                             {"HTtimepad": 2.0, "demultiplexmode": "MRS"})
 
 
 if __name__ == "__main__":

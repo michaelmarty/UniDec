@@ -306,6 +306,30 @@ finally:
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_isodec_adduct_mass_stays_independent(self):
+        from types import SimpleNamespace
+
+        from unidec.IsoDecGUI import IsoDecPres
+        from unidec.modules.unidecstructure import UniDecConfig
+
+        config = UniDecConfig()
+        config.adductmass = 1.007276467
+        config.idconfig.adductmass = 22.989
+        pres = IsoDecPres.__new__(IsoDecPres)
+        pres.eng = SimpleNamespace(config=config)
+        pres.isodeceng = SimpleNamespace(config=None)
+
+        pres.translate_config()
+        self.assertIs(pres.isodeceng.config, config.idconfig)
+        self.assertEqual((config.adductmass, config.idconfig.adductmass), (1.007276467, 22.989))
+
+        config.polarity = "Negative"
+        pres.match_isodec_adduct_polarity()
+        self.assertEqual((config.adductmass, config.idconfig.adductmass), (1.007276467, -22.989))
+        config.polarity = "Positive"
+        pres.match_isodec_adduct_polarity()
+        self.assertEqual(config.idconfig.adductmass, 22.989)
+
     def test_brute_force_uses_prepared_centroids(self):
         from contextlib import redirect_stdout
         from io import StringIO

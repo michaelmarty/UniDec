@@ -65,7 +65,7 @@ else:
 
 hiddenimports = [
     "scipy.special._ufuncs_cxx", "scipy.linalg.cython_blas", "scipy.linalg.cython_lapack",
-    "scipy.special.cython_special", "pubsub.core", "matplotlib.backends.backend_ps",
+    "scipy.special.cython_special", "matplotlib.backends.backend_ps",
     "matplotlib.backends.backend_pdf", "pycparser",
 ]
 excluded_optional_visualization_packages = [

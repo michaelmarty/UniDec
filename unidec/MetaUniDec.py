@@ -4,7 +4,6 @@ import numpy as np
 import time
 import os
 #
-from pubsub import pub
 
 import unidec.tools as ud
 from unidec.modules import miscwindows
@@ -638,7 +637,7 @@ class MetaUniDecBase(UniDecPres):
         PlotAnimations.AnimationWindow(self.view, newgrid, self.eng.config, yvals=self.eng.data.var1)
 
     def ensure_full_outputs_for_visualization(self):
-        if self.eng.config.rawflag <= 1:
+        if not self.eng.config.meta_fast:
             return True
 
         self.view.SetStatusText("Generating charge-resolved outputs...", number=5)
@@ -858,8 +857,6 @@ class UniDecApp(MetaUniDecBase):
         """
         from unidec.metaunidec import mudeng, mudview
 
-        pub.subscribe(self.on_get_mzlimits, 'mzlimits')
-        pub.subscribe(self.on_left_click, 'left_click')
 
         self.eng = mudeng.MetaUniDec()
 
@@ -1122,7 +1119,7 @@ class UniDecApp(MetaUniDecBase):
 
     def on_left_click(self, xpos, ypos):
         """
-        Triggered by pubsub from plot windows.
+        Handle a left click on the spectrum plot.
         Gets a m/z peak near the click, stores it, and waits for another click.
         When two clicks has been performed, it tries to calculate the mass from their m/z value.
         Manual Test - Passed
@@ -1307,14 +1304,11 @@ class UniDecApp(MetaUniDecBase):
             self.new_file(path)
 
     def new_file(self, path):
-        """
-        Tested
-        :param path:
-        :return:
-        """
-        # self.import_config()
+        """Create an empty HDF5 project using the current GUI settings."""
+        self.view.controls.export_gui_to_config()
         self.view.clear_plots()
         self.eng.data.new_file(path)
+        self.eng.config.write_hdf5(path)
         self.open_file(path)
 
     def on_paste_spectrum(self, e=None):
@@ -1488,42 +1482,6 @@ class UniDecApp(MetaUniDecBase):
             self.view.SetStatusText("Batch Running and Extracting...", number=5)
             self.eng.batch_run_unidec(paths)
             self.view.SetStatusText("Batch Extract Done", number=5)
-
-    def remake_mainwindow(self, tabbed=None):
-        """
-        Tested
-        :param tabbed:
-        :return:
-        """
-        from unidec.metaunidec import mudview
-
-        iconfile = self.view.icon_path
-        wx.GetApp().Yield()
-        self.view.on_exit()
-        self.view = []
-        self.view = mudview.Mainwindow(self, "MetaUniDec", self.eng.config, iconfile=iconfile, tabbed=tabbed)
-        self.view.Show()
-        self.view.import_config_to_gui()
-
-    def on_flip_tabbed(self, e=None):
-        """
-        Flips between tabbed plots and a single window of plots - Tested
-        :param e: wx Event or anything (will flip if not 0)
-        :return: None
-        """
-        if e != 0:
-            tabbed = (self.view.tabbed + 1) % 2
-        else:
-            tabbed = self.view.tabbed
-        self.remake_mainwindow(tabbed=tabbed)
-        try:
-            self.on_replot(e)
-        except Exception as exc:
-            print("Failed to replot when making window:", exc)
-        if self.view.tabbed == 1:
-            print("Tabbed Mode")
-        elif self.view.tabbed == 0:
-            print("Single Plot Window Mode")
 
     def on_getting_started(self, e=None):
         helpDlg = HelpDlg(1)

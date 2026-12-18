@@ -47,8 +47,8 @@ void blur_it_hybrid1(const IntraDecon *intra, int lengthmz, int numz, float * ne
 void blur_it_hybrid2(const IntraDecon *intra, int lengthmz, int numz, float * newblur, const float * blur,
                      float zerolog);
 
-void blur_baseline(float *baseline, int lengthmz, const float *dataMZ, float mzsig, int mult,
-                   int filterwidth);
+UDCORE_EXPORTS void blur_baseline(float *baseline, int lengthmz, const float *dataMZ, float mzsig,
+                                  int mult, int filterwidth);
 
 void midblur_baseline(float *baseline, int lengthmz, const float *dataMZ, float mzsig, int mult);
 

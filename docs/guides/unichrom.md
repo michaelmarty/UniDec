@@ -8,7 +8,7 @@ Pass a raw source such as a multi-scan mzML file or an importer-supported vendor
 
 `create_time_windows(width, start=None, end=None)` averages scans into regular windows in the importer's time units, minutes for mzML. Use finite positive widths. Supply both optional bounds or omit both to use the chromatogram's range. The bounds select window start times. Each window requests a full interval of length `width`, so the last interval can extend past the specified `end`. Creating windows replaces the spectra in the managed project and makes previous results stale. Each numbered spectrum in `/ms_dataset` stores an `(N, 2)` m/z and intensity array in `raw_data` and attributes such as `timemid` and `scanstart`.
 
-Use `run("all")` after window creation. It preprocesses the window spectra, runs native deconvolution, and extracts aggregate mass peaks. After changing window settings, call `create_time_windows` again to rebuild the spectra. Set `dtsig=0` for independent window deconvolution. A positive `dtsig` selects coupled chromatographic deconvolution. Its aggregate grids and extracts use the same project structure, while charge-resolved per-window outputs are unavailable in that mode.
+Use `run("all")` after window creation. It preprocesses the window spectra, runs native deconvolution, and extracts aggregate mass peaks. After changing window settings, call `create_time_windows` again to rebuild the spectra. Set `chromsig=0` for independent window deconvolution. A positive `chromsig` selects coupled chromatographic deconvolution. Its aggregate grids and extracts use the same project structure, while charge-resolved per-window outputs are unavailable in that mode.
 
 Coupled deconvolution uses the UniDec charge and mass blur settings (`zzsig`
 and `msig`) on both common and per-scan m/z axes.
@@ -82,7 +82,7 @@ with TemporaryDirectory() as directory:
         assert windows["state"]["chromatogram"]["window_count"] == 2
         require_ok(session.set_parameters({
             "startz": 5, "endz": 50, "masslb": 10000, "massub": 250000,
-            "mzbins": 1, "dtsig": 0,
+            "mzbins": 1, "chromsig": 0,
         }))
         require_ok(session.run())
         results = require_ok(session.get_results(max_peaks=5))["results"]

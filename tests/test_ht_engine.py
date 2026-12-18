@@ -1,5 +1,7 @@
 import unittest
 import zlib
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -8,6 +10,60 @@ import numpy as np
 import scipy.fft as fft
 
 from unidec.modules.HTEng import HTEng
+from unidec.modules.unidecstructure import UniDecConfig
+
+
+class TestHTAcquisitionSettings(unittest.TestCase):
+    def setUp(self):
+        self.engine = HTEng.__new__(HTEng)
+        self.engine.config = UniDecConfig()
+
+    def test_filename_sets_cycle_signed_sequence_and_frequency_range(self):
+        config = self.engine.config
+        config.HTtimepad = 5
+        path = Path("cyc9_bit8", "sample_cyc4_bit-4_frange_12.5_42.75_data.raw")
+
+        self.engine.parse_file_name(path)
+
+        self.assertEqual(config.HTcycletime, 4.0)
+        self.assertEqual(config.htbit, -4)
+        self.assertEqual(config.htseq, "111011001010000")
+        self.assertEqual((config.FTstart, config.FTend), (12.5, 42.75))
+        self.assertEqual(config.HTtimepad, 5)
+
+    def test_unknown_bit_falls_back_and_invalid_frequencies_preserve_settings(self):
+        config = self.engine.config
+        config.FTstart, config.FTend = 5.0, 50.0
+        output = StringIO()
+
+        with redirect_stdout(output):
+            self.engine.parse_file_name("sample_bit9_frange_bad_invalid_data.raw")
+
+        self.assertEqual((config.htbit, config.htseq), (3, "1110100"))
+        self.assertEqual((config.FTstart, config.FTend), (5.0, 50.0))
+        self.assertIn("Using 3 bit sequence", output.getvalue())
+        self.assertIn("Error setting FTstart", output.getvalue())
+        self.assertIn("Error setting FTend", output.getvalue())
+
+    def test_cycle_time_from_periodic_tic_and_compressed_scan_width(self):
+        tic = np.zeros(24)
+        tic[[0, 4, 8, 12]] = 1.0
+        self.engine.fulltime = np.arange(1, 25) * 0.25
+        self.engine.fulltic = tic
+        expected = [4, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0]
+
+        self.engine.config.CDScanCompress = 1
+        np.testing.assert_array_equal(self.engine.get_cycle_time(widthguess=2), expected)
+        self.assertEqual(self.engine.cycleindex, 4)
+        self.assertEqual(self.engine.config.HTcycletime, 1.0)
+
+        self.engine.config.CDScanCompress = 3
+        self.engine.fulltic = np.zeros_like(tic)
+        # Compression reduces the starting lag from six scans to two.
+        autocorrelation = self.engine.get_cycle_time(tic, cycleindexguess=3, widthguess=6)
+        np.testing.assert_array_equal(autocorrelation, expected)
+        self.assertEqual(self.engine.cycleindex, 4)
+        self.assertEqual(self.engine.config.HTcycletime, 1.0)
 
 
 class TestHTDemultiplexing(unittest.TestCase):

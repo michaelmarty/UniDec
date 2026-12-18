@@ -1,6 +1,6 @@
 import wx
+import wx.lib.scrolledpanel as scrolled
 import platform, os
-from pubsub import pub
 import numpy as np
 import unidec.modules.miscwindows as miscwindows
 
@@ -57,7 +57,6 @@ class MainwindowBase(wx.Frame):
         # Get display size and intelligently reshape
         self.system = platform.system()
         self.displaysize = wx.GetDisplaySize()
-        pub.subscribe(self.on_motion, 'newxy')
 
         recentopenid = wx.NewIdRef()
         self.Bind(wx.EVT_MENU, self.pres.open_most_recent, id=recentopenid)
@@ -71,6 +70,106 @@ class MainwindowBase(wx.Frame):
         # Bind on Idle
         # self.Bind(wx.EVT_IDLE, self.onIdle)
         pass
+
+    def _setup_spectrum_layout(self, tabbed, tabbed_below):
+        self.tabbed = tabbed
+        if tabbed is not None:
+            return
+
+        print("Display Size ", self.displaysize)
+        width = self.displaysize[0]
+        self.tabbed = int(width < tabbed_below)
+        if not self.tabbed:
+            for minimum, figsize, defaultwidth in (
+                (3600, (12, 6), 2000),
+                (2200, (9, 6), 1500),
+                (1800, (6.5, 4.5), 1200),
+                (1500, (5, 4), 1000),
+                (1000, (4, 3), 800),
+            ):
+                if width >= minimum:
+                    self.config.figsize = figsize
+                    return defaultwidth
+        return 800
+
+    def _setup_status_bar(self, widths=(-1, -6, -4, -4, -5, -3, -3)):
+        # wxWidgets 3.3 can report a false SB_GETRECT error during initialization.
+        statusbar_log_silencer = wx.LogNull()
+        self.CreateStatusBar(len(widths))
+        self.SetStatusWidths(list(widths))
+        del statusbar_log_silencer
+
+    def _create_splitters(self, sash_position):
+        style = wx.SP_3D | wx.SP_BORDER
+        outer = wx.SplitterWindow(self, -1, style=style)
+        inner = wx.SplitterWindow(outer, -1, style=style)
+        peaks = wx.Panel(inner, -1)
+        controls = scrolled.ScrolledPanel(inner, -1)
+        inner.SplitVertically(peaks, controls, sashPosition=sash_position)
+        return outer, inner, peaks, controls
+
+    def _set_splitter_sash_behavior(self, outer, inner):
+        outer.SetMinimumPaneSize(20)
+        outer.SetSashGravity(0.99)
+        inner.SetMinimumPaneSize(20)
+        inner.SetSashGravity(0.5)
+
+    def _layout_controls(self, panel, fit=True):
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        sizer.Add(self.controls, 1, wx.EXPAND)
+        panel.SetSizer(sizer)
+        if fit:
+            sizer.Fit(self)
+
+    def _layout_splitter(self, splitter, fit=True):
+        sizer = wx.BoxSizer(wx.HORIZONTAL)
+        sizer.Add(splitter, 1, wx.EXPAND)
+        self.SetSizer(sizer)
+        if fit:
+            sizer.Fit(self)
+
+    def _layout_scrolling_plots(self, plotwindow, sizer):
+        if self.system == "Linux":
+            plotwindow.SetSizer(sizer)
+            if self.plotpanel is None:
+                sizer.Fit(self)
+        else:
+            plotwindow.SetSizerAndFit(sizer)
+        plotwindow.SetupScrolling()
+        plotwindow.SetFocus()
+        plotwindow.Bind(wx.EVT_SET_FOCUS, self.onFocus)
+
+    def _configure_plot_panel(self):
+        self.plotpanel.SetMinSize(wx.Size(-1, -1))
+        self.plotpanel.Bind(wx.EVT_SIZE, self.resize_plots)
+
+    @staticmethod
+    def plot_layout_menu_text(tabbed):
+        if tabbed:
+            return "Switch to Single Plot Window", "Put plots in single large window."
+        return "Switch to Tabbed Plots Mode", "Put plots in individual tabs."
+
+    def set_plot_layout(self, tabbed):
+        """Replace the plot pane while keeping the rest of the window in place."""
+        if tabbed == self.tabbed:
+            return
+        previous = self.plotpanel
+        parent = previous.GetParent()
+        self.tabbed = tabbed
+        self.plotpanel = self._create_plot_panel(parent)
+        if isinstance(parent, wx.SplitterWindow):
+            parent.ReplaceWindow(previous, self.plotpanel)
+        else:
+            previous.GetContainingSizer().Replace(previous, self.plotpanel)
+        previous.Hide()
+        previous.Destroy()
+        self._configure_plot_panel()
+
+        label, help_text = self.plot_layout_menu_text(tabbed)
+        self.menu.menufliptabbed.SetItemLabel(label)
+        self.menu.menufliptabbed.SetHelp(help_text)
+        parent.Layout()
+        self.plotpanel.SetFocus()
 
     def onIdle(self, event):
         """
@@ -160,9 +259,14 @@ class MainwindowBase(wx.Frame):
         self.Bind(self.peakpanel.EVT_NAMES, self.pres.on_label_names, self.peakpanel)
         self.Bind(self.peakpanel.EVT_COLOR_PEAKS, self.pres.on_color_peaks, self.peakpanel)
 
+    def bind_plot_cursor(self):
+        """Route motion from this window's plots to its status bar."""
+        for plot in self.plots:
+            plot.cursor_callback = self.on_motion
+
     def on_motion(self, xpos, ypos):
         """
-        Triggered by pubsub from plot windows. Reports text in Status Bar.
+        Report cursor coordinates from this window's plots in the status bar.
         :param xpos: x position fed from event
         :param ypos: y position fed from event
         :return: None
@@ -397,5 +501,4 @@ class MainwindowBase(wx.Frame):
         :param e: Dummy wx event
         :return: None
         """
-        pub.unsubAll()
         self.Close(True)

@@ -1,5 +1,7 @@
+import io
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -40,6 +42,7 @@ class TestRunUniDecFailures(unittest.TestCase):
         imports.assert_not_called()
 
     def test_native_error_is_propagated_and_stale_results_are_cleared(self):
+        self.engine.config.error = 0.9
         self.engine.data.massdat = np.ones((2, 2))
         self.engine.data.massgrid = np.ones(2)
         self.engine.data.fitdat = np.ones(2)
@@ -53,6 +56,7 @@ class TestRunUniDecFailures(unittest.TestCase):
             result = self.engine.run_unidec(silent=True)
 
         self.assertEqual(result, 7)
+        self.assertTrue(np.isnan(self.engine.config.error))
         imports.assert_not_called()
         self.assertEqual(len(self.engine.pks.peaks), 0)
         for value in (self.engine.data.massdat, self.engine.data.massgrid,
@@ -109,6 +113,7 @@ class TestUniDecOutputImports(unittest.TestCase):
             np.testing.assert_allclose(engine.data.massdat, [[100.0, 2.5]])
             self.assertEqual(engine.data.massdat.shape, (1, 2))
             self.assertEqual(engine.config.massdatnormtop, 2.5)
+            self.assertTrue(np.isnan(engine.config.error))
 
     def test_efficiency_mode_does_not_read_binary_grids(self):
         with tempfile.TemporaryDirectory(prefix="unidec-output-") as directory:
@@ -119,6 +124,41 @@ class TestUniDecOutputImports(unittest.TestCase):
                 engine.unidec_imports(efficiency=True)
 
             fromfile.assert_not_called()
+
+    def test_invalid_fit_error_replaces_previous_run_statistic(self):
+        with tempfile.TemporaryDirectory(prefix="unidec-output-") as directory:
+            engine = self._engine_with_paths(directory)
+            engine.config.aggressiveflag = 2
+            mass = [[100.0, 2.5]]
+            np.savetxt(engine.config.massdatfile, mass)
+            stats = Path(engine.config.errorfile)
+
+            for value in ("-nan(ind)", "nan", "inf", "-1"):
+                with self.subTest(value=value):
+                    stats.write_text("error = 0.5\n", encoding="utf-8")
+                    engine.unidec_imports(efficiency=True)
+                    self.assertAlmostEqual(engine.config.error, 0.75)
+
+                    stats.write_text(f"error = {value}\n", encoding="utf-8")
+                    with redirect_stdout(io.StringIO()) as output:
+                        engine.unidec_imports(efficiency=True)
+
+                    self.assertTrue(np.isnan(engine.config.error))
+                    self.assertIn("Warning: UniDec fit error is unavailable", output.getvalue())
+                    np.testing.assert_array_equal(engine.data.massdat, mass)
+
+    def test_constant_intensity_has_no_fit_r_squared(self):
+        with tempfile.TemporaryDirectory(prefix="unidec-output-") as directory:
+            engine = self._engine_with_paths(directory)
+            np.savetxt(engine.config.massdatfile, [[100.0, 2.5]])
+            Path(engine.config.errorfile).write_text("error = 0\n", encoding="utf-8")
+            engine.data.data2[:, 1] = 1
+
+            with redirect_stdout(io.StringIO()) as output:
+                engine.unidec_imports(efficiency=True)
+
+            self.assertTrue(np.isnan(engine.config.error))
+            self.assertIn("processed intensity variance", output.getvalue())
 
     def test_normal_mode_reads_fit_mass_and_mz_grids(self):
         with tempfile.TemporaryDirectory(prefix="unidec-output-") as directory:

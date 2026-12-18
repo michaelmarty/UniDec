@@ -403,20 +403,6 @@ def BootMin(data, kdargs, weights):
     return np.concatenate(Minimize(data, kdargs, weights=weights))
 
 
-def BootMinWorker(queue, results_queue):
-    while True:
-        try:
-            out = queue.get(False)
-        except Exception as e:
-            break
-        data = out[0]
-        kdargs = out[1]
-        weights = out[2]
-        results = np.concatenate(Minimize(data, kdargs, weights=weights))
-        results_queue.put(results)
-    return
-
-
 def make_graph_agg(reactions):
     graph = [("P" + str(int(reactions[i, 0, 0])) + "L" + str(int(reactions[i, 0, 1])) + "*" + str(
         int(reactions[i, 0, 2])),

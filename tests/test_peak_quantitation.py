@@ -47,11 +47,12 @@ class TestPeakIntegrationAndNormalization(unittest.TestCase):
         config.integrateub = 2.0
         self.assertEqual(config.resolved_integration_bounds(), (-1.0, 2.0))
 
+        # Only legacy file import maps (-1, -1) to automatic bounds.
         config.integratelb = -1.0
         config.integrateub = -1.0
-        self.assertEqual(config.resolved_integration_bounds(), (-5.0, 5.0))
-        self.assertIsNone(config.integratelb)
-        self.assertIsNone(config.integrateub)
+        with self.assertRaisesRegex(ValueError, "less than upper"):
+            config.resolved_integration_bounds()
+        self.assertEqual((config.integratelb, config.integrateub), (-1.0, -1.0))
 
         config.integratelb = 0.0
         config.integrateub = 0.0
@@ -99,6 +100,130 @@ class TestPeakIntegrationAndNormalization(unittest.TestCase):
                 np.testing.assert_allclose([p.integral for p in engine.pks.peaks], integrals)
 
 
+class TestOxidationQuantitation(unittest.TestCase):
+    def setUp(self):
+        self.engine = UniDec(silent=True)
+        self.engine.pks.add_peaks([[116.0, 4.0], [200.0, 100.0], [100.0, 8.0], [132.0, 2.0]])
+        self.engine.pks.peaks[1].ignore = 1
+        self.engine.data.massdat = np.array([
+            [98, 0], [99, 0], [100, 8], [101, 0], [102, 30],
+            [114, 0], [115, 4], [116, 4], [117, 4], [118, 30],
+            [130, 0], [131, 0], [132, 2], [133, 0], [134, 30],
+            [146, 0], [147, 0], [148, 0], [149, 0], [150, 30],
+            [200, 100],
+        ], dtype=float)
+
+    def test_zero_bounds_use_heights_at_16_da_steps_from_the_tallest_included_peak(self):
+        self.engine.config.integratelb = 0
+        self.engine.config.integrateub = 0
+
+        # Heights 8, 4, 2, and 0 give (4 + 2*2) / 14 oxidations per molecule.
+        np.testing.assert_allclose(self.engine.oxidation_analysis(), [1, 0.5, 0.25, 0, 4 / 7])
+
+    def test_integration_uses_areas_and_excludes_the_upper_boundary(self):
+        self.engine.config.integratelb = -2
+        self.engine.config.integrateub = 2
+
+        # Unit-spaced trapezoids give areas 8, 10, 2, and 0. The signal
+        # at each upper bound lies outside the integration window.
+        np.testing.assert_allclose(self.engine.oxidation_analysis(), [0.8, 1, 0.2, 0, 0.7])
+
+
+class TestOligomerMatchQuantitation(unittest.TestCase):
+    def setUp(self):
+        self.engine = UniDec(silent=True)
+        self.engine.pks.add_peaks([[48.0, 12.0], [80.0, 6.0], [96.0, 9.0]])
+        self.engine.config.oligomerlist = np.array([
+            [0, 16, 0, 3, "A"],
+            [0, 16, 2, 4, "B"],
+        ], dtype=object)
+        # The second column contains counts above B's minimum count of two.
+        self.engine.altindexes = [
+            np.array([[1, 0], [0, 1]]),
+            np.array([[2, 1], [1, 2]]),
+            np.array([[2, 2]]),
+        ]
+        self.engine.matchcounts = np.array([2, 2, 1])
+        self.engine.matchindexes = np.array([[0, 1], [2, 1], [2, 2]])
+
+    def test_equal_splits_conserve_intensity_and_support_each_normalization(self):
+        for normmode, expected in (
+            (0, [6, 9, 12]),
+            (1, [2 / 9, 1 / 3, 4 / 9]),
+            (2, [0.5, 0.75, 1]),
+        ):
+            with self.subTest(normmode=normmode):
+                totals, per_peak = self.engine.get_summed_match_intensities(1, normmode=normmode, get_2d=True)
+                np.testing.assert_array_equal(totals[:, 0], [2, 3, 4])
+                np.testing.assert_allclose(totals[:, 1], expected)
+                np.testing.assert_allclose(per_peak, np.array([[6, 0, 0], [6, 3, 0], [0, 3, 9]]) / 9)
+
+    def test_probabilities_are_normalized_per_peak_and_missing_counts_get_no_signal(self):
+        # Peak one contributes 3 to B=2 and 9 to B=3. Peak two
+        # contributes all 6 to B=3.
+        # The final peak matches only B=4, which has no compatible weight.
+        probabilities = np.array([[3, 3], [2, 1]])
+        totals, per_peak = self.engine.get_summed_match_intensities(1, probarray=probabilities, get_2d=True)
+
+        np.testing.assert_array_equal(totals, [[2, 3], [3, 15], [4, 0]])
+        np.testing.assert_allclose(per_peak, np.array([[3, 0, 0], [9, 6, 0], [0, 0, 0]]) / 9)
+
+    def test_zero_compatible_weights_return_zero_totals_and_per_peak_values(self):
+        probabilities = np.array([[2, 0], [3, 0], [4, 0]])
+        totals, per_peak = self.engine.get_summed_match_intensities(1, probarray=probabilities, get_2d=True)
+
+        np.testing.assert_array_equal(totals, [[2, 0], [3, 0], [4, 0]])
+        np.testing.assert_array_equal(per_peak, np.zeros((3, 3)))
+
+    def test_primary_only_uses_full_peak_heights(self):
+        totals = self.engine.get_summed_match_intensities(1, alts=False)
+        totals_with_detail, per_peak = self.engine.get_summed_match_intensities(1, alts=False, get_2d=True)
+
+        np.testing.assert_array_equal(totals, [[3, 18], [4, 9]])
+        np.testing.assert_array_equal(totals_with_detail, totals)
+        np.testing.assert_array_equal(per_peak, [[1, 0.5, 0], [0, 0, 0.75]])
+
+
+class TestPeakLinearRegression(unittest.TestCase):
+    def setUp(self):
+        self.engine = UniDec(silent=True)
+        self.engine.config.molig = 100.0
+
+    def test_fit_weights_by_squared_height_and_excludes_ignored_peaks(self):
+        self.engine.pks.add_peaks([[112, 2], [217, 1], [312, 2], [380, 100]])
+        self.engine.pks.peaks[-1].ignore = 1
+
+        fit, rsquared = self.engine.linear_regression_peaks()
+
+        # The squared weights in the objective are 16, 1, 16. The
+        # middle peak is 5 Da high, shifting the intercept by 5/33 Da.
+        shift = 5 / 33
+        np.testing.assert_allclose(fit, [100, 12 + shift])
+        sse = 2 * shift**2 + (5 - shift)**2
+        self.assertAlmostEqual(rsquared, 1 - sse / (20_000 + 50 / 3))
+
+    def test_refits_after_dropping_a_low_intensity_outlier(self):
+        self.engine.pks.add_peaks([[112, 10], [212, 10], [245, 1], [312, 10], [412, 10]])
+
+        fit, rsquared = self.engine.linear_regression_peaks()
+
+        np.testing.assert_allclose(fit, [100, 12])
+        self.assertAlmostEqual(rsquared, 1)
+
+    def test_missing_repeat_mass_returns_zero_fit(self):
+        self.engine.config.molig = 0
+        self.engine.pks.add_peaks([[112, 2], [212, 3]])
+
+        self.assertEqual(self.engine.linear_regression_peaks(), ([0, 0], 0))
+
+    def test_configured_repeat_mass_with_no_included_peaks_raises(self):
+        self.engine.pks.add_peaks([[112, 2]])
+        self.engine.pks.peaks[0].ignore = 1
+
+        with self.assertRaises(TypeError):
+            self.engine.linear_regression_peaks()
+
+
 class TestFwhmAndFitting(unittest.TestCase):
     def test_symmetric_triangular_peak_has_known_fwhm_and_centroid(self):
         data = np.array([[0.0, 0.0], [1.0, 2.0], [2.0, 4.0], [3.0, 2.0], [4.0, 0.0]])
@@ -111,18 +236,52 @@ class TestFwhmAndFitting(unittest.TestCase):
         self.assertEqual(peak.centroid, 2.0)
         self.assertFalse(peak.badFWHM)
 
+    def test_mass_fitter_initial_guesses(self):
+        data = np.array([[10.0, 4.0], [20.0, 6.0]])
+        for options, widths in (((), [500.0, 500.0]), (("microguess",), [0.1, 10.0])):
+            with self.subTest(options=options):
+                fitter = MassFitter.MassFitter(data, data, 0, *options)
+                np.testing.assert_array_equal(fitter.initguess, [[10.0, widths[0], 4.0],
+                                                                [20.0, widths[1], 6.0]])
+
+        guesses = np.array([[10.0, 2.0, 5.0, 0.5, 4.0], [20.0, 3.0, 6.0, 1.0, 6.0]])
+        fitter = MassFitter.MassFitter(data, guesses, 0)
+        expected = [[10.0, 2.0, 8.0 * np.sqrt(2 * np.pi)], [20.0, 3.0, 18.0 * np.sqrt(2 * np.pi)]]
+        np.testing.assert_allclose(fitter.initguess, expected)
+
     def test_two_gaussian_fit_recovers_centers_widths_and_areas(self):
         x = np.linspace(-8.0, 8.0, 321)
-        y = (
-            tools.make_peak_shape(x, 0, 1.0, -2.0, norm_area=True) * 3.0
-            + tools.make_peak_shape(x, 0, 1.5, 2.0, norm_area=True) * 2.0
-        )
+        expected = np.array([[2.0, 1.5, 2.0], [-2.0, 1.0, 3.0]])
+        y = np.zeros_like(x)
+        for center, fwhm, area in expected:
+            sigma = fwhm / np.sqrt(8.0 * np.log(2.0))
+            y += area / (sigma * np.sqrt(2.0 * np.pi)) * np.exp(-0.5 * ((x - center) / sigma) ** 2)
         fitter = MassFitter.MassFitter(
-            np.column_stack((x, y)), np.array([[-1.8, 3.0], [2.2, 2.0]]), 0, "smallguess"
+            np.column_stack((x, y)), np.array([[2.2, 2.0], [-1.8, 3.0]]), 0, "smallguess"
         )
-        fit_data, parameters = fitter.perform_fit("sort")
-        np.testing.assert_allclose(parameters, [[-2.0, 1.0, 3.0], [2.0, 1.5, 2.0]], atol=1e-5)
-        np.testing.assert_allclose(fit_data, y, atol=1e-6)
+        for options, expected_rows in (((), expected), (("sort",), expected[::-1])):
+            with self.subTest(options=options):
+                fit_data, parameters = fitter.perform_fit(*options)
+                np.testing.assert_allclose(parameters, expected_rows, atol=1e-5)
+                np.testing.assert_allclose(fit_data, y, atol=1e-6)
+
+    def test_mass_model_scales_peak_height_and_preserves_zero_model(self):
+        data = np.array([[-1.0, 1.0], [0.0, 8.0], [1.0, 1.0]])
+        peak = np.array([[0.0, 2.0, 1.0]])
+        scaled = MassFitter.make_mass_list(data, peak, 0, peak, "nonorm")
+        np.testing.assert_allclose(scaled, [4.0, 8.0, 4.0])
+
+        zero_area = np.array([[0.0, 2.0, 0.0]])
+        zero_model = MassFitter.make_mass_list(data, zero_area, 0, peak, "nonorm")
+        np.testing.assert_array_equal(zero_model, [0.0, 0.0, 0.0])
+
+    def test_mass_model_penalizes_negative_area(self):
+        data = np.array([[-1.0, 1.0], [0.0, 8.0], [1.0, 1.0]])
+        peak = np.array([[0.0, 2.0, 1.0]])
+        positive = MassFitter.make_mass_list(data, peak, 0, peak)
+        negative_area = np.array([[0.0, 2.0, -1.0]])
+        penalized = MassFitter.make_mass_list(data, negative_area, 0, peak)
+        np.testing.assert_allclose(penalized, -0.1 * positive)
 
     def test_charge_state_mass_uncertainty_has_known_weighted_standard_deviation(self):
         massdat = np.column_stack((np.arange(8.0, 13.0), np.ones(5)))
@@ -232,6 +391,57 @@ class TestPeakFilteringAndExport(unittest.TestCase):
                 0.8,
             ]
             np.testing.assert_allclose(exported[0], expected, rtol=1e-5, atol=1e-5)
+
+
+class TestChargeStatePeakReporting(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.engine = UniDec(ignore_args=True)
+        self.engine.config.outfname = str(Path(directory.name, "result"))
+        self.output_path = Path(directory.name, "result_chargepeaks.txt")
+        self.engine.data.ztab = np.array([2, 4, 6])
+        # Two m/z bins, each with three charge-state intensities.
+        self.engine.data.mzgrid = np.array([
+            [100, 2, 1], [100, 4, 2], [100, 6, 0],
+            [101, 2, 3], [101, 4, 6], [101, 6, 4],
+        ], dtype=float)
+
+    def test_reports_and_exports_charge_totals_in_each_normalization_mode(self):
+        for mode, heights in ((0, [4, 8, 4]), (1, [50, 100, 50]), (2, [25, 50, 25])):
+            with self.subTest(peaknorm=mode):
+                self.engine.config.peaknorm = mode
+                self.engine.pks.add_peaks([[1234, 10]])
+                expected = np.column_stack(([2, 4, 6], heights))
+
+                np.testing.assert_array_equal(self.engine.get_charge_peaks(), expected)
+
+                np.testing.assert_array_equal(np.loadtxt(self.output_path), expected)
+                np.testing.assert_array_equal(self.engine.pks.masses, [2, 4, 6])
+                np.testing.assert_array_equal(self.engine.pks.heights, heights)
+                peaks = self.engine.pks.peaks
+                self.assertEqual([peak.label for peak in peaks], ["2", "4", "6"])
+                np.testing.assert_array_equal([peak.stickdat for peak in peaks], [[1, 3], [2, 6], [0, 4]])
+
+    def test_missing_grid_preserves_mass_peaks_and_skips_export(self):
+        self.engine.data.mzgrid = np.empty((0, 3))
+        self.engine.pks.add_peaks([[1234, 10]])
+        mass_peaks = self.engine.pks
+
+        self.assertIsNone(self.engine.get_charge_peaks())
+
+        self.assertIs(self.engine.pks, mass_peaks)
+        self.assertFalse(self.output_path.exists())
+
+    def test_zero_signal_stays_zero_with_normalization(self):
+        self.engine.data.mzgrid[:, 2] = 0
+        expected = [[2, 0], [4, 0], [6, 0]]
+        for mode in (1, 2):
+            with self.subTest(peaknorm=mode):
+                self.engine.config.peaknorm = mode
+                with np.errstate(divide="raise", invalid="raise"):
+                    np.testing.assert_array_equal(self.engine.get_charge_peaks(), expected)
+                np.testing.assert_array_equal(np.loadtxt(self.output_path), expected)
 
 
 class TestPeakScoreComponents(unittest.TestCase):

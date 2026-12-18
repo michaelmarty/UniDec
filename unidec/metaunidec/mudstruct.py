@@ -111,7 +111,6 @@ class MetaDataSet:
         group.attrs["v1name"] = self.v1name
         group.attrs["v2name"] = self.v2name
         config = hdf.require_group("config")
-        config.attrs["metamode"] = -1
 
         self.var1 = []
         self.var2 = []
@@ -224,7 +223,6 @@ class MetaDataSet:
         hdf = h5py.File(self.filename, 'w')
         msdata = hdf.require_group(self.topname)
         config = hdf.require_group("config")
-        config.attrs["metamode"] = -1
         hdf.close()
 
     def add_file(self, filename=None, dirname=None, path=None):

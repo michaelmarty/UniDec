@@ -1,21 +1,15 @@
 import wx
-import wx.lib.mixins.listctrl as listmix
 import numpy as np
 import matplotlib as mpl
 
 import unidec.tools as ud
-from copy import deepcopy
+from unidec.modules.gui_elements.list_controls import (
+    EditableListCtrl, ListPanel, choose_row_colour, selected_rows, set_row_colour,
+)
 
-luminance_cutoff = 135
-white_text = wx.Colour(250, 250, 250)
-black_text = wx.Colour(0, 0, 0)
-
-
-class YValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMixin):
+class YValueListCtrl(EditableListCtrl):
     def __init__(self, parent, id_value, config=None, pos=wx.DefaultPosition, size=wx.DefaultSize, style=0):
-        wx.ListCtrl.__init__(self, parent, id_value, pos, size, style)
-        listmix.ListCtrlAutoWidthMixin.__init__(self)
-        listmix.TextEditMixin.__init__(self)
+        super().__init__(parent, id_value, pos, size, style)
         self.config = config
         self.InsertColumn(0, "Index")
         self.InsertColumn(1, "Variable 1")
@@ -58,16 +52,7 @@ class YValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEd
                 self.SetItem(index, 3, "")
             self.SetItemData(index, i)
             if colors is not None:
-                color = wx.Colour(int(round(colors[i][0] * 255)), int(round(colors[i][1] * 255)),
-                                  int(round(colors[i][2] * 255)), alpha=255)
-                self.SetItemBackgroundColour(index, col=color)
-
-                luminance = ud.get_luminance(color, type=2)
-                # print(wx.Colour(colout), luminance)
-                if luminance < luminance_cutoff:
-                    self.SetItemTextColour(index, col=white_text)
-                else:
-                    self.SetItemTextColour(index, col=black_text)
+                set_row_colour(self, index, colors[i])
 
                 s.color = colors[i]
         self.data = dataset
@@ -92,16 +77,7 @@ class YValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEd
             index = int(s.index)
             # print(s.index, s.var1)
             if colors is not None:
-                color = wx.Colour(int(round(colors[i][0] * 255)), int(round(colors[i][1] * 255)),
-                                  int(round(colors[i][2] * 255)), alpha=255)
-                self.SetItemBackgroundColour(index, col=color)
-
-                luminance = ud.get_luminance(color, type=2)
-                # print(wx.Colour(colout), luminance)
-                if luminance < luminance_cutoff:
-                    self.SetItemTextColour(index, col=white_text)
-                else:
-                    self.SetItemTextColour(index, col=black_text)
+                set_row_colour(self, index, colors[i])
                 s.color = colors[i]
         self.colors = colors
 
@@ -181,21 +157,17 @@ class YValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEd
         return colors
 
 
-class ListCtrlPanel(wx.Panel):
+class ListCtrlPanel(ListPanel):
     def __init__(self, parent, pres, size=(200, 400)):
-        wx.Panel.__init__(self, parent, -1, style=wx.WANTS_CHARS)
+        super().__init__(parent, -1, style=wx.WANTS_CHARS)
         id_value = wx.ID_ANY
         self.selection = []
         self.pres = pres
         self.config = self.pres.eng.config
-        sizer = wx.BoxSizer(wx.VERTICAL)
 
         self.list = YValueListCtrl(self, id_value, config=self.config, size=size, style=wx.LC_REPORT | wx.BORDER_NONE)
 
-        sizer.Add(self.list, 1, wx.EXPAND)
-        self.SetSizer(sizer)
-        self.SetAutoLayout(True)
-        self.Bind(wx.EVT_LIST_ITEM_RIGHT_CLICK, self.on_right_click, self.list)
+        self.layout_list()
 
         self.popupID1 = wx.NewIdRef()
         self.popupID2 = wx.NewIdRef()
@@ -250,16 +222,7 @@ class ListCtrlPanel(wx.Panel):
             menu.Destroy()
 
     def on_popup_one(self, event):
-        # Delete
-        item = self.list.GetFirstSelected()
-        num = self.list.GetSelectedItemCount()
-        self.selection = []
-        self.selection.append(item)
-        for i in range(1, num):
-            item = self.list.GetNextSelected(item)
-            self.selection.append(item)
-        for i in range(0, num):
-            self.list.DeleteItem(self.selection[num - i - 1])
+        self.delete_selection()
         self.pres.on_delete_spectrum(indexes=self.selection)
 
     def on_popup_two(self, event):
@@ -271,22 +234,10 @@ class ListCtrlPanel(wx.Panel):
         self.pres.make_selection(item)
 
     def on_popup_three(self, event):
-        item = self.list.GetFirstSelected()
-        val = self.list.GetItem(item, col=2).GetText()
-        count = self.list.GetItemCount()
-        for i in range(0, count):
-            self.list.SetItem(i, 2, val)
+        self.fill_down(2)
 
     def on_popup_four(self, event):
-        item = self.list.GetFirstSelected()
-        num = self.list.GetSelectedItemCount()
-        self.selection = []
-        self.selection.append(item)
-        for i in range(1, num):
-            item = self.list.GetNextSelected(item)
-            self.selection.append(item)
-        for i in range(0, num):
-            self.list.DeleteItem(self.selection[num - i - 1])
+        self.delete_selection()
         self.list.freeze_reorder = True
         self.pres.on_ignore(self.selection)
 
@@ -295,14 +246,8 @@ class ListCtrlPanel(wx.Panel):
             self.on_popup_six()
 
     def on_popup_five(self, event):
-        item = self.list.GetFirstSelected()
-        num = self.list.GetSelectedItemCount()
         tot = self.list.GetItemCount()
-        self.selection = []
-        self.selection.append(item)
-        for i in range(1, num):
-            item = self.list.GetNextSelected(item)
-            self.selection.append(item)
+        self.selection = selected_rows(self.list) or [wx.NOT_FOUND]
         for i in range(tot - 1, -1, -1):
             if not np.any(np.array(self.selection) == i):
                 self.list.DeleteItem(i)
@@ -315,37 +260,9 @@ class ListCtrlPanel(wx.Panel):
         self.pres.on_repopulate()
 
     def on_popup_seven(self, event=None):
-        """
-        Spawns a dialog for the first selected item to select the color.
-        Redraws the list control with the new colors and then triggers an EVT_DELETE_SELECTION_2.
-        :param event: Unused Event
-        :return: None
-        """
-        # Change Color
         item = self.list.GetFirstSelected()
-        col = self.list.GetItemBackgroundColour(item)
-        print("Color In:", col)
-        col = wx.Colour(int(col[0]), int(col[1]), int(col[2]), alpha=int(col.alpha))
-        col2 = wx.ColourData()
-        col2.SetColour(col)
-        colout = col2
-        dlg = wx.ColourDialog(None, data=col2)
-        if dlg.ShowModal() == wx.ID_OK:
-            colout = dlg.GetColourData()
-            colout = deepcopy(colout.GetColour())
-            print("Color Out", colout)
-        dlg.Destroy()
-        self.list.SetItemBackgroundColour(item, col=colout)
-        colout = colout.Get(includeAlpha=True)
-        luminance = ud.get_luminance(wx.Colour(colout), type=2)
-        colout = ([colout[0] / 255., colout[1] / 255., colout[2] / 255., colout[3] / 255.])
-
-        if luminance < luminance_cutoff:
-            self.list.SetItemTextColour(item, col=white_text)
-        else:
-            self.list.SetItemTextColour(item, col=black_text)
-
-        self.pres.on_color_change(item, colout)
+        color = choose_row_colour(self.list, item)
+        self.pres.on_color_change(item, color)
 
     def on_popup_ten(self, event=None):
         item = self.list.GetFirstSelected()

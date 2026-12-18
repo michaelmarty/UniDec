@@ -326,7 +326,7 @@ int data_reduction(float **oldmz, float **oldint, int oldlen, const float redper
 		free(sortint);
 		return oldlen;
 	}
-	if (newlen < 3) { printf("Warning: Aggressive Data Reduction!!! Lower the data reduction percentage\n\n"); }
+	if (newlen < 3) { UD_PRINTF("Warning: Aggressive Data Reduction!!! Lower the data reduction percentage\n\n"); }
 
 	//declare memory for new arrays
 	float *newmz = calloc(newlen, sizeof(float));
@@ -369,9 +369,9 @@ void process_data(int argc, char *argv[], Config config)
 
 	//Read In Data
 	strcpy(dataset, "/ms_dataset");
-	sprintf(strval, "/%d", config.metamode);
+	snprintf(strval, sizeof(strval), "/%d", config.active_index);
 	strcat(dataset, strval);
-	if (config.silent == 0) { printf("Processing HDF5 Data Set: %s\n", dataset); }
+	if (config.silent == 0) { UD_PRINTF("Processing HDF5 Data Set: %s\n", dataset); }
 
 	strjoin(dataset, "/raw_data", outdat);
 	int lengthmz = mh5getfilelength(config.file_id, outdat);
@@ -380,66 +380,68 @@ void process_data(int argc, char *argv[], Config config)
 	dataInt = calloc(lengthmz, sizeof(float));
 	mh5readfile2d(config.file_id, outdat, lengthmz, dataMZ, dataInt);
 	int silent = config.silent;
-	if (silent == 0) { printf("Length of Data: %d \n", lengthmz); }
+	if (silent == 0) { UD_PRINTF("Length of Data: %d \n", lengthmz); }
 
 	//Bin
 	if (config.mzbins > 1)
 	{
-		if (silent == 0) { printf("Binning data every %f data points\n", config.mzbins); }
+		if (silent == 0) { UD_PRINTF("Binning data every %f data points\n", config.mzbins); }
 		lengthmz = pool1d(&dataMZ, &dataInt, lengthmz, config.mzbins);
 	}
 
 	//Chop
-	if (config.minmz >= 0 && config.maxmz > 0)
+	if (lengthmz > 0 && (config.minmz >= 0 || config.maxmz >= 0))
 	{
-		if (silent == 0) { printf("Chopping data to range: %f %f\n", config.minmz, config.maxmz); }
-		lengthmz=chop1d(&dataMZ, &dataInt, lengthmz, config.minmz, config.maxmz);
+		if (silent == 0) { UD_PRINTF("Chopping data to range: %f %f\n", config.minmz, config.maxmz); }
+		const float lower = config.minmz >= 0 ? config.minmz : -INFINITY;
+		const float upper = config.maxmz >= 0 ? config.maxmz : INFINITY;
+		lengthmz = chop1d(&dataMZ, &dataInt, lengthmz, lower, upper);
 	}
 
 	//Remove Zeros
-	if (silent == 0) { printf("Removing zeros %d\n", lengthmz); }
+	if (silent == 0) { UD_PRINTF("Removing zeros %d\n", lengthmz); }
 	lengthmz = remove_middle_zeros(&dataMZ, &dataInt, lengthmz);
 
 	//Remove Duplicates
 	lengthmz = remove_duplicates(&dataMZ, &dataInt, lengthmz);
-	if (silent == 0) { printf("New Length %d\n", lengthmz); }
+	if (silent == 0) { UD_PRINTF("New Length %d\n", lengthmz); }
 
 	//Background subtraction
 	if (config.bsub != 0)
 	{
-		if (silent == 0) { printf("Background Subtraction: %f\n", config.bsub); }
+		if (silent == 0) { UD_PRINTF("Background Subtraction: %f\n", config.bsub); }
 		background_subtract(dataInt, (int) config.bsub, lengthmz);
 	}
 
 	if (config.datareduction != 0)
 	{
-		if (silent == 0) { printf("Data Reduction: %f\n", config.datareduction); }
+		if (silent == 0) { UD_PRINTF("Data Reduction: %f\n", config.datareduction); }
 		lengthmz = data_reduction(&dataMZ, &dataInt, lengthmz, config.datareduction);
 	}
 
 	if (config.intthresh != 0)
 	{
-		if (silent == 0) { printf("Intensity Threshold: %f", config.intthresh); }
+		if (silent == 0) { UD_PRINTF("Intensity Threshold: %f", config.intthresh); }
 		ApplyCutoff(dataInt, config.intthresh, lengthmz);
 		lengthmz = remove_middle_zeros(&dataMZ, &dataInt, lengthmz);
-		if (silent == 0) { printf(" Length %d\n", lengthmz); }
+		if (silent == 0) { UD_PRINTF(" Length %d\n", lengthmz); }
 	}
 
 	//Normalize
 	if (config.datanorm == 1)
 	{
-		if (silent == 0) { printf("Normalizing\n"); }
+		if (silent == 0) { UD_PRINTF("Normalizing\n"); }
 		norm1d(dataInt, lengthmz);
 	}
 
 	//Remove any weird negatives
-	if (silent == 0) { printf("Removing negatives\n"); }
+	if (silent == 0) { UD_PRINTF("Removing negatives\n"); }
 	ApplyCutoff(dataInt, 0, lengthmz);
 
 	config.speedyflag = 0;
 	//Write data to processed_data
 	strjoin(dataset, "/processed_data", outdat);
-	if (silent == 0) { printf("\tWriting to: %s...", outdat); }
+	if (silent == 0) { UD_PRINTF("\tWriting to: %s...", outdat); }
 	mh5writefile2d(config.file_id, outdat, lengthmz, dataMZ, dataInt);
 
 	// Set the grids as needed
@@ -448,5 +450,5 @@ void process_data(int argc, char *argv[], Config config)
 	// Free everything
 	free(dataMZ);
 	free(dataInt);
-	if (silent == 0) { printf("Done\n"); }
+	if (silent == 0) { UD_PRINTF("Done\n"); }
 }

@@ -63,7 +63,7 @@ class TestUniChromScoreIntegration(unittest.TestCase):
     @staticmethod
     def make_engine(path=None, masses=(100, 200), heights=(2, 1), dscores=(.8, .2)):
         engine = object.__new__(ChromEngine)
-        engine.config = SimpleNamespace(dtsig=0, calc_unichrom_scores=True)
+        engine.config = SimpleNamespace(chromsig=0, calc_unichrom_scores=True)
         engine.data = MetaDataSet(engine)
         engine.data.filename = path
         engine.data.var1 = np.arange(5, dtype=float)
@@ -75,10 +75,10 @@ class TestUniChromScoreIntegration(unittest.TestCase):
         return engine
 
     def test_engine_combines_scores_and_calculates_uniscore_for_both_modes(self):
-        for dtsig in (0, 2.5):
-            with self.subTest(dtsig=dtsig):
+        for chromsig in (0, 2.5):
+            with self.subTest(chromsig=chromsig):
                 engine = self.make_engine()
-                engine.config.dtsig = dtsig
+                engine.config.chromsig = chromsig
                 with patch.object(MetaUniDec, "pick_peaks"):
                     engine.pick_peaks()
 

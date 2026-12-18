@@ -28,7 +28,6 @@ def parse(path, times, timestep, volts, outputheader, directory, output="txt"):
                 msdataset.attrs["v1name"] = "timestart"
             msdataset.attrs["timestep"] = timestep
             config = hdf.require_group("config")
-            config.attrs["metamode"] = -1
 
         num = 0
         d = ImporterFactory.create_importer(path)
@@ -80,7 +79,6 @@ def parse_multiple(paths, timestep, newdir, starttp, endtp, voltsarr=None, outpu
     msdataset.attrs["timestep"] = timestep
     msdataset.attrs["v2name"] = "Original File"
     config = hdf.require_group("config")
-    config.attrs["metamode"] = -1
 
     num = 0
     v = 0
@@ -177,7 +175,6 @@ def extract_scans(file, directory, scanbins=1, output="txt"):
             msdataset = hdf.require_group("ms_dataset")
             msdataset.attrs["v1name"] = "timemid"
             config = hdf.require_group("config")
-            config.attrs["metamode"] = -1
         num = 0
 
         for v, scan in enumerate(scans):
@@ -275,7 +272,6 @@ def extract_scans_multiple_files(files, dirs, startscan=1.0, endscan=1.0, output
         msdataset.attrs["v1name"] = "timemid"
     msdataset.attrs["v2name"] = "Original File"
     config = hdf.require_group("config")
-    config.attrs["metamode"] = -1
     num = 0
     for path in paths:
         print("Opening", path)

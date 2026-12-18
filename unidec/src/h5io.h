@@ -9,8 +9,10 @@
 #include <stdlib.h>
 #include <math.h>
 #include <limits.h>
-#include "hdf5.h"
-#include "hdf5_hl.h"
+#ifndef UNIDEC_NO_HDF5
+    #include "hdf5.h"
+    #include "hdf5_hl.h"
+#endif
 #include "udstruct.h"
 
 int check_group(const hid_t file_id, char *dataname);
@@ -37,6 +39,10 @@ Config mh5LoadConfig(Config config, hid_t file_id);
 
 void makegroup(const hid_t file_id, const char *dataset);
 void strjoin(const char *s1, const char *s2, char *newstring);
+
+hid_t mh5openfile(const char *filename);
+void mh5closefile(hid_t file_id);
+int mh5pathvalid(hid_t file_id, const char *path);
 
 void set_needs_grids(const hid_t file_id);
 void set_got_grids(const hid_t file_id);

@@ -20,7 +20,22 @@ These are **Tier 2** Python extension points for contributors building a UniDec 
 - **Update custom results after a stage.** The conventional `on_unidec_button` calls `after_unidec_run()` after a successful engine run has imported its output. The conventional `on_pick_peaks` calls `after_pick_peaks()` for interactive display updates before scoring. Override the corresponding method and call `super()` to keep built-in updates. Code that needs final scores runs after the scoring action or reads them after the peak-picking handler returns.
 - **Add plots in a derived view.** The conventional `Mainwindow` calls `setup_mode_tabbed_plots(plotwindow, figsize)` to create plot widgets parented by its notebook or notebook pages. `add_mode_tabs(plotwindow, section)` inserts pages among the shared tabs at the `"mz"`, `"ccs"`, and `"mass"` locations. In the scrolling layout, use `setup_mode_scrolled_plots(plotwindow, figsize)` and `layout_scrolled_plots()`. The layout must place shared and custom plots. After creating the active layout, `extend_mode_plot_metadata()` can append custom plot widgets and their export names to `plots` and `plotnames` in matching order. The built-in `unidec.modules.IM_mainwindow.IMMainwindow` implements all five hooks.
 
-Match the presenter, view, and engine to the same acquisition mode. For example, the IM-MS presenter creates `UniDecIM` and `IMMainwindow` together. Configuration synchronization preserves the mode selected when the application was built. View controls, internal menu identifiers, and PubSub topics can change with the implementation. For an external tool, anchor custom commands to the documented presenter and layout hooks.
+Match the presenter, view, and engine to the same acquisition mode. For example, the IM-MS presenter creates `UniDecIM` and `IMMainwindow` together. Configuration synchronization preserves the mode selected when the application was built. Anchor extension commands to the documented presenter and layout hooks.
+
+### Plot interactions
+
+Assign the callback to the specific plot in the view that creates it, for
+example `plot.cursor_callback = self.on_motion`. Reattach callbacks when
+replacing a plot or its view. Existing native scan selection, m/z limit, and
+swoop events still use source-specific wx bindings.
+
+| Former PubSub topic | Plot callback | When it runs |
+| --- | --- | --- |
+| `newxy` | `cursor_callback(x, y)` | Cursor motion. Either coordinate may be `None` outside the axes. |
+| `left_click` | `left_click_callback(x, y)` | Peak-selection click on a `smash=1` plot. |
+| `integrate` | `integrate_callback()` | Right-click on an `integrate=1` plot. Takes precedence over smash actions. |
+| `smash` | `smash_callback()` | Double right-click on a `smash=1` plot. |
+| `mzlimits` | `mzlimits_callback()` | Single right-click on a `smash=1` plot, before the native `EVT_MZLIMITS` event. |
 
 ## Example: add a spectrum summary command
 
@@ -86,4 +101,4 @@ with TemporaryDirectory() as directory:
         app.wx_app.Yield()
 ```
 
-In an interactive entry point, construct the subclass and call its inherited `start()`. For a test, use an isolated subprocess so wx state and PubSub listeners are released when the process exits. Dialogs and frames created by an extension should be destroyed when their owning view closes.
+In an interactive entry point, construct the subclass and call its inherited `start()`. Use an isolated subprocess for tests that create a `wx.App`. Dialogs and frames created by an extension should be destroyed when their owning view closes.

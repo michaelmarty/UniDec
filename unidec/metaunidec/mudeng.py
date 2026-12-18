@@ -52,12 +52,11 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         unidec_enginebase.UniDecEngine.__init__(self)
         self.data = MetaDataSet(self)
         self.config.filetype = 1
-        self.config.metamode = -1
+        self.config.agent_mode = "metaunidec"
         self.config.linflag = 2
-        # In HDF5 workflows dtsig is the opt-in switch for coupled UniChrom.
-        self.config.dtsig = 0.0
+        self.config.chromsig = 0.0
         # Merged MetaUniDec outputs do not require per-spectrum charge grids.
-        self.config.rawflag = 2
+        self.config.meta_fast = 1
 
     def open(self, path, speedy=False):
         """Load configuration and spectra from an HDF5 project for in-place analysis."""
@@ -67,7 +66,7 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
             path = self.config.hdf_file
         else:
             self.setup_filenames(path)
-        self.config.read_hdf5(path)
+        self.config.read_hdf5(path, project=True)
         self.data.import_hdf5(path, speedy=speedy)
         self.update_history()
         print("Opening Time:", time.perf_counter()-st)
@@ -129,19 +128,19 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
                                      for s in self.data.spectra):
             return 0
 
-        fast_rawflag = self.config.rawflag
+        meta_fast = self.config.meta_fast
         try:
-            if fast_rawflag > 1:
-                self.config.rawflag = fast_rawflag - 2
+            self.config.meta_fast = 0
             self.config.write_hdf5()
             result = metaunidec_call(self.config, "-decon")
             if result == 0:
                 self.data.import_hdf5()
-                self.update_history()
-            return result
         finally:
-            self.config.rawflag = fast_rawflag
+            self.config.meta_fast = meta_fast
             self.config.write_hdf5()
+        if result == 0:
+            self.update_history()
+        return result
 
     def make_grids(self):
         self.out = metaunidec_call(self.config, "-grids")
@@ -646,7 +645,7 @@ if __name__ == '__main__':
     file = r"C:\Data\UniDecTest\SEC_Native_Bispecific_Special.hdf5"
 
     eng.open(file)
-    eng.config.dtsig = 4
+    eng.config.chromsig = 4
     eng.run_unidec()
     # eng.sum_masses()
     # eng.export_2D_decon_3column()

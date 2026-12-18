@@ -6,7 +6,7 @@ Use `unidec.modules.CDEng.UniDecCD` for single-ion events. Its default workflow 
 
 Use a supported event file such as DMT or a whitespace-delimited TXT or DAT export with one row per ion. Put **m/z and measured intensity** first. The optional remaining columns are scan number, inverse injection-time metadata, and acquisition time, in that order. The importer fills missing metadata for single-scan files. It interprets metadata by format, so preserve the original units and scaling when exporting. The engine keeps only events with positive intensity. The intensity supplies the charge estimate and needs the calibration appropriate to the input. See the [importer guide](importing.md) for the supported input formats.
 
-With a positive `CDslope` and `subtype=1`, charge is intensity divided by the slope. The noise-scaled branch (a negative slope or `subtype=0`) divides by the absolute slope times the estimated noise. Configure the m/z and charge ranges and both bin widths before processing. A nonzero `zzsig` requires unit charge bins (`CDzbins=1`). See the [parameter reference](../api/configuration.md) for validated settings.
+With `CDcalmode=0` (the default) or a negative `CDslope`, charge is intensity divided by the absolute slope times the estimated noise. With a positive `CDslope` and `CDcalmode=1`, charge is intensity divided by the slope. Configure the m/z and charge ranges and both bin widths before processing. A nonzero `cdzsig` requires unit charge bins (`CDzbins=1`). Positive values set the logarithmic smoothing floor, and negative values weight neighboring charges. See the [parameter reference](../api/configuration.md) for validated settings.
 
 ## Run the bundled event file
 
@@ -51,7 +51,7 @@ with TemporaryDirectory() as directory:
             "startz": 30, "endz": 80, "masslb": 5000, "massub": 1000000,
             "massbins": 100, "numit": 100, "mzsig": 5, "psig": 1,
             "psfun": 0, "psfunz": 0, "CDslope": 110750, "CDzbins": 1,
-            "CDres": 0, "csig": 5, "zzsig": 1e-6, "subtype": 1,
+            "CDres": 0, "zsig": 5, "cdzsig": 1e-6, "CDcalmode": 1,
         }))
 
         require_ok(session.run("process"))
@@ -86,5 +86,7 @@ For direct engine use, call `open_cdms_file(str(path))`, then apply calibration 
 - `engine.harray` has shape `(number of charge bins, number of m/z bins)`, with axes `engine.ztab` and `engine.mz`. The working histogram is replaced by the deconvolved result. The aligned `engine.observed` and `engine.fit2d` arrays retain the histogram used for fitting and its fitted intensities.
 - `engine.data.data2` is a two-column m/z/intensity projection of the current histogram. `engine.data.massdat` contains mass in Da and intensity. After deconvolution, `engine.data.massgrid` can be reshaped to `(len(engine.data.massdat), len(engine.ztab))` for mass by charge.
 - Session results summarize mass peaks and the clipped fit R-squared from the 2D fit. DScore describes peak quality. It ranges from zero to one. The underlying event arrays and histograms are available on the engine.
+
+CD-MS peak scoring is experimental. Calibrate score thresholds on representative CD-MS data before using them to filter peaks.
 
 The direct engine normally writes to a sibling `_unidecfiles` directory. The session writes its versioned `rawdata.npz` event cache, configuration, native files, and PNGs below its own workspace. A session ZIP restores through that event cache. Restore with a CD-MS adapter and rerun before reading fresh results.

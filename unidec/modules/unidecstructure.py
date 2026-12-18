@@ -1,270 +1,70 @@
 import os
 import ntpath
-import time
-from dataclasses import asdict, dataclass
-from numbers import Integral, Real
+import platform
+from copy import copy
+
+import h5py
+import matplotlib as mpl
 import numpy as np
 import unidec.tools as ud
-import platform
-# import matplotlib.cm as cm
-import matplotlib as mpl
-import h5py
 from unidec._version import __version__
+from unidec.modules import unidec_parameters
 from unidec.modules.hdf5_tools import replace_dataset, get_dataset
-import io
+
+# Keep the established import paths for settings, containers, and constants.
+from unidec.modules.isodec_config import IsoDecConfig
+from unidec.modules.unidec_data import (
+    Chromatogram,
+    ChromatogramContainer,
+    DataContainer,
+    OligomerContainer,
+    ofile_reader,
+)
+from unidec.modules.unidec_parameters import (
+    CCS_BOUND_SPECS,
+    CDMS_PARAMETER_SPECS,
+    CHROMATOGRAM_TYPE_SPEC,
+    CONVENTIONAL_PARAMETER_SPECS,
+    HT_PARAMETER_SPECS,
+    HTseqDict,
+    IM_CALIBRATION_MODES,
+    IM_CALIBRATION_SPECS,
+    ION_MOBILITY_PARAMETER_SPECS,
+    META_PLOT_CROSSOVER,
+    META_PLOT_TOTAL,
+    NO_DEFAULT,
+    NO_UNSET_VALUE,
+    ParameterSpec,
+    UNICHROM_PARAMETER_SPECS,
+    WORKFLOW_PARAMETER_SPECS,
+)
 
 __author__ = 'Michael.Marty'
 
 version = __version__
 
 
-class _RegistrySentinel:
-    pass
-
-
-NO_DEFAULT = _RegistrySentinel()
-NO_UNSET_VALUE = _RegistrySentinel()
-
-
-@dataclass(frozen=True)
-class ParameterSpec:
-    """Metadata for one setting and its applicable acquisition modes.
-
-    Public specs appear in the automation schema. Bounds are inclusive,
-    optional specs accept ``None``, and ``affects`` identifies the stage
-    associated with the setting.
-    """
-
-    attribute: str
-    dtype: type
-    text_key: str | None
-    hdf5_key: str | None = None
-    minimum: float | None = None
-    maximum: float | None = None
-    choices: tuple | None = None
-    modes: tuple[str, ...] = ("ms", "imms", "cdms", "metaunidec", "unichrom")
-    affects: str = "deconvolution"
-    units: str | None = None
-    description: str = ""
-    public: bool = True
-    optional: bool = False
-    default: object = NO_DEFAULT
-    text_aliases: tuple[str, ...] = ()
-    hdf5_aliases: tuple[str, ...] = ()
-    text_unset: object = NO_UNSET_VALUE
-    hdf5_unset: object = NO_UNSET_VALUE
-
-    def schema(self):
-        schema = asdict(self)
-        for key in ("default", "text_aliases", "hdf5_aliases", "text_unset", "hdf5_unset"):
-            schema.pop(key)
-        schema["dtype"] = self.dtype.__name__
-        return schema
-
-
-CONVENTIONAL_PARAMETER_SPECS = (
-    ParameterSpec("minmz", float, "minmz", "minmz", 0, 1e9,
-                  affects="processing", units="m/z", optional=True, default="",
-                  text_unset=-1, hdf5_unset=0.0,
-                  description="Lower m/z limit. Unset uses the minimum of the input."),
-    ParameterSpec("maxmz", float, "maxmz", "maxmz", 0, 1e9,
-                  affects="processing", units="m/z", optional=True, default="",
-                  text_unset=-1, hdf5_unset=1000000.0,
-                  description="Upper m/z limit. Unset uses the maximum of the input."),
-    ParameterSpec("mzbins", float, "mzbins", "mzbins", 0, 1000,
-                  affects="processing", units="m/z", default=0,
-                  description="m/z bin width. Zero skips resampling onto m/z bins."),
-    ParameterSpec("startz", int, "startz", "startz", 1, 1000, units="charge", default=1,
-                  description="Lowest charge state in the deconvolution range."),
-    ParameterSpec("endz", int, "endz", "endz", 1, 1000, units="charge", default=50,
-                  description="Highest charge state in the deconvolution range."),
-    ParameterSpec("masslb", float, "masslb", "masslb", 0, 1e9, units="Da", default=5000,
-                  description="Lower mass limit for deconvolution."),
-    ParameterSpec("massub", float, "massub", "massub", 0, 1e9, units="Da", default=500000,
-                  description="Upper mass limit for deconvolution."),
-    ParameterSpec("massbins", float, "massbins", "massbins", 1e-12, 1e6, units="Da", default=10,
-                  description="Mass-axis spacing in the deconvolved distribution."),
-    ParameterSpec("numit", int, "numit", "numit", 1, 1000000, default=100,
-                  description="Maximum number of deconvolution iterations."),
-    ParameterSpec("mzsig", float, "mzsig", "mzsig", 1e-12, 1e6, units="m/z", default=0.85,
-                  description="Expected m/z peak width at half maximum."),
-    ParameterSpec("psig", float, "psig", "psig", 0, 1e6, default=1,
-                  description="Width of smoothing across neighboring data points for the same charge state."),
-    ParameterSpec("beta", float, "beta", "beta", 0, 1e6, default=0,
-                  description="Strength of charge-state softmax. Zero disables it."),
-    ParameterSpec("psfun", int, "psfun", "psfun", choices=(0, 1, 2), default=0,
-                  description="Peak shape in the m/z dimension."),
-    ParameterSpec("psfunz", int, "zpsfn", "psfunz", choices=(0, 1, 2), default=0,
-                  hdf5_aliases=("zpsfn",),
-                  description="Peak shape in the charge dimension."),
-    ParameterSpec("peakwindow", float, "peakwindow", "peakwindow", 0, 1e9,
-                  affects="peaks", units="Da", default=500,
-                  description="Mass neighborhood used to identify local maxima during peak picking."),
-    ParameterSpec("peakthresh", float, "peakthresh", "peakthresh", 0, 1,
-                  affects="peaks", default=0.1,
-                  description="Minimum intensity relative to the maximum for peak picking."),
-    ParameterSpec("imflag", int, "imflag", "imflag", public=False, default=0),
-    ParameterSpec("cdmsflag", int, "cdmsflag", "cdmsflag", public=False, default=0),
-    ParameterSpec("zzsig", float, "zzsig", "zzsig", public=False, default=1),
-    ParameterSpec("suppression_topn", int, "suppression_topn", "suppression_topn",
-                  public=False, default=0),
-    ParameterSpec("suppression_topx", float, "suppression_topx", "suppression_topx",
-                  public=False, default=0),
-    ParameterSpec("suppression_percent", float, "suppression_percent", "suppression_percent",
-                  public=False, default=0),
-    ParameterSpec("suppression_startit", int, "suppression_startit", "suppression_startit",
-                  public=False, default=3),
-    ParameterSpec("suppression_harmonic", int, "suppression_harmonic", "suppression_harmonic",
-                  public=False, default=0),
-    ParameterSpec("suppression_satellite", int, "suppression_satellite", "suppression_satellite",
-                  public=False, default=0),
-    ParameterSpec("variablepw", int, "variablepw", "variablepw", public=False, default=0),
-    ParameterSpec("minratio", float, "minratio", "minratio", public=False, default=0.0),
-    ParameterSpec("discreteplot", int, "discreteplot", "discreteplot", public=False, default=0),
-    ParameterSpec("smashflag", int, "smashflag", "smashflag", public=False, default=0),
-    ParameterSpec("msig", float, "msig", "msig", public=False, default=0),
-    ParameterSpec("molig", float, "molig", "molig", public=False, default=0),
-    ParameterSpec("mtabsig", float, "mtabsig", "mtabsig", public=False, default=0),
-    ParameterSpec("subbuff", float, "subbuff", "subbuff", public=False, default=0),
-    ParameterSpec("subtype", int, "subtype", "subtype", public=False, default=2),
-    ParameterSpec("smooth", float, "smooth", "smooth", public=False, default=0),
-    ParameterSpec("normthresh", int, "normthresh", "normthresh", public=False, default=1),
-    ParameterSpec("peakplotthresh", float, "peakplotthresh", "peakplotthresh",
-                  public=False, default=0.1),
-    ParameterSpec("separation", float, "plotsep", "plotsep", public=False, default=0.025,
-                  hdf5_aliases=("separation",)),
-    ParameterSpec("intthresh", float, "intthresh", "intthresh", public=False, default=0),
-    ParameterSpec("reductionpercent", float, "reductionpercent", "reductionpercent",
-                  public=False, default=0),
-    ParameterSpec("aggressiveflag", int, "aggressive", "aggressive", public=False, default=0,
-                  hdf5_aliases=("aggressiveflag",)),
-    ParameterSpec("rawflag", int, "rawflag", "rawflag", public=False, default=0),
-    ParameterSpec("rescale_newblur", int, "rescale_newblur", "rescale_newblur",
-                  public=False, default=1),
-    ParameterSpec("adductmass", float, "adductmass", "adductmass", public=False,
-                  default=1.007276467),
-    ParameterSpec("nativezub", float, "nativezub", "nativezub", public=False, default=1000),
-    ParameterSpec("nativezlb", float, "nativezlb", "nativezlb", public=False, default=-1000),
-    ParameterSpec("poolflag", int, "poolflag", "poolflag", public=False, default=2),
-    ParameterSpec("detectoreffva", float, "accvol", "accvol", public=False, default=0),
-    ParameterSpec("noiseflag", int, "noiseflag", "noiseflag", public=False, default=0),
-    ParameterSpec("linflag", int, "linflag", "linflag", public=False, default=2),
-    ParameterSpec("cmap", str, "cmap", "cmap", public=False, default="nipy_spectral"),
-    ParameterSpec("peakcmap", str, "peakcmap", "peakcmap", public=False, default="rainbow"),
-    ParameterSpec("spectracmap", str, "spectracmap", "spectracmap", public=False,
-                  default="rainbow"),
-    ParameterSpec("publicationmode", int, "publicationmode", "publicationmode",
-                  public=False, default=1),
-    ParameterSpec("isotopemode", int, "isotopemode", "isotopemode", public=False, default=0),
-    ParameterSpec("peaknorm", int, "peaknorm", "peaknorm", public=False, default=1),
-    ParameterSpec("datanorm", int, "datanorm", "datanorm", public=False, default=1),
-    ParameterSpec("baselineflag", int, "baselineflag", "baselineflag", public=False, default=1),
-    ParameterSpec("orbimode", int, "orbimode", "orbimode", public=False, default=0),
-    ParameterSpec("integratelb", float, "integratelb", "integratelb", public=False,
-                  optional=True, default=None, text_unset="auto"),
-    ParameterSpec("integrateub", float, "integrateub", "integrateub", public=False,
-                  optional=True, default=None, text_unset="auto"),
-    ParameterSpec("filterwidth", int, "filterwidth", "filterwidth", public=False, default=20),
-    ParameterSpec("zerolog", float, "zerolog", "zerolog", public=False, default=-12),
-    ParameterSpec("doubledec", bool, "doubledec", "doubledec", public=False, default=False),
-    ParameterSpec("manualfileflag", int, None, "manualfileflag", public=False, default=0),
-    ParameterSpec("mfileflag", int, None, "mfileflag", public=False, default=0),
+CD_AXIS_KEYS = {"smoothz": "smoothdt", "subbufz": "subbufdt"}
+CD_SCALAR_KEYS = {"zsig": "csig", "cdzsig": "zzsig", "CDcalmode": "subtype"}
+_OPTIONAL_BOUNDS = (
+    ("minmz", "maxmz"), ("mindt", "maxdt"), ("time_start", "time_end"),
+    ("integratelb", "integrateub"),
 )
-
-
-ION_MOBILITY_PARAMETER_SPECS = (
-    ParameterSpec("mindt", float, "mindt", "mindt", 0, 1e9,
-                  modes=("imms",), affects="processing", units="ms", optional=True,
-                  description="Lower drift-time limit for preprocessing."),
-    ParameterSpec("maxdt", float, "maxdt", "maxdt", 0, 1e9,
-                  modes=("imms",), affects="processing", units="ms", optional=True,
-                  description="Upper drift-time limit for preprocessing."),
-    ParameterSpec("smoothdt", float, "smoothdt", "smoothdt", 0, 1e6,
-                  modes=("imms",), affects="processing",
-                  description="Smoothing width along the drift-time axis."),
-    ParameterSpec("subbufdt", float, "subbufdt", "subbufdt", 0, 1e6,
-                  modes=("imms",), affects="processing",
-                  description="Background subtraction window along the drift-time axis."),
-    ParameterSpec("dtsig", float, "dtsig", "dtsig", 0, 1e6,
-                  modes=("imms",), units="ms",
-                  description="Drift-time peak width used in IM-MS deconvolution."),
-    ParameterSpec("ccslb", float, "ccslb", "ccslb", 0, 1e9,
-                  modes=("imms",), units="CCS",
-                  description="Lower collision cross section limit."),
-    ParameterSpec("ccsub", float, "ccsub", "ccsub", 0, 1e9,
-                  modes=("imms",), units="CCS",
-                  description="Upper collision cross section limit."),
-    ParameterSpec("ccsbins", float, "ccsbins", "ccsbins", 1e-12, 1e9,
-                  modes=("imms",), units="CCS",
-                  description="Collision cross section bin width."),
+_RANGE_PAIRS = (*_OPTIONAL_BOUNDS, ("startz", "endz"), ("masslb", "massub"),
+                ("ccslb", "ccsub"), ("nativezlb", "nativezub"), ("nativeccslb", "nativeccsub"))
+_TEXT_BATCH_ATTRIBUTES = {"imflag", "cdmsflag", "minmz", "maxmz", "mindt", "maxdt"}
+_LIST_DATASETS = ("masslist", "manuallist", "oligomerlist", "smashlist", "doubledec_kernel")
+_PROVENANCE_SPECS = (
+    ParameterSpec("version", str, "version", "version", public=False),
+    ParameterSpec("infname", str, "input", public=False),
+    ParameterSpec("outfname", str, "output", public=False),
+    ParameterSpec("original_file", str, "original_file", "original_file", public=False),
 )
-
-
-CDMS_PARAMETER_SPECS = (
-    ParameterSpec("CDslope", float, "CDslope", "CDslope", -1e12, 1e12,
-                  modes=("cdms",), affects="processing",
-                  description="Calibration slope used to estimate charge from ion intensity."),
-    ParameterSpec("CDzbins", int, "CDzbins", "CDzbins", 1, 1000,
-                  modes=("cdms",), affects="processing", units="charge",
-                  description="Charge binning setting for the CD-MS histogram."),
-    ParameterSpec("CDres", float, "CDres", "CDres", 0, 1e6,
-                  modes=("cdms",), affects="processing", units="m/z",
-                  description="m/z resolution setting used to filter centroids in CD-MS preprocessing."),
-    ParameterSpec("csig", float, "csig", "csig", 0, 1e6,
-                  modes=("cdms",), units="charge",
-                  description="Charge-domain smoothing width."),
-    ParameterSpec("zzsig", float, "zzsig", "zzsig", 0, 1e6,
-                  modes=("cdms",), units="charge",
-                  description="Charge-state smoothing width."),
-    ParameterSpec("subtype", int, "subtype", "subtype", choices=(0, 1),
-                  modes=("cdms",), affects="processing",
-                  description="CD-MS calibration branch. Use 0 for noise-scaled calibration or 1 for direct calibration with a positive slope."),
-)
-
-
-UNICHROM_PARAMETER_SPECS = (
-    ParameterSpec("chromatogram_type", int, "chromatogram_type", "chromatogram_type",
-                  choices=(0, 1), modes=("unichrom",), affects="windowing",
-                  description="Chromatogram selection. Use 0 for TIC or 1 for BPC."),
-    ParameterSpec("time_window", float, "chrom_time_window", "chrom_time_window", 1e-12, 1e9,
-                  modes=("unichrom",), affects="windowing", units="time",
-                  description="Width of regular chromatographic time windows."),
-    ParameterSpec("chrom_peak_width", float, "chrom_peak_width", "chrom_peak_width", 1e-12, 1e9,
-                  modes=("unichrom",), affects="windowing", units="time",
-                  description="Time window used to average a spectrum around a chromatographic peak."),
-    ParameterSpec("scan_window", float, "scan_window", "scan_window", 1e-12, 1e9,
-                  modes=("unichrom",), affects="windowing", units="scan",
-                  description="Number of scans per scan window."),
-    ParameterSpec("time_start", float, "time_start", "time_start", 0, 1e12,
-                  modes=("unichrom",), affects="windowing", units="time", optional=True,
-                  description="Lower time bound for chromatogram windowing."),
-    ParameterSpec("time_end", float, "time_end", "time_end", 0, 1e12,
-                  modes=("unichrom",), affects="windowing", units="time", optional=True,
-                  description="Upper time bound for chromatogram windowing."),
-    ParameterSpec("dtsig", float, "dtsig", "dtsig", 0, 1e6,
-                  modes=("unichrom",), units="time",
-                  description="Width used for coupled chromatographic deconvolution."),
-)
-
-
-_PARAMETER_SPECS = (CONVENTIONAL_PARAMETER_SPECS + ION_MOBILITY_PARAMETER_SPECS
-                    + CDMS_PARAMETER_SPECS + UNICHROM_PARAMETER_SPECS)
-
-
-def ofile_reader(path):
-    oligos = []
-    for line in open(path):
-        if len(line) > 1:
-            a = np.array(line.split())
-            string = " ".join(a[4:])
-            oarray = np.array([a[0], a[1], a[2], a[3], string])
-            oligos.append(oarray)
-    return np.array(oligos)
 
 
 def read_attr(thing, string, config_group):
     try:
-        if string in list(config_group.attrs.keys()):
+        if string in config_group.attrs:
             val = config_group.attrs.get(string)
             if isinstance(val, np.ndarray):
                 return val[0]
@@ -283,141 +83,73 @@ class UniDecConfig(object):
     config to text file for running UniDec core binaries and for storing parameters for GUI.
     """
 
-    _HDF5_COMPAT_STRING_KEYS = frozenset({"version", "original_file"})
-
     @staticmethod
     def scalar_parameter_specs():
-        """Return the reviewed conventional-MS scalar persistence registry."""
-        return CONVENTIONAL_PARAMETER_SPECS
+        """Return the reviewed scalar persistence registry."""
+        return unidec_parameters.SCALAR_PARAMETER_SPECS
 
     @classmethod
     def validate_parameter_registry(cls):
-        """Raise ``ValueError`` when the conventional scalar registry is ambiguous."""
-        specs = cls.scalar_parameter_specs()
-        attributes = set()
-        errors = []
-        for spec in specs:
-            if spec.attribute in attributes:
-                errors.append(f"duplicate attribute {spec.attribute}")
-            attributes.add(spec.attribute)
-            if spec.dtype not in (bool, int, float, str):
-                errors.append(f"unsupported dtype for {spec.attribute}: {spec.dtype}")
-            if spec.default is NO_DEFAULT:
-                errors.append(f"missing default for {spec.attribute}")
-            elif not spec.optional or spec.default not in ("", None):
-                if spec.dtype is bool and not isinstance(spec.default, bool):
-                    errors.append(f"invalid bool default for {spec.attribute}")
-                elif spec.dtype is int and (isinstance(spec.default, bool)
-                                            or not isinstance(spec.default, Integral)):
-                    errors.append(f"invalid int default for {spec.attribute}")
-                elif spec.dtype is float and (isinstance(spec.default, bool)
-                                              or not isinstance(spec.default, Real)):
-                    errors.append(f"invalid float default for {spec.attribute}")
-                elif spec.dtype is str and not isinstance(spec.default, str):
-                    errors.append(f"invalid string default for {spec.attribute}")
-            if spec.text_key is None and spec.hdf5_key is None:
-                errors.append(f"no persistence key for {spec.attribute}")
-
-        for file_format in ("text", "hdf5"):
-            try:
-                cls.serialized_parameter_index(file_format)
-            except ValueError as error:
-                errors.append(str(error))
-        if errors:
-            raise ValueError("Invalid parameter registry: " + "; ".join(errors))
+        """Raise ``ValueError`` when the scalar registry is ambiguous."""
+        unidec_parameters.validate_parameter_registry(cls.scalar_parameter_specs())
 
     @classmethod
     def serialized_parameter_index(cls, file_format):
         """Return canonical and legacy key lookups for one persistence format."""
-        if file_format not in ("text", "hdf5"):
-            raise ValueError("file_format must be 'text' or 'hdf5'")
-        key_name = f"{file_format}_key"
-        aliases_name = f"{file_format}_aliases"
-        index = {}
-        for spec in cls.scalar_parameter_specs():
-            keys = (getattr(spec, key_name),) + getattr(spec, aliases_name)
-            for key in keys:
-                if key is None:
-                    continue
-                existing = index.get(key)
-                if existing is not None and existing is not spec:
-                    raise ValueError(
-                        f"duplicate {file_format} key {key} for "
-                        f"{existing.attribute} and {spec.attribute}")
-                index[key] = spec
-        return index
+        return unidec_parameters.serialized_parameter_index(cls.scalar_parameter_specs(), file_format)
 
-    def iter_serialized_parameters(self, file_format):
-        """Yield registry-backed scalar keys, converted values, and declared types."""
-        if file_format not in ("text", "hdf5"):
-            raise ValueError("file_format must be 'text' or 'hdf5'")
-        key_name = f"{file_format}_key"
-        unset_name = f"{file_format}_unset"
-        for spec in self.scalar_parameter_specs():
-            key = getattr(spec, key_name)
-            if key is None:
-                continue
-            value = getattr(self, spec.attribute)
-            using_unset_value = False
-            if spec.optional and value in ("", None):
-                unset_value = getattr(spec, unset_name)
-                if unset_value is NO_UNSET_VALUE:
-                    continue
-                value = unset_value
-                using_unset_value = True
-            if not (file_format == "text" and using_unset_value):
-                if spec.dtype is bool:
-                    value = bool(value)
-                    if file_format == "text":
-                        value = int(value)
-                elif spec.dtype is int:
-                    value = int(value)
-                elif spec.dtype is float:
-                    value = float(value)
-                elif spec.dtype is str:
-                    value = str(value)
-            yield key, value, spec.dtype
+    @staticmethod
+    def _value(owner, spec):
+        value = getattr(owner, spec.attribute)
+        if isinstance(value, str) and value == "" or value is None:
+            if spec.optional:
+                return None
+            if spec.dtype is not str:
+                # A cleared GUI number box stores "". Save the default, as older writers
+                # omitted the blank value and readers fell back to it.
+                if isinstance(owner, IsoDecConfig) and spec.attribute == "adductmass":
+                    parent_spec = next(item for item in UniDecConfig.scalar_parameter_specs()
+                                       if item.attribute == "adductmass")
+                    return UniDecConfig._value(owner.config, parent_spec)
+                value = spec.default
+        return spec.dtype(value)
 
-    def _read_hdf5_scalar_parameters(self, config_group):
-        """Read reviewed conventional scalars with canonical-key precedence."""
-        self.integratelb = None
-        self.integrateub = None
-        if config_group is None:
-            return
-        index = self.serialized_parameter_index("hdf5")
-        attributes = config_group.attrs
-        for spec in self.scalar_parameter_specs():
-            keys = (spec.hdf5_key,) + spec.hdf5_aliases
-            for key in keys:
-                if key is None or key not in attributes:
-                    continue
-                matched_spec = index[key]
-                value = attributes[key]
-                if isinstance(value, np.ndarray):
-                    value = value[0]
-                if matched_spec.dtype is bool:
-                    value = bool(value)
-                setattr(self, matched_spec.attribute, value)
-                break
-        self.normalize_integration_bounds()
+    def _parameter_entries(self):
+        for spec in (*self.scalar_parameter_specs(), *_PROVENANCE_SPECS):
+            yield self, spec
+        for spec in IsoDecConfig.parameters:
+            yield self.idconfig, spec
 
-    def normalize_integration_bounds(self):
-        """Normalize legacy automatic integration values to the runtime ``None`` form."""
-        for attribute in ("integratelb", "integrateub"):
-            value = getattr(self, attribute)
-            if value == "" or value is None:
-                setattr(self, attribute, None)
-        if self.integratelb == -1 and self.integrateub == -1:
-            self.integratelb = None
-            self.integrateub = None
+    def get_dict(self):
+        """Return a fresh snapshot of every declared parameter by canonical key.
+
+        Unset optional values are ``None``. Changing the result leaves the config untouched.
+        """
+        return {spec.text_key: self._value(owner, spec) for owner, spec in self._parameter_entries()}
+
+    def report_dict(self):
+        """Return the snapshot for display, showing unset values as ``unset``."""
+        return {key: "unset" if value is None else value for key, value in self.get_dict().items()}
+
+    def __iter__(self):
+        return iter(self.get_dict())
+
+    def __getitem__(self, key):
+        """Return ``(value, declared_type)`` for a canonical parameter key."""
+        for owner, spec in self._parameter_entries():
+            if spec.text_key == key:
+                return self._value(owner, spec), spec.dtype
+        raise KeyError(f"Key '{key}' not found in configuration.")
+
+    def __str__(self):
+        return "".join(f"{key}: {value}\n" for key, value in self.report_dict().items())
 
     def resolved_integration_bounds(self):
         """Return effective offsets, or ``None`` when peak height should be used."""
-        self.normalize_integration_bounds()
         if self.integratelb == 0 and self.integrateub == 0:
             return None
-        lb = -float(self.peakwindow) if self.integratelb is None else float(self.integratelb)
-        ub = float(self.peakwindow) if self.integrateub is None else float(self.integrateub)
+        lb = -float(self.peakwindow) if self.integratelb in (None, "") else float(self.integratelb)
+        ub = float(self.peakwindow) if self.integrateub in (None, "") else float(self.integrateub)
         if not np.isfinite(lb) or not np.isfinite(ub):
             raise ValueError("Integration bounds must be finite")
         if lb >= ub:
@@ -425,19 +157,22 @@ class UniDecConfig(object):
         return lb, ub
 
     def _parameter_specs(self):
-        if getattr(self, "agent_mode", None) == "unichrom":
+        agent_mode = getattr(self, "agent_mode", None)
+        if agent_mode == "unichrom":
             mode = "unichrom"
-        elif self.cdmsflag == 1:
+        elif agent_mode != "cdms" and self._is_uccd_config():
+            mode = "uccd"
+        elif self.cdmsflag in (1, 2) and self.imflag != 1:
             mode = "cdms"
         elif self.imflag == 1:
             mode = "imms"
-        elif self.metamode == -1:
+        elif self._uses_meta_outputs():
             mode = "metaunidec"
         else:
             mode = "ms"
         return {
             spec.attribute: spec
-            for spec in _PARAMETER_SPECS
+            for spec in self.scalar_parameter_specs()
             if spec.public and mode in spec.modes
         }
 
@@ -460,83 +195,23 @@ class UniDecConfig(object):
             value = getattr(self, name)
             if specs[name].optional and value in ("", -1, None):
                 value = None
+            elif name == "htbit":
+                # The engine and filename parser can set integer sequence identifiers.
+                value = str(value)
             values[name] = value
         return values
-
-    @staticmethod
-    def _validate_parameter_value(spec, value):
-        if value is None:
-            if spec.optional:
-                return None
-            raise ValueError("may not be None")
-        if isinstance(value, (bool, np.bool_)):
-            raise ValueError("must be a number, not a boolean")
-        if spec.dtype is int:
-            if not isinstance(value, Integral):
-                raise ValueError("must be an integer")
-            normalized = int(value)
-        elif spec.dtype is float:
-            if not isinstance(value, Real):
-                raise ValueError("must be a number")
-            normalized = float(value)
-        else:
-            if not isinstance(value, spec.dtype):
-                raise ValueError(f"must be {spec.dtype.__name__}")
-            normalized = value
-        if isinstance(normalized, (int, float)) and not np.isfinite(normalized):
-            raise ValueError("must be finite")
-        if spec.minimum is not None and normalized < spec.minimum:
-            raise ValueError(f"must be at least {spec.minimum:g}")
-        if spec.maximum is not None and normalized > spec.maximum:
-            raise ValueError(f"must be at most {spec.maximum:g}")
-        if spec.choices is not None and normalized not in spec.choices:
-            raise ValueError(f"must be one of {spec.choices}")
-        return normalized
 
     def validate_parameters(self, values):
         """Validate an update and return normalized values without changing this config."""
         if not hasattr(values, "items"):
             raise ValueError("Parameter updates must be a mapping")
         specs = self._parameter_specs()
-        unknown = set(values) - set(specs)
-        if unknown:
-            raise ValueError("Unsupported parameters: " + ", ".join(sorted(unknown)))
-        normalized = {}
-        errors = []
-        for name, value in values.items():
-            try:
-                normalized[name] = self._validate_parameter_value(specs[name], value)
-            except ValueError as error:
-                errors.append(f"{name} {error}")
-        if errors:
-            raise ValueError("; ".join(errors))
-
+        normalized = unidec_parameters.normalize_parameter_updates(values, specs)
         proposed = self.parameter_values()
         proposed.update(normalized)
-        if proposed["startz"] > proposed["endz"]:
-            errors.append("startz must be less than or equal to endz")
-        if (proposed["minmz"] is not None and proposed["maxmz"] is not None
-                and proposed["minmz"] >= proposed["maxmz"]):
-            errors.append("minmz must be less than maxmz")
-        if proposed["masslb"] >= proposed["massub"]:
-            errors.append("masslb must be less than massub")
-        if self.imflag == 1:
-            if (proposed["mindt"] is not None and proposed["maxdt"] is not None
-                    and proposed["mindt"] >= proposed["maxdt"]):
-                errors.append("mindt must be less than maxdt")
-            if proposed["ccslb"] >= proposed["ccsub"]:
-                errors.append("ccslb must be less than ccsub")
-        if self.cdmsflag == 1 and proposed["CDslope"] == 0:
-            errors.append("CDslope must be nonzero")
-        if getattr(self, "agent_mode", None) == "unichrom":
-            time_start = proposed["time_start"]
-            time_end = proposed["time_end"]
-            if (time_start is None) != (time_end is None):
-                errors.append("time_start and time_end must either both be set or both be null")
-            elif time_start is not None and time_start >= time_end:
-                errors.append("time_start must be less than time_end")
-        if errors:
-            raise ValueError("; ".join(errors))
+        unidec_parameters.validate_proposed_parameters(
+            proposed, specs, getattr(self, "agent_mode", None)
+        )
         return normalized
 
     def update_parameters(self, values):
@@ -547,24 +222,42 @@ class UniDecConfig(object):
         """
         normalized = self.validate_parameters(values)
         for name, value in normalized.items():
-            spec = self._parameter_specs()[name]
-            setattr(self, name, "" if value is None and spec.optional else value)
-        self.numz = self.endz - self.startz + 1
+            setattr(self, name, value)
         return normalized
 
     def __init__(self):
-        """
-        Initialize Everything. Set default paths and run self.initialize
-        :return: UniDecConfig object
-        """
         self.version = version
-        self.inputversion = None
         self.dtype = ud.dtype
-        self.centroided = 0
-        self.verbose = 0
-
-        # File names and paths
         self.system = platform.system()
+        self._set_initial_paths()
+
+        self._apply_scalar_defaults()
+        self.filetype = 0
+        self.autotune = False
+
+        self.twavedict = {mode: label for mode, label in IM_CALIBRATION_MODES.items() if mode != 0}
+        self.backgroundchoices = ["Subtract Minimum", "Subtract Line", "Subtract Curved", "Subtract Constant"]
+        self.isotopechoices = ["Isotopes: Off", "Isotopes: Mono", "Isotopes: Average"]
+        self.figsize = (6, 5)
+        self.mass_proton = 1.007276467
+        self.mass_diff_carbon = 1.0033
+        self.polarity = "Positive"
+        self.ccsconstant = 0
+        self.massdatnorm = 1
+
+        self.htmode = False
+        self.htseq = ""
+        self.demultiplexchoices = ["HT", "mHT", "FT", "aFT", "MRS"]
+        self.showlegends = True
+
+        self._reset_runtime_state(massdatnormtop=1)
+        self._reset_deconvolution_state()
+        self.cmaps = None
+        self.cmaps2 = None
+        self.isoconfig = IsoDecConfig(self)
+        self.initialize()
+
+    def _set_initial_paths(self):
         self.infname = "input.dat"
         self.outfname = ""
         self.mfile = "mass.dat"
@@ -615,476 +308,31 @@ class UniDecConfig(object):
         self.masstablefile = ''
         self.defaultconfig = ''
 
-        self.imflag = 0
-        self.cdmsflag = 0
-        self.metamode = -2
-        self.filetype = 0
-        self.autotune = False
-
-        self.time_window = 2
-        self.chrom_peak_width = 2
-        self.chromatogram_type = 0
-        self.chromatogram_norm = 0
-        self.calc_unichrom_scores = False
-        self.sw_time_window = 1
-        self.sw_scan_offset = 10
-        self.scan_window = 1
-        self.time_start = ""
-        self.time_end = ""
-
-        self.twavedict = {1: "Logarithmic", 2: "Linear", 3: "Power Law", 4: "SLIM poly2", 5: "SLIM poly3"}
-        self.backgroundchoices = ["Subtract Minimum", "Subtract Line",
-                                  "Subtract Curved", "Subtract Constant"]  # , "Subtract SavGol","Subtract Polynomial"]
-        self.isotopechoices = ["Isotopes: Off", "Isotopes: Mono", "Isotopes: Average"]
-        self.figsize = (6, 5)
-        self.mass_proton = 1.007276467
-        self.mass_diff_carbon = 1.0033
-        self.polarity = "Positive"
-
-        # Initialize Parameters
-        # plotting
-        self.publicationmode = 1
-        self.discreteplot = 0
-        self.cmap = u"nipy_spectral"
-        self.peakcmap = u"rainbow"
-        self.spectracmap = u"rainbow"
-        self.rawflag = 0
-        self.rescale_newblur = 1
-
-        # data prep
-        self.minmz = ''
-        self.maxmz = ''
-        self.intscale = u"Linear"
-
-        # Results
-        self.error = 0
-        self.runtime = 0
-
-        # IM specific
-        self.mindt = ''
-        self.maxdt = ''
-        self.zout = 0
-        self.pusher = 0
-        self.temp = 25
-        self.pressure = 2
-        self.volt = 50
-        self.to = 0
-        self.driftlength = 0.18202
-        self.tcal1 = 0.3293
-        self.tcal2 = 6.3597
-        self.tcal3 = 0
-        self.tcal4 = 0
-        self.edc = 1.57
-        self.gasmass = 4.002602
-        self.twaveflag = 0
-        self.ccsconstant = 0
-
-        # Misc
-        self.batchflag = 0
-        self.procflag = 0
-        self.massdatnormtop = 0
-        self.mfileflag = 0
-        self.manualfileflag = 0
-        self.kendrickmass = None
-
-        self.masslist = []
-        self.matchlist = []
-        self.oligomerlist = []
-        self.manuallist = []
-        self.smashlist = []
-        self.smashflag = 0
-        self.zoffs = []
-        self.smashrange = []
-        self.massoffset = 0
-        self.extractshape = 0
-        self.gridparams = None
-        self.griddecon = None
-        self.defectparams = None
-        self.defectcomparefiles = [None, None]
-        self.matchtolerance = 1000
-
-        self.avgscore = 0
-
-        # Data Prep
-        self.detectoreffva = 0
-        self.mzbins = 0
-        self.linflag = 2 # Options:
-        self.smooth = 0
-        self.subbuff = 0
-        self.subtype = 2
-        self.intthresh = 0
-        self.reductionpercent = 0
-
-        # unidec
-        self.numit = 100
-        self.zzsig = 1
-        self.psig = 1
-        self.beta = 0
-
-        self.suppression_topn = 0
-        self.suppression_topx = 0
-        self.suppression_percent = 0
-        self.suppression_startit = 3
-        self.suppression_harmonic = 0
-        self.suppression_satellite = 0
-
-        self.startz = 1
-        self.endz = 50
-        self.numz = 50
-        self.mzsig = 0.85
-        self.variablepw = 0
-        self.minratio = 0.0
-        self.automzsig = 0
-        self.psfun = 0
-        self.psfunz = 0
-        self.autopsfun = 0
-        self.massub = 500000
-        self.masslb = 5000
-        self.msig = 0
-        self.molig = 0
-        self.massbins = 10
-        self.adductmass = 1.007276467
-        self.baselineflag = 1
-        self.aggressiveflag = 0
-        self.noiseflag = 0
-        self.isotopemode = 0
-        self.orbimode = 0
-        self.massdatnormtop = 1
-        self.massdatnorm = 1
-
-        # Other
-        self.mtabsig = 0
-        self.poolflag = 2
-        self.nativezub = 1000
-        self.nativezlb = -1000
-        self.integratelb = None
-        self.integrateub = None
-        self.filterwidth = 20
-        self.zerolog = -12
-
-        # Peak Selection and plotting
-        self.peakwindow = 500
-        self.peakthresh = 0.1
-        self.normthresh = 1
-        self.peakplotthresh = 0.1
-        self.separation = 0.025
-        self.peaknorm = 1
-        self.exwindow = 10
-        self.exchoice = 0
-        self.exchoicez = 1
-        self.exthresh = 10
-        self.exnorm = 1
-        self.exnormz = 0
-        self.datanorm = 1
-        self.numtot = 20
-        self.crossover = 100
-
-        # IM Specific
-        self.smoothdt = 0
-        self.subbufdt = 0
-        self.ccslb = 100
-        self.ccsub = 25000
-        self.nativeccsub = 20000
-        self.nativeccslb = -20000
-        self.dtsig = 0.2
-        self.UClineardecon = 1
-        self.UCtype = 0
-        self.unichromzeropad = 0
-        self.ccsbins = 100
-        self.compressflag = 1
-
-        # Reused by IM and CD
-        self.csig = 0
-        # Charge Detection
-        self.CDslope = 0.2074
-        self.CDzbins = 1
-        self.CDres = 0
-        self.CDScanStart = -1
-        self.CDScanEnd = -1
-        self.CDiitflag = False
-        self.CDprethresh = 0
-
-        # Hadamard Transform Parameters
-        self.htmode = False
-        self.htseq = ""
-        self.htbit = "5"
-        self.HTksmooth = 0
-        self.HTanalysistime = 38.0
-        self.HTcycletime = 2.0
-        self.HTtimepad = 0.0
-        self.HTtimeshift = 7.0
-        self.HTcycleindex = -1
-        self.HTxaxis = "Time"
-        self.CDScanCompress = 3
-        self.HTmaxscans = -1
-        self.HToutputub = -1
-        self.HToutputlb = -1
-
-        self.demultiplexmode = "HT"
-        self.demultiplexchoices = ["HT", "mHT", "FT", "aFT", "MRS"]
-        self.FTstart = 5
-        self.FTend = 1000
-        self.FTflatten = True
-        self.FTapodize = 1
-        self.FTsmooth = 0
-        self.HTmaskn = 1000
-        self.HTwin = 5
-        self.showlegends = True
-
-        self.doubledec = False
-        self.kernel = ""
-        self.kerneldata = np.array([])
-
-        # IsoDec specific
-        self.isomode = 0
-
-        self.cmaps = None
-        self.cmaps2 = None
-
-        self.isoconfig = IsoDecConfig(self)
-
-        self.namedict = {}
-
-        self.initialize()
-
-    def get_dict(self):
-        self.namedict = {
-            "version": (self.version, str),
-            "imflag": (self.imflag, int),
-            "cdmsflag": (self.cdmsflag, int),
-            "input": (self.infname, str),
-            "output": (self.outfname, str),
-            "original_file": (self.original_file, str),
-            "numit": (self.numit, int),
-            "numz": (self.numz, int),
-            "endz": (self.endz, int),
-            "startz": (self.startz, int),
-            "zzsig": (self.zzsig, float),
-            "psig": (self.psig, float),
-            "beta": (self.beta, float),
-            "suppression_topn": (self.suppression_topn, int),
-            "suppression_topx": (self.suppression_topx, float),
-            "suppression_percent": (self.suppression_percent, float),
-            "suppression_startit": (self.suppression_startit, int),
-            "suppression_harmonic": (self.suppression_harmonic, int),
-            "suppression_satellite": (self.suppression_satellite, int),
-            "mzsig": (self.mzsig, float),
-            "psfun": (self.psfun, int),
-            "zpsfn": (self.psfunz, int),
-            "discreteplot": (self.discreteplot, int),
-            "smashflag": (self.smashflag, int),
-            "massub": (self.massub, float),
-            "masslb": (self.masslb, float),
-            "msig": (self.msig, float),
-            "molig": (self.molig, float),
-            "massbins": (self.massbins, float),
-            "mtabsig": (self.mtabsig, float),
-            "isomode": (self.isomode, int),
-            "mfile": (self.mfile, str),
-            "manualfile": (self.manualfile, str),
-            "fwhmfile": (self.fwhmfile, str),
-            "minmz": (self.minmz, float),
-            "maxmz": (self.maxmz, float),
-            "subbuff": (self.subbuff, float),
-            "subtype": (self.subtype, int),
-            "smooth": (self.smooth, float),
-            "mzbins": (self.mzbins, float),
-            "peakwindow": (self.peakwindow, float),
-            "peakthresh": (self.peakthresh, float),
-            "normthresh": (self.normthresh, int),
-            "peakplotthresh": (self.peakplotthresh, float),
-            "plotsep": (self.separation, float),
-            "intthresh": (self.intthresh, float),
-            "reductionpercent": (self.reductionpercent, float),
-            "aggressive": (self.aggressiveflag, int),
-            "rawflag": (self.rawflag, int),
-            "rescale_newblur": (self.rescale_newblur, int),
-            "adductmass": (self.adductmass, float),
-            "nativezub": (self.nativezub, float),
-            "nativezlb": (self.nativezlb, float),
-            "poolflag": (self.poolflag, int),
-            "accvol": (self.detectoreffva, float),
-            "noiseflag": (self.noiseflag, int),
-            "linflag": (self.linflag, int),
-            "cmap": (self.cmap, str),
-            "peakcmap": (self.peakcmap, str),
-            "spectracmap": (self.spectracmap, str),
-            "publicationmode": (self.publicationmode, int),
-            "isotopemode": (self.isotopemode, int),
-            "peaknorm": (self.peaknorm, int),
-            "datanorm": (self.datanorm, int),
-            "baselineflag": (self.baselineflag, int),
-            "orbimode": (self.orbimode, int),
-            "integratelb": (self.integratelb, float),
-            "integrateub": (self.integrateub, float),
-            "filterwidth": (self.filterwidth, int),
-            "zerolog": (self.zerolog, float),
-            "doubledec": (self.doubledec, bool),
-            "kernel": (self.kernel, str),
-            "CDslope": (self.CDslope, float),
-            "CDzbins": (self.CDzbins, int),
-            "CDres": (self.CDres, float),
-            "CDScanStart": (self.CDScanStart, int),
-            "CDScanEnd": (self.CDScanEnd, int),
-            "CDiitflag": (self.CDiitflag, bool),
-            "CDprethresh": (self.CDprethresh, float),
-            "HTksmooth": (self.HTksmooth, float),
-            "CDScanCompress": (self.CDScanCompress, int),
-            "chromatogram_type": (self.chromatogram_type, int),
-            "chromatogram_norm": (self.chromatogram_norm, int),
-            "HTmaxscans": (self.HTmaxscans, int),
-            "HToutlb": (self.HToutputlb, float),
-            "HToutub": (self.HToutputub, float),
-            "HTtimepad": (self.HTtimepad, float),
-            "HTanalysistime": (self.HTanalysistime, float),
-            "HTxaxis": (self.HTxaxis, str),
-            "HTcycleindex": (self.HTcycleindex, int),
-            "HTcylctime": (self.HTcycletime, float),
-            "HTtimeshift": (self.HTtimeshift, float),
-            "htbit": (self.htbit, str),
-            "FTstart": (self.FTstart, float),
-            "FTend": (self.FTend, float),
-            "FTflatten": (self.FTflatten, bool),
-            "FTapodize": (self.FTapodize, int),
-            "demultiplexmode": (self.demultiplexmode, str),
-            "FTsmooth": (self.FTsmooth, float),
-            "HTmaskn": (self.HTmaskn, int),
-            "HTwin": (self.HTwin, int),
-            "csig": (self.csig, float),
-            "smoothdt": (self.smoothdt, float),
-            "subbufdt": (self.subbufdt, float),
-            "centroided": (self.centroided, bool),
-            "verbose": (self.verbose, bool),
-            "zout": (self.zout, int),
-            "pusher": (self.pusher, float),
-            "mindt": (self.mindt, float),
-            "maxdt": (self.maxdt, float),
-            "ccsub": (self.ccsub, float),
-            "ccslb": (self.ccslb, float),
-            "dtsig": (self.dtsig, float),
-            "ccsbins": (self.ccsbins, float),
-            "ubnativeccs": (self.nativeccsub, float),
-            "lbnativeccs": (self.nativeccslb, float),
-            "twaveflag": (self.twaveflag, int),
-            "temp": (self.temp, float),
-            "pressure": (self.pressure, float),
-            "volt": (self.volt, float),
-            "gasmass": (self.gasmass, float),
-            "tnaught": (self.to, float),
-            "driftlength": (self.driftlength, float),
-            "tcal1": (self.tcal1, float),
-            "tcal2": (self.tcal2, float),
-            "tcal3": (self.tcal3, float),
-            "tcal4": (self.tcal4, float),
-            "edc": (self.edc, float),
-            "variablepw": (self.variablepw, int),
-            "minratio": (self.minratio, float),
-        }
-        return self.namedict
-
-    def __iter__(self):
-        """
-        Allows iteration over the namedict keys.
-        :return: Iterator over namedict keys.
-        """
-        self.get_dict()
-        return iter(self.namedict.keys())
-
-    def __next__(self):
-        """ Allows iteration over the namedict values."""
-        keys = list(self.namedict.keys())
-        if not hasattr(self, '_iter_index'):
-            self._iter_index = 0
-        if self._iter_index < len(keys):
-            key = keys[self._iter_index]
-            self._iter_index += 1
-            return key, self.namedict[key]
-        else:
-            raise StopIteration
-
-    def __str__(self):
-        self.get_dict()
-        outstring = ""
-        for key in self.namedict.keys():
-            value, dtype = self.namedict[key]
-            if dtype == float:
-                try:
-                    value = float(value)
-                except ValueError:
-                    if value == '':
-                        value = -1
-                    else:
-                        raise ValueError(f"Value for {key} is not a valid float: {value}")
-                outstring += f"{key}: {value:.6f}\n"
-            elif dtype == int:
-                value = int(value)
-                outstring += f"{key}: {value:d}\n"
-            else:
-                outstring += f"{key}: {value}\n"
-        return outstring
-
-    def __getitem__(self, item):
-        """
-        Allows access to namedict items using the syntax config[key].
-        :param item: Key to access in namedict.
-        :return: Value associated with the key in namedict.
-        """
-        self.get_dict()
-        if item in self.namedict:
-            return self.namedict[item]
-        else:
-            raise KeyError(f"Key '{item}' not found in configuration.")
+    def _apply_scalar_defaults(self, scope=None):
+        for spec in self.scalar_parameter_specs():
+            if scope is None or spec.default_scope == scope:
+                setattr(self, spec.attribute, spec.default)
+        if scope in (None, "deconvolution") and getattr(self, "agent_mode", None) == "unichrom":
+            self.datanorm = 0
+            self.exnorm = 0
 
     def initialize(self):
-        """
-        Initialize configuration parameters but not paths. Runs self.default_colormaps
-        :return: None
-        """
+        """Reset processing, deconvolution, and plot state while keeping file paths."""
+        # Supply a fresh IsoDec config even when a subclass overrides the deconvolution reset.
         self.idconfig = IsoDecConfig(config=self)
+        self._apply_scalar_defaults("initialize")
+        self._reset_runtime_state()
+        self.default_decon_params()
+        self.default_colormaps()
 
-        # plotting
-        self.publicationmode = 1
-
-        self.discreteplot = 0
-        self.cmap = u"nipy_spectral"
-        self.peakcmap = u"rainbow"
-        self.spectracmap = u"rainbow"
-        self.rawflag = 0
-        self.rescale_newblur = 1
-
-        # data prep
-        self.minmz = ''
-        self.maxmz = ''
-        self.intscale = u"Linear"
-
-        # Results
+    def _reset_runtime_state(self, *, massdatnormtop=0):
+        self.intscale = "Linear"
         self.error = 0
         self.runtime = 0
-
-        # IM specific
-        self.mindt = ''
-        self.maxdt = ''
-        self.zout = 0
-        self.pusher = 0
-        self.temp = 25
-        self.pressure = 2
-        self.volt = 50
-        self.to = 0
-        self.driftlength = 0.18202
-        self.tcal1 = 0.3293
-        self.tcal2 = 6.3597
-        self.tcal3 = 0
-        self.tcal4 = 0
-        self.edc = 1.57
-        self.gasmass = 4.002602
-        self.twaveflag = 0
-
-        # Misc
+        self.avgscore = 0
         self.batchflag = 0
         self.procflag = 0
-        self.massdatnormtop = 0
-        self.mfileflag = 0
-        self.manualfileflag = 0
+        self.massdatnormtop = massdatnormtop
         self.kendrickmass = None
 
         self.masslist = []
@@ -1092,7 +340,6 @@ class UniDecConfig(object):
         self.oligomerlist = []
         self.manuallist = []
         self.smashlist = []
-        self.smashflag = 0
         self.zoffs = []
         self.smashrange = []
         self.massoffset = 0
@@ -1103,783 +350,463 @@ class UniDecConfig(object):
         self.defectcomparefiles = [None, None]
         self.matchtolerance = 1000
 
-        self.avgscore = 0
-
-        self.default_decon_params()
-
-        self.default_colormaps()
-
     def default_decon_params(self):
+        """Reset deconvolution settings and rebuild the active IsoDec config."""
+        # IsoDec takes the current adduct mass before UniDec restores its default.
         self.idconfig = IsoDecConfig(config=self)
-        # Data Prep
-        self.detectoreffva = 0
-        self.mzbins = 0
-        self.smooth = 0
-        self.subbuff = 0
-        self.subtype = 2
-        self.intthresh = 0
-        self.reductionpercent = 0
+        self._apply_scalar_defaults("deconvolution")
+        self._reset_deconvolution_state()
 
-        # unidec
-        self.numit = 100
-        self.zzsig = 1
-        self.psig = 1
-        self.beta = 0
-        self.suppression_topn = 0
-        self.suppression_topx = 0
-        self.suppression_percent = 0
-        self.suppression_startit = 3
-        self.suppression_harmonic = 0
-        self.suppression_satellite = 0
-        self.startz = 1
-        self.endz = 50
-        self.numz = 50
-        self.mzsig = 0.85
+    def _reset_deconvolution_state(self):
         self.automzsig = 0
-        self.psfun = 0
-        self.psfunz = 0
         self.autopsfun = 0
-        self.massub = 500000
-        self.masslb = 5000
-        self.msig = 0
-        self.molig = 0
-        self.massbins = 10
-        self.adductmass = 1.007276467
-        self.baselineflag = 1
-        self.aggressiveflag = 0
-        self.noiseflag = 0
-        self.isotopemode = 0
-        self.orbimode = 0
-
-        # Other
-        self.mtabsig = 0
-        self.poolflag = 2
-        self.nativezub = 1000
-        self.nativezlb = -1000
-        self.linflag = 2
-        self.integratelb = None
-        self.integrateub = None
-        self.filterwidth = 20
-        self.zerolog = -12
-
-        # Peak Selection and plotting
-        self.peakwindow = 500
-        self.peakthresh = 0.1
-        self.normthresh = 1
-        self.peakplotthresh = 0.1
-        self.separation = 0.025
-        self.peaknorm = 1
-        self.exwindow = 10
-        self.exchoice = 0
-        self.exchoicez = 1
-        self.exthresh = 10
-        self.exnorm = 1
-        self.exnormz = 0
-        self.datanorm = 1
-        self.numtot = 20
-        self.crossover = 100
-
-        # IM Specific
-        self.smoothdt = 0
-        self.subbufdt = 0
-        self.ccslb = 100
-        self.ccsub = 25000
-        self.nativeccsub = 20000
-        self.nativeccslb = -20000
-        self.dtsig = 0.2
-        self.UClineardecon = 1
-        self.UCtype = 0
-        self.unichromzeropad = 0
-        self.ccsbins = 100
+        self.numtot = META_PLOT_TOTAL.default
+        self.crossover = META_PLOT_CROSSOVER.default
         self.compressflag = 1
-
-        # Reused by IM and CD
-        self.csig = 0
-        # Charge Detection
-        self.CDslope = 0.2074
-        self.CDzbins = 1
-        self.CDres = 0
-        self.CDScanStart = -1
-        self.CDScanEnd = -1
-        self.CDprethresh = 0
-        self.HTksmooth = 0
-        self.CDScanCompress = 0
-        self.HTcycleindex = -1
-        self.HTxaxis = "Time"
-
-        self.doubledec = False
         self.kernel = ""
         self.kerneldata = np.array([])
 
     def default_colormaps(self):
-        """
-        Get default matplotlib colormaps and set names to self.cmaps.
-        A more list is set as self.cmaps2. For some reason, matplotlib v.1.5.0 allows viridis and other new colormaps
-        with the colormaps() but not cm.datad. Even weirder, they work for some things and not others. Solution, two
-        lists, one for the 2D plots and the other for the linear colors.
-        :return: None
-        """
-        # m = [i for i in cm.datad]
-        m2 = [map for map in mpl.colormaps]
+        """Populate independent lists of colormap names for plots."""
+        self.cmaps = sorted(mpl.colormaps)
+        self.cmaps2 = self.cmaps.copy()
 
-        self.cmaps = sorted(m2)
-        self.cmaps2 = sorted(m2)
+    def _uses_meta_outputs(self):
+        return getattr(self, "agent_mode", None) in ("metaunidec", "unichrom")
+
+    def _is_cd_config(self):
+        return self.imflag != 1 and (
+            self.cdmsflag in (1, 2) or getattr(self, "agent_mode", None) in ("cdms", "uccd"))
+
+    def _is_uccd_config(self):
+        return self._is_cd_config() and (
+            self.cdmsflag == 2 or getattr(self, "agent_mode", None) == "uccd")
 
     def config_export(self, name):
-        """
-        Writes config to file give in name. Typically in format: name value.
-
-        Also exports manuallist, masslist, and oligomerlist to text files.
-        :param name: File name to write to.
-        :return: None
-        """
-        self.numz = self.endz - self.startz + 1
-        self.get_dict()
-
+        """Write the text configuration and its sidecar files."""
         config_dir = os.path.dirname(os.path.abspath(name))
-        f = open(name, 'w+')
-        ignorelist = ["mfile", "manualfile", "fwhmfile", "smashfile", "ofile", "matchfile", "peaksfile", "kernel"]
-        for key in self.namedict.keys():
-            if key in ignorelist:
+        values = self.get_dict()
+        values["version"] = version
+        lines = []
+        for key, value in values.items():
+            if value is None:
                 continue
-            if self.namedict[key] is not None:
-                value, dtype = self.namedict[key]
-                if dtype == float:
-                    try:
-                        value = float(value)
-                    except (TypeError, ValueError):
-                        if value in ('', None):
-                            value = "auto" if key in ("integratelb", "integrateub") else -1
-                        else:
-                            raise ValueError(f"Value for {key} is not a valid float: {value}")
-                elif dtype == bool:
-                    value = int(bool(value))
-                elif dtype == int:
-                    try:
-                        value = int(value)
-                    except ValueError:
-                        if value == '':
-                            value = -1
-                        else:
-                            raise ValueError(f"Value for {key} is not a valid int: {value}")
+            if key in ("input", "output"):
+                value = self._path_for_config(value, config_dir)
+                if key == "output" and value == ".":
+                    value = "./"
+            if isinstance(value, bool):
+                value = int(value)
+            if value != "":
+                lines.append(f"{key} {value}\n")
 
-                if key in ("input", "output"):
-                    value = self._path_for_config(value, config_dir)
-                    if key == "output" and value == ".":
-                        value = "./"
-                outstring = str(value)
-                if outstring != "" and outstring != " ":
-                    f.write(key + " " + outstring + "\n")
+        self._export_text_sidecars()
+        with open(name, "w", encoding="utf-8") as stream:
+            stream.writelines(lines)
+            self._write_text_sidecar_paths(stream, config_dir)
 
+    def _write_text_sidecar_paths(self, stream, config_dir):
         if self.mfileflag:
             if not ud.isempty(self.masslist):
-                f.write("mfile " + self._path_for_config(self.mfile, config_dir) + "\n")
+                stream.write(f"mfile {self._path_for_config(self.mfile, config_dir)}\n")
             else:
                 print("Need to specify mass list. Running without mass list.")
         if self.manualfileflag:
             if not ud.isempty(self.manuallist):
-                f.write("manualfile " + self._path_for_config(self.manualfile, config_dir) + "\n")
+                stream.write(f"manualfile {self._path_for_config(self.manualfile, config_dir)}\n")
             else:
                 print("Need to specify manual assignments. Running without assignments.")
 
         if self.variablepw:
-            f.write("fwhmfile " + self._path_for_config(self.fwhmfile, config_dir) + "\n")
+            stream.write(f"fwhmfile {self._path_for_config(self.fwhmfile, config_dir)}\n")
 
         if self.kernel != "":
-            f.write("kernel " + self._path_for_config(self.kernel, config_dir) + "\n")
+            stream.write(f"kernel {self._path_for_config(self.kernel, config_dir)}\n")
 
-        # Add IsoDec Config to File
-        self.idconfig.config_export(f)
-
-        f.close()
-        # Export Mass List
-        if not ud.isempty(self.masslist):
-            ud.dataexport(self.masslist, self.mfile)
-        # Export Manual List
-        if not ud.isempty(self.manuallist):
-            self.manuallist = np.array(self.manuallist)
-            if self.imflag == 0:
-                if self.manuallist.shape[1] == 3:
-                    ud.dataexport(self.manuallist, self.manualfile)
-                else:
-                    print("Manual List Shape is wrong. Try using manual list tool again.")
-                    print(self.manuallist.shape)
+    def _export_text_sidecars(self):
+        for path, rows, columns in (
+            (self.mfile, self.masslist, None),
+            (self.manualfile, self.manuallist, 5 if self.imflag else 3),
+            (self.smashfile, self.smashlist, 4 if self.imflag or self.cdmsflag else 2),
+            (self.ofile, self.oligomerlist, None),
+        ):
+            if ud.isempty(rows):
+                if path in (self.smashfile, self.ofile) and os.path.isfile(path):
+                    os.unlink(path)
+                continue
+            if columns is not None:
+                rows = np.atleast_2d(rows)
+                if rows.shape[1] != columns:
+                    raise ValueError(f"{path} requires {columns} columns")
+            if path == self.ofile:
+                np.savetxt(path, np.atleast_2d(rows), fmt="%s")
             else:
-                if self.manuallist.shape[1] == 5:
-                    ud.dataexport(self.manuallist, self.manualfile)
-                else:
-                    print("Manual List Shape is wrong. Try using manual list tool again.")
-                    print(self.manuallist.shape)
-        # Export Smash list
-        if not ud.isempty(self.smashlist):
-            print("Exporting Smashlist:", self.smashlist, self.smashfile)
-            self.smashlist = np.array(self.smashlist)
-            if self.imflag == 0 and self.cdmsflag == 0:
-                if self.smashlist.shape[1] == 2:
-                    ud.dataexport(self.smashlist, self.smashfile)
-                else:
-                    print("Manual List Shape is wrong. Try using manual list tool again.")
-                    print(self.smashlist.shape)
+                ud.dataexport(rows, path)
+
+    def config_import(self, name, *, project=False):
+        """Stage and apply text settings. Project opens start from workflow defaults."""
+        if self.batchflag == 1:
+            return
+        values = {}
+        with open(name, encoding="utf-8-sig") as stream:
+            for line in stream:
+                parts = line.strip().split(maxsplit=1)
+                if not parts or parts[0].startswith("#"):
+                    continue
+                key = parts[0]
+                values[key] = parts[1] if len(parts) == 2 else ""
+        candidate = self._import_candidate(project)
+        candidate._load_scalar_values(values, "text", project)
+        candidate._load_text_sidecars(self, name, values, project)
+        self._apply_import(candidate)
+
+    def _import_candidate(self, project):
+        candidate = copy(self)
+        if project:
+            candidate._apply_scalar_defaults()
+            candidate.idconfig = IsoDecConfig(candidate)
+            candidate._reset_deconvolution_state()
+            candidate.masslist = candidate.manuallist = candidate.smashlist = candidate.oligomerlist = []
+            if candidate._uses_meta_outputs():
+                candidate.meta_fast = 1
+            elif getattr(candidate, "agent_mode", None) == "cdms":
+                candidate.cdmsflag = 1
+            elif getattr(candidate, "agent_mode", None) == "uccd":
+                candidate.cdmsflag = 2
+            elif self.imflag:
+                candidate.imflag = 1
+        else:
+            candidate.idconfig = copy(self.idconfig)
+            candidate.idconfig.config = candidate
+        return candidate
+
+    def _apply_import(self, candidate):
+        candidate.idconfig.config = self
+        self.__dict__.update(candidate.__dict__)
+
+    @staticmethod
+    def _skip(key, value, error):
+        print(f"Skipping {key}={value!r}: {error}")
+
+    def _load_scalar_values(self, values, file_format, project, *, collection=False):
+        specs = {spec.attribute: spec for spec in self.scalar_parameter_specs()}
+        updates = {}
+        supplied = set()
+        for name, spec in specs.items():
+            if file_format == "text" and self.batchflag and name not in _TEXT_BATCH_ATTRIBUTES:
+                continue
+            key, *aliases = (spec.persistence_key(file_format), *getattr(spec, f"{file_format}_aliases"))
+            source = next((item for item in (key, *aliases) if item in values), None)
+            if source is None:
+                continue
+            supplied.add(name)
+            try:
+                updates[name] = unidec_parameters.parse_parameter_value(spec, values[source], file_format)
+            except (ValueError, TypeError, OverflowError) as error:
+                self._skip(source, values[source], error)
+
+        im = updates.get("imflag", self.imflag) == 1
+        cd = not im and (updates.get("cdmsflag", self.cdmsflag) in (1, 2)
+                         or getattr(self, "agent_mode", None) in ("cdms", "uccd"))
+        meta = self._uses_meta_outputs() or collection
+        if not self.batchflag:
+            fallbacks = {**CD_AXIS_KEYS, **CD_SCALAR_KEYS} if cd else {"ccssig": "csig"} if im else {}
+            for name, alias in fallbacks.items():
+                if name not in supplied and alias in values:
+                    try:
+                        updates[name] = unidec_parameters.parse_parameter_value(specs[name], values[alias], file_format)
+                    except (ValueError, TypeError, OverflowError) as error:
+                        self._skip(alias, values[alias], error)
+            if file_format == "text" and "endz" not in supplied and "numz" in values:
+                try:
+                    count = int(values["numz"].split()[0]) if values["numz"].strip() else 0
+                    endz = updates.get("startz", self.startz) + count - 1
+                    if count < 1:
+                        raise ValueError("expected a positive charge count")
+                    updates["endz"] = unidec_parameters.validate_parameter_value(specs["endz"], endz)
+                except (ValueError, TypeError, OverflowError) as error:
+                    self._skip("numz", values["numz"], error)
+            if "dtsig" in supplied and "chromsig" not in supplied:
+                updates["chromsig"] = 0.0
+            if meta:
+                if "rawflag" in updates and updates["rawflag"] in (0, 1, 2, 3):
+                    raw = updates["rawflag"]
+                    updates["rawflag"] = raw % 2
+                    if "meta_fast" not in supplied:
+                        updates["meta_fast"] = raw // 2
+                updates["linflag"] = 2
+            if file_format == "text" and updates.get("subbuff", 0) < 0:
+                updates["subbuff"] = -updates["subbuff"]
+                if "subtype" not in supplied:
+                    updates["subtype"] = 2
+            # A saved config omits open bounds. A settings fragment can leave them untouched.
+            if project or "version" in values:
+                for pair in _OPTIONAL_BOUNDS:
+                    for name in pair:
+                        if name not in supplied:
+                            updates[name] = None
+            if updates.get("integratelb") == updates.get("integrateub") == -1:
+                updates["integratelb"] = updates["integrateub"] = None
+
+        self._validate_import_updates(updates, specs, im, cd)
+        for name, value in updates.items():
+            setattr(self, name, value)
+
+        if "original_file" in values and not self.original_file:
+            try:
+                self.original_file = unidec_parameters.parse_parameter_value(
+                    _PROVENANCE_SPECS[-1], values["original_file"], file_format)
+            except (ValueError, TypeError, OverflowError) as error:
+                self._skip("original_file", values["original_file"], error)
+        if not self.batchflag:
+            for spec in IsoDecConfig.parameters:
+                key = spec.text_key
+                if key in values:
+                    try:
+                        value = IsoDecConfig.parse_value(spec, values[key], legacy_text=file_format == "text")
+                    except (ValueError, TypeError, OverflowError) as error:
+                        self._skip(key, values[key], error)
+                    else:
+                        setattr(self.idconfig, spec.attribute, value)
+
+    def _validate_import_updates(self, updates, specs, im, cd):
+        for lower, upper in _RANGE_PAIRS:
+            lo, hi = (updates.get(key, getattr(self, key)) for key in (lower, upper))
+            if lo in (None, "") or hi in (None, ""):
+                continue
+            allow_equal = lower == "startz" or (lower == "integratelb" and lo == hi == 0)
+            if lo > hi or (lo == hi and not allow_equal):
+                for key in (lower, upper):
+                    if key in updates:
+                        self._skip(key, updates.pop(key), f"conflicting bounds {lower} and {upper}")
+        if cd and updates.get("CDslope") == 0:
+            self._skip("CDslope", updates.pop("CDslope"), "must be nonzero")
+        if im:
+            calibration = {spec.attribute: spec for spec in IM_CALIBRATION_SPECS}
+            proposed = {key: updates.get(key, getattr(self, key)) for key in calibration}
+            try:
+                unidec_parameters.validate_im_calibration(proposed, specs)
+            except ValueError as error:
+                for key in calibration.keys() & updates.keys():
+                    self._skip(key, updates.pop(key), error)
+
+    def _load_text_sidecars(self, previous, name, values, project):
+        if self.batchflag:
+            return
+        directory = os.path.dirname(os.path.abspath(name))
+        if not self.outfname and "output" in values:
+            self.outfname = self._resolve_config_path(values["output"], directory)
+            self.default_file_names(s="" if self.outfname.endswith(os.sep) else "_")
+        if previous.infname == "input.dat" and "input" in values:
+            self.infname = self._resolve_config_path(values["input"], directory)
+        for attr, path_key, flag, columns in (
+            ("masslist", "mfile", "mfileflag", None),
+            ("manuallist", "manualfile", "manualfileflag", 5 if self.imflag else 3),
+            ("smashlist", "smashfile", "smashflag", 4 if self.imflag or self.cdmsflag else 2),
+            ("oligomerlist", "ofile", None, None),
+            ("kerneldata", "kernel", "doubledec", 2),
+        ):
+            explicit = values.get(path_key)
+            path = self._resolve_config_path(explicit, directory) if explicit else getattr(self, path_key)
+            # Older writers saved neither the list flag nor its path and kept the list
+            # in the managed sidecar. Load it as before without changing the flag.
+            legacy_list = (path_key in ("mfile", "manualfile") and not explicit and flag not in values
+                           and (project or "version" in values))
+            managed = path_key in ("smashfile", "ofile") or legacy_list
+            if path_key in ("mfile", "manualfile") and explicit and flag not in values:
+                setattr(self, flag, 1)
+            if not explicit and not managed and flag not in values and not project:
+                continue
+            enabled = flag is not None and getattr(self, flag)
+            if path_key == "kernel" and explicit and not enabled:
+                self.kernel = path
+                self.kerneldata = np.array([])
+                continue
+            if not explicit and managed and not (project or ("version" in values and os.path.isfile(path))):
+                if path_key == "ofile" and "version" not in values:
+                    continue
+                if flag not in values and "version" not in values:
+                    continue
+            if (not explicit and not legacy_list and path_key in ("mfile", "manualfile")
+                    and (project or "version" in values)):
+                setattr(self, attr, np.array([]))
+                continue
+            if not explicit and not enabled and not os.path.isfile(path):
+                if project or "version" in values:
+                    setattr(self, attr, np.array([]))
+                continue
+            if not enabled and not managed:
+                continue
+            if not explicit and not os.path.isfile(path) and not enabled:
+                setattr(self, attr, np.array([]))
+                continue
+            try:
+                if not path:
+                    raise OSError("no file named")
+                rows = ofile_reader(path) if path_key == "ofile" else np.loadtxt(path, ndmin=2)
+                setattr(self, attr, self._checked_sidecar(rows, columns, attr))
+                if explicit:
+                    setattr(self, path_key, path)
+            except (OSError, TypeError, ValueError) as error:
+                self._skip(path_key, path, error)
+                if flag is not None:
+                    setattr(self, flag, getattr(previous, flag) if not project else 0)
+
+        if self.variablepw and ("fwhmfile" in values or "variablepw" in values):
+            path = self._resolve_config_path(values.get("fwhmfile", self.fwhmfile), directory)
+            try:
+                widths = np.loadtxt(path, ndmin=2)
+                self._checked_sidecar(widths, 1, "fwhm")
+            except (OSError, TypeError, ValueError) as error:
+                self._skip("fwhmfile", path, error)
+                self.variablepw = previous.variablepw if not project else 0
             else:
-                if self.smashlist.shape[1] == 4:
-                    ud.dataexport(self.smashlist, self.smashfile)
-                else:
-                    print("Manual List Shape is wrong. Try using manual list tool again.")
-                    print(self.smashlist.shape)
+                self.fwhmfile = path
 
-        if not ud.isempty(self.oligomerlist):
-            np.savetxt(self.ofile, self.oligomerlist, fmt='%s')
-
-    def config_import(self, name):
-        """
-        Imports configuration from txt file. Also imports masslist, manuallist, and oligomerlist.
-        :param name: File to import from.
-        :return: None
-        """
-        if self.batchflag != 1:
-            config_dir = os.path.dirname(os.path.abspath(name))
-            loaded_endz = False
-            loaded_numz = False
-            f = open(name, 'r', encoding="utf-8")
-            self.manualfileflag = 0
-            self.mfileflag = 0
-            for line in f:
-                parts = line.split()
-                if len(parts) > 1:
-                    key = parts[0]
-                    if key == "original_file" and not self.original_file:
-                        self.original_file = line.partition(" ")[2].strip()
-                    if key == "version":
-                        self.inputversion = line.split()[1]
-                    if key == "imflag":
-                        self.imflag = ud.string_to_int(line.split()[1])
-                    if key == "cdmsflag":
-                        self.cdmsflag = ud.string_to_int(line.split()[1])
-                    if key == "minmz":
-                        self.minmz = ud.string_to_value(line.split()[1])
-                    if key == "maxmz":
-                        self.maxmz = ud.string_to_value(line.split()[1])
-                    if key == "mindt":
-                        self.mindt = ud.string_to_value(line.split()[1])
-                    if key == "maxdt":
-                        self.maxdt = ud.string_to_value(line.split()[1])
-                    if self.batchflag == 0:
-                        if key == "numit":
-                            self.numit = ud.string_to_int(line.split()[1])
-                        if key == "numz":
-                            self.numz = ud.string_to_int(line.split()[1])
-                            loaded_numz = True
-                        if key == "endz":
-                            self.endz = ud.string_to_int(line.split()[1])
-                            loaded_endz = True
-                        if key == "startz":
-                            self.startz = ud.string_to_int(line.split()[1])
-                        if key == "centroided":
-                            self.centroided = ud.string_to_int(line.split()[1])
-                        if key == "verbose":
-                            self.verbose = ud.string_to_int(line.split()[1])
-                        if key == "CDslope":
-                            self.CDslope = ud.string_to_value(line.split()[1])
-                        if key == "CDzbins":
-                            self.CDzbins = ud.string_to_int(line.split()[1])
-                        if key == "CDres":
-                            self.CDres = ud.string_to_value(line.split()[1])
-                        if key == "CDScanStart":
-                            self.CDScanStart = ud.string_to_int(line.split()[1])
-                        if key == "CDprethresh":
-                            self.CDprethresh = ud.string_to_value(line.split()[1])
-                        if key == "CDScanEnd":
-                            self.CDScanEnd = ud.string_to_int(line.split()[1])
-                        if key == "CDiitflag":
-                            self.CDiitflag = bool(ud.string_to_int(line.split()[1]))
-                        if key == "HTksmooth":
-                            self.HTksmooth = ud.string_to_value(line.split()[1])
-                        if key == "HTtimeshift":
-                            self.HTtimeshift = ud.string_to_value(line.split()[1])
-                        if key == "HTtimepad":
-                            self.HTtimepad = ud.string_to_value(line.split()[1])
-                        if key == "HTanalysistime":
-                            self.HTanalysistime = ud.string_to_value(line.split()[1])
-                        if key == "HTxaxis":
-                            self.HTxaxis = line.split()[1]
-                        if key == "HTcycleindex":
-                            self.HTcycleindex = ud.string_to_int(line.split()[1])
-                        if key == "HTcylctime":
-                            self.HTcycletime = ud.string_to_value(line.split()[1])
-                        if key == "htbit":
-                            self.htbit = str(line.split()[1])
-                        if key == "CDScanCompress":
-                            self.CDScanCompress = ud.string_to_int(line.split()[1])
-                        if key == "chromatogram_type":
-                            self.chromatogram_type = ud.string_to_int(line.split()[1])
-                        if key == "chromatogram_norm":
-                            self.chromatogram_norm = ud.string_to_int(line.split()[1])
-                        if key == "HTmaxscans":
-                            self.HTmaxscans = ud.string_to_int(line.split()[1])
-                        if key == "HToutlb":
-                            self.HToutputlb = ud.string_to_value(line.split()[1])
-                        if key == "HToutub":
-                            self.HToutputub = ud.string_to_value(line.split()[1])
-                        if key == "demultiplexmode":
-                            self.demultiplexmode = line.split()[1]
-                        if key == "FTstart":
-                            self.FTstart = ud.string_to_value(line.split()[1])
-                        if key == "FTend":
-                            self.FTend = ud.string_to_value(line.split()[1])
-                        if key == "FTflatten":
-                            self.FTflatten = bool(ud.string_to_int(line.split()[1]))
-                        if key == "FTapodize":
-                            self.FTapodize = ud.string_to_int(line.split()[1])
-                        if key == "FTsmooth":
-                            self.FTsmooth = ud.string_to_value(line.split()[1])
-                        if key == "HTmaskn":
-                            self.HTmaskn = ud.string_to_int(line.split()[1])
-                        if key == "HTwin":
-                            self.HTwin = ud.string_to_int(line.split()[1])
-                        if key == "zzsig":
-                            self.zzsig = ud.string_to_value(line.split()[1])
-                        if key == "psig":
-                            self.psig = ud.string_to_value(line.split()[1])
-                        if key == "beta":
-                            self.beta = ud.string_to_value(line.split()[1])
-                        if key == "suppression_topn":
-                            self.suppression_topn = ud.string_to_int(line.split()[1])
-                        # if key == "topncharges":
-                        #     self.suppression_topn = ud.string_to_int(line.split()[1])
-                        if key == "suppression_topx":
-                            self.suppression_topx = ud.string_to_value(line.split()[1])
-                        # if key == "zcutoff":
-                        #     self.suppression_topx = ud.string_to_value(line.split()[1])
-                        if key == "suppression_percent":
-                            self.suppression_percent = ud.string_to_value(line.split()[1])
-                        # if key == "zcutpercent":
-                        #     self.suppression_percent = ud.string_to_value(line.split()[1])
-                        if key == "suppression_startit":
-                            self.suppression_startit = ud.string_to_int(line.split()[1])
-                        # if key == "zcutstartit":
-                        #     self.suppression_startit = ud.string_to_int(line.split()[1])
-                        if key == "suppression_harmonic":
-                            self.suppression_harmonic = ud.string_to_int(line.split()[1])
-                        if key == "suppression_satellite":
-                            self.suppression_satellite = ud.string_to_int(line.split()[1])
-                        if key == "mzsig":
-                            self.mzsig = ud.string_to_value(line.split()[1])
-                        if key == "psfun":
-                            self.psfun = ud.string_to_int(line.split()[1])
-                        if key == "zpsfn":
-                            self.psfunz = ud.string_to_int(line.split()[1])
-                        if key == "variablepw":
-                            self.variablepw = ud.string_to_int(line.split()[1])
-                        if key == "minratio":
-                            self.minratio = ud.string_to_value(line.split()[1])
-                        if key == "fwhmfile":
-                            self.fwhmfile = self._resolve_config_path(line.partition(" ")[2].strip(), config_dir)
-                        if key == "discreteplot":
-                            self.discreteplot = ud.string_to_int(line.split()[1])
-                        if key == "smashflag":
-                            self.smashflag = ud.string_to_int(line.split()[1])
-                        if key == "massub":
-                            self.massub = ud.string_to_value(line.split()[1])
-                        if key == "masslb":
-                            self.masslb = ud.string_to_value(line.split()[1])
-                        if key == "msig":
-                            self.msig = ud.string_to_value(line.split()[1])
-                        if key == "molig":
-                            self.molig = ud.string_to_value(line.split()[1])
-                        if key == "massbins":
-                            self.massbins = ud.string_to_value(line.split()[1])
-                        if key == "mtabsig":
-                            self.mtabsig = ud.string_to_value(line.split()[1])
-                        if key == "mfile":
-                            self.mfile = self._resolve_config_path(line.partition(" ")[2].strip(), config_dir)
-                            self.mfileflag = 1
-                        if key == "manualfile":
-                            self.manualfile = self._resolve_config_path(line.partition(" ")[2].strip(), config_dir)
-                            self.manualfileflag = 1
-                        if key == "subbuff":
-                            self.subbuff = ud.string_to_value(line.split()[1])
-                            if self.subbuff < 0:
-                                self.subtype = 2
-                                self.subbuff = abs(self.subbuff)
-                        if key == "subtype":
-                            self.subtype = ud.string_to_int(line.split()[1])
-                        if key == "smooth":
-                            self.smooth = ud.string_to_value(line.split()[1])
-                        if key == "mzbins":
-                            self.mzbins = ud.string_to_value(line.split()[1])
-                        if key == "peakwindow":
-                            self.peakwindow = ud.string_to_value(line.split()[1])
-                        if key == "peakthresh":
-                            self.peakthresh = ud.string_to_value(line.split()[1])
-                        if key == "normthresh":
-                            self.normthresh = ud.string_to_int(line.split()[1])
-                        if key == "peakplotthresh":
-                            self.peakplotthresh = ud.string_to_value(line.split()[1])
-                        if key == "plotsep":
-                            self.separation = ud.string_to_value(line.split()[1])
-                        if key == "intthresh":
-                            self.intthresh = ud.string_to_value(line.split()[1])
-                        if key == "reductionpercent":
-                            self.reductionpercent = ud.string_to_value(line.split()[1])
-                        if key == "aggressive":
-                            self.aggressiveflag = ud.string_to_int(line.split()[1])
-                        if key == "rawflag":
-                            self.rawflag = ud.string_to_int(line.split()[1])
-                        if key == "rescale_newblur":
-                            self.rescale_newblur = ud.string_to_int(line.split()[1])
-                        if key == "adductmass":
-                            self.adductmass = ud.string_to_value(line.split()[1])
-                        if key == "nativezub":
-                            self.nativezub = ud.string_to_value(line.split()[1])
-                        if key == "nativezlb":
-                            self.nativezlb = ud.string_to_value(line.split()[1])
-                        if key == "poolflag":
-                            self.poolflag = ud.string_to_int(line.split()[1])
-                        if key == "accvol":
-                            self.detectoreffva = ud.string_to_value(line.split()[1])
-                        if key == "noiseflag":
-                            self.noiseflag = ud.string_to_value(line.split()[1])
-                        if key == "linflag":
-                            self.linflag = ud.string_to_int(line.split()[1])
-                        if key == "cmap":
-                            self.cmap = str(line.split()[1])
-                        if key == "peakcmap":
-                            self.peakcmap = str(line.split()[1])
-                        if key == "spectracmap":
-                            self.spectracmap = str(line.split()[1])
-                        if key == "publicationmode":
-                            self.publicationmode = ud.string_to_int(line.split()[1])
-                        if key == "isotopemode":
-                            self.isotopemode = ud.string_to_int(line.split()[1])
-                        if key == "integratelb":
-                            self.integratelb = ud.string_to_optional_float(line.split()[1])
-                        if key == "integrateub":
-                            self.integrateub = ud.string_to_optional_float(line.split()[1])
-                        if key == "filterwidth":
-                            self.filterwidth = ud.string_to_int(line.split()[1])
-                        if key == "zerolog":
-                            self.zerolog = ud.string_to_value(line.split()[1])
-                        if key == "peaknorm":
-                            self.peaknorm = ud.string_to_int(line.split()[1])
-                        if key == "datanorm":
-                            self.datanorm = ud.string_to_int(line.split()[1])
-                        if key == "baselineflag":
-                            self.baselineflag = ud.string_to_value(line.split()[1])
-                        if key == "orbimode":
-                            self.orbimode = ud.string_to_int(line.split()[1])
-                        if key == "doubledec":
-                            ddval = ud.string_to_int(line.split()[1])
-                            if ddval == 0:
-                                self.doubledec = False
-                            else:
-                                self.doubledec = True
-                        if key == "kernel":
-                            self.kernel = self._resolve_config_path(line.partition(" ")[2].strip(), config_dir)
-
-                        # IM Imports
-                        if key == "ccsub":
-                            self.ccsub = ud.string_to_value(line.split()[1])
-                        if key == "ccslb":
-                            self.ccslb = ud.string_to_value(line.split()[1])
-                        if key == "dtsig":
-                            self.dtsig = ud.string_to_value(line.split()[1])
-                        if key == "csig":
-                            self.csig = ud.string_to_value(line.split()[1])
-                        if key == "ccsbins":
-                            self.ccsbins = ud.string_to_value(line.split()[1])
-                        if key == "subbufdt":
-                            self.subbufdt = ud.string_to_value(line.split()[1])
-                        if key == "smoothdt":
-                            self.smoothdt = ud.string_to_value(line.split()[1])
-                        if key == "temp":
-                            self.temp = ud.string_to_value(line.split()[1])
-                        if key == "pressure":
-                            self.pressure = ud.string_to_value(line.split()[1])
-                        if key == "volt":
-                            self.volt = ud.string_to_value(line.split()[1])
-                        if key == "gasmass":
-                            self.gasmass = ud.string_to_value(line.split()[1])
-                        if (key == "to") or (key == "tnaught"):
-                            self.to = ud.string_to_value(line.split()[1])
-                        if key == "driftlength":
-                            self.driftlength = ud.string_to_value(line.split()[1])
-                        if key == "tcal1":
-                            self.tcal1 = ud.string_to_value(line.split()[1])
-                        if key == "tcal2":
-                            self.tcal2 = ud.string_to_value(line.split()[1])
-                        if key == "tcal3":
-                            self.tcal3 = ud.string_to_value(line.split()[1])
-                        if key == "tcal4":
-                            self.tcal4 = ud.string_to_value(line.split()[1])
-                        if key == "edc":
-                            self.edc = ud.string_to_value(line.split()[1])
-                        if key == "twaveflag":
-                            self.twaveflag = ud.string_to_int(line.split()[1])
-                        if key == "pusher":
-                            self.pusher = ud.string_to_value(line.split()[1])
-                        if key == "zout":
-                            self.zout = ud.string_to_int(line.split()[1])
-                        if key == "nativeccsub" or key == "ubnativeccs":
-                            self.nativeccsub = ud.string_to_value(line.split()[1])
-                        if key == "nativeccslb" or key == "lbnativeccs":
-                            self.nativeccslb = ud.string_to_value(line.split()[1])
-                        if key == "isomode":
-                            self.isomode = ud.string_to_int(line.split()[1])
-
-            f.close()
-
-            self.normalize_integration_bounds()
-
-            self.idconfig.config_import(name)
-
-            if loaded_endz or not loaded_numz:
-                self.numz = self.endz - self.startz + 1
-            else:
-                self.endz = self.startz + self.numz - 1
-
-            # Import massfile
-            if os.path.isfile(self.mfile):
-                self.masslist = np.loadtxt(self.mfile)
-                if self.masslist.size == 1:
-                    self.masslist = np.array([self.masslist])
-            else:
-                self.masslist = np.array([])
-
-            # Import Ofile
-            if os.path.isfile(self.ofile):
-                self.oligomerlist = ofile_reader(self.ofile)
-                if self.oligomerlist.shape == (4,) or self.oligomerlist.shape == (5,):
-                    self.oligomerlist = np.array([self.oligomerlist])
-            else:
-                self.oligomerlist = np.array([])
-
-            # Import manual file
-            if os.path.isfile(self.manualfile):
-                self.manuallist = np.loadtxt(self.manualfile)
-                if self.imflag == 0:
-                    if self.manuallist.shape == (3,):
-                        self.manuallist = np.array([self.manuallist])
-                else:
-                    if self.manuallist.shape == (5,):
-                        self.manuallist = np.array([self.manuallist])
-            else:
-                self.manuallist = np.array([])
-
-            # Import smash file
-            self.import_smashfile()
+    @staticmethod
+    def _checked_sidecar(rows, columns, name):
+        rows = np.asarray(rows)
+        if not rows.size:
+            raise ValueError("expected at least one row")
+        if name == "oligomerlist":
+            rows = np.atleast_2d(rows)
+            if rows.shape[1] not in (4, 5):
+                raise ValueError("expected four or five columns")
+            return rows.astype(str)
+        if columns is None:
+            if rows.ndim > 2 or (rows.ndim == 2 and rows.shape[1] != 1):
+                raise ValueError("expected a single column")
+            rows = rows.reshape(-1)
+        else:
+            rows = np.atleast_2d(rows)
+            if rows.ndim != 2 or rows.shape[1] != columns:
+                raise ValueError(f"expected {columns} columns")
+        if not np.isfinite(rows).all():
+            raise ValueError("expected finite values")
+        return rows
 
     def import_smashfile(self, filename=None):
-        if filename is None:
-            filename = self.smashfile
-        else:
+        if filename is not None:
             self.smashfile = filename
-        # Import smash file
         if os.path.isfile(self.smashfile):
             self.smashlist = np.loadtxt(self.smashfile)
-            if self.imflag == 0 and self.cdmsflag == 0:
-                if self.smashlist.shape == (2,):
-                    self.smashlist = np.array([self.smashlist])
-            else:
-                if self.smashlist.shape == (4,):
-                    self.smashlist = np.array([self.smashlist])
+            columns = 2 if self.imflag == 0 and self.cdmsflag == 0 else 4
+            if self.smashlist.shape == (columns,):
+                self.smashlist = np.array([self.smashlist])
         else:
             self.smashlist = np.array([])
-
-    def get_config_dict(self):
-        if self.metamode != -2:
-            self.linflag = 2
-        try:
-            maxmz = float(self.maxmz)
-        except Exception:
-            maxmz = 1000000.0
-        try:
-            minmz = float(self.minmz)
-        except Exception:
-            minmz = 0.0
-
-        tcal3 = 0.0 if self.tcal3 == "" else self.tcal3
-        tcal4 = 0.0 if self.tcal4 == "" else self.tcal4
-        self.normalize_integration_bounds()
-        integratelb = self.integratelb
-        integrateub = self.integrateub
-
-        cdict = {  # "input": self.infname, "output": self.outfname,
-            "numit": self.numit, "version": self.version,
-            "endz": self.endz, "startz": self.startz, "zzsig": self.zzsig, "psig": self.psig, "mzsig": self.mzsig,
-            "beta": self.beta, "suppression_topn": self.suppression_topn, "suppression_topx": self.suppression_topx,
-            "suppression_percent": self.suppression_percent, "suppression_startit": self.suppression_startit,
-            "suppression_harmonic": self.suppression_harmonic, "suppression_satellite": self.suppression_satellite,
-            "psfun": self.psfun, "psfunz": self.psfunz, "variablepw": self.variablepw,
-            "minratio": self.minratio, "discreteplot": self.discreteplot, "massub": self.massub,
-            "masslb": self.masslb,
-            "msig": self.msig, "molig": self.molig, "massbins": self.massbins, "mtabsig": self.mtabsig,
-            "minmz": minmz, "maxmz": maxmz, "subbuff": self.subbuff, "subtype": self.subtype,
-            "smooth": self.smooth,
-            "mzbins": self.mzbins, "peakwindow": self.peakwindow, "peakthresh": self.peakthresh,
-            "normthresh": self.normthresh,
-            "peakplotthresh": self.peakplotthresh, "plotsep": self.separation, "intthresh": self.intthresh,
-            "reductionpercent": self.reductionpercent,
-            "aggressive": self.aggressiveflag, "rawflag": self.rawflag,
-            "rescale_newblur": self.rescale_newblur, "adductmass": self.adductmass,
-            "nativezub": self.nativezub, "nativezlb": self.nativezlb, "poolflag": self.poolflag,
-            "accvol": self.detectoreffva, "noiseflag": self.noiseflag,
-            "linflag": self.linflag, "cmap": self.cmap, "peakcmap": self.peakcmap, "spectracmap": self.spectracmap,
-            "publicationmode": self.publicationmode, "isotopemode": self.isotopemode, "peaknorm": self.peaknorm,
-            "baselineflag": self.baselineflag, "orbimode": self.orbimode, "zout": self.zout, "pusher": self.pusher,
-            "mindt": self.mindt,
-            "maxdt": self.maxdt, "ccsub": self.ccsub, "ccslb": self.ccslb, "dtsig": self.dtsig,
-            "UClineardecon": self.UClineardecon,
-            "UCtype": self.UCtype,
-            "unichromzeropad": self.unichromzeropad,
-            "calc_unichrom_scores": self.calc_unichrom_scores, "csig": self.csig,
-            "ccsbins": self.ccsbins, "subbufdt": self.subbufdt, "smoothdt": self.smoothdt,
-            "ubnativeccs": self.nativeccsub, "lbnativeccs": self.nativeccslb, "twaveflag": self.twaveflag,
-            "temp": self.temp, "pressure": self.pressure, "volt": self.volt,
-            "tnaught": self.to, "driftlength": self.driftlength, "tcal1": self.tcal1, "tcal2": self.tcal2,
-            "tcal3": tcal3, "tcal4": tcal4,
-            "edc": self.edc, "gasmass": self.gasmass, "integratelb": integratelb,
-            "integrateub": integrateub, "filterwidth": self.filterwidth, "zerolog": self.zerolog,
-            "manualfileflag": self.manualfileflag, "mfileflag": self.mfileflag, "imflag": self.imflag,
-            "cdmsflag": self.cdmsflag, "doubledec": self.doubledec, "smashflag": self.smashflag,
-            "original_file": self.original_file,
-            "exwindow": self.exwindow, "exchoice": self.exchoice, "exchoicez": self.exchoicez,
-            "exthresh": self.exthresh,
-            "exnorm": self.exnorm, "exnormz": self.exnormz, "metamode": self.metamode,
-            "datanorm": self.datanorm, "chrom_time_window": self.time_window, "chrom_peak_width": self.chrom_peak_width,
-            "chromatogram_type": self.chromatogram_type, "chromatogram_norm": self.chromatogram_norm,
-            "sw_time_window": self.sw_time_window, "sw_scan_offset": self.sw_scan_offset, "time_start": self.time_start,
-            "time_end": self.time_end, "scan_window": self.scan_window
-        }
-        return cdict
 
     def write_hdf5(self, file_name=None):
         if file_name is None:
             file_name = self.hdf_file
-        hdf = h5py.File(file_name, 'a')
-        config_group = hdf.require_group("config")
-        config_group.attrs.pop("peakshapeinflate", None)
+        with h5py.File(file_name, "a") as hdf:
+            group = hdf.require_group("config")
+            values = self.get_dict()
+            values["version"] = version
+            self._write_hdf5_attributes(group.attrs, values)
+            self._write_hdf5_datasets(group)
 
-        cdict = self.get_config_dict()
-        scalar_keys = {
-            spec.hdf5_key
-            for spec in self.scalar_parameter_specs()
-            if spec.hdf5_key is not None
-        }
+    def _write_hdf5_attributes(self, attrs, values):
+        for _, spec in self._parameter_entries():
+            if spec.attribute in ("infname", "outfname"):
+                continue
+            key = spec.persistence_key("hdf5")
+            if values.get(key) is not None:
+                attrs[key] = values[key]
+            else:
+                attrs.pop(key, None)
+            for alias in spec.hdf5_aliases:
+                attrs.pop(alias, None)
+        for key in ("csig", "metamode", "numz"):
+            attrs.pop(key, None)
 
-        for key, value, _ in self.iter_serialized_parameters("hdf5"):
-            config_group.attrs[key] = value
-
-        for key in ("integratelb", "integrateub"):
-            if getattr(self, key) is None and key in config_group.attrs:
-                del config_group.attrs[key]
-
-        for key, value in cdict.items():
-            if key not in scalar_keys and value is not None:
-                try:
-                    if key in self._HDF5_COMPAT_STRING_KEYS:
-                        value = str(value)
-                    config_group.attrs[key] = value
-                except Exception as e:
-                    print("Error with key, value:", key, value, e)
-
-        if not ud.isempty(self.masslist):
-            replace_dataset(config_group, "masslist", data=self.masslist)
-        if not ud.isempty(self.manuallist):
-            replace_dataset(config_group, "manuallist", data=self.manuallist)
-        if not ud.isempty(self.oligomerlist):
-            self.oligomerlist = np.array(self.oligomerlist)
-            replace_dataset(config_group, "oligomerlist", data=self.oligomerlist.astype(np.string_))
-            np.savetxt(self.ofile, self.oligomerlist, fmt='%s')
-
+    def _write_hdf5_datasets(self, config_group):
         kerneldata = np.asarray(self.kerneldata)
         if ud.isempty(kerneldata) and self.kernel and os.path.isfile(self.kernel):
-            kerneldata = np.loadtxt(self.kernel)
-        if not ud.isempty(kerneldata):
-            self.kerneldata = np.atleast_2d(kerneldata)
-            replace_dataset(config_group, "doubledec_kernel", data=self.kerneldata)
-        elif "doubledec_kernel" in config_group:
-            del config_group["doubledec_kernel"]
+            kerneldata = np.loadtxt(self.kernel, ndmin=2)
+        for key, rows in zip(_LIST_DATASETS, (
+                self.masslist, self.manuallist, self.oligomerlist, self.smashlist, kerneldata)):
+            if ud.isempty(rows):
+                if key in config_group:
+                    del config_group[key]
+                continue
+            rows = np.asarray(rows) if key == "masslist" else np.atleast_2d(rows)
+            if key == "oligomerlist":
+                rows = rows.astype(np.bytes_)
+            replace_dataset(config_group, key, data=rows)
 
-        if not ud.isempty(self.smashlist):
-            self.smashlist = np.atleast_2d(self.smashlist)
-            replace_dataset(config_group, "smashlist", data=self.smashlist)
-        elif "smashlist" in config_group:
-            del config_group["smashlist"]
+    def read_hdf5(self, file_name=None, *, project=False):
+        """Stage and apply HDF5 settings or open a project from workflow defaults."""
+        file_name = self.hdf_file if file_name is None else file_name
+        with h5py.File(file_name, "r") as hdf:
+            config_group = hdf.get("config")
+            collection = isinstance(hdf.get("ms_dataset"), h5py.Group)
+            if config_group is None and not collection and "ms_data" not in hdf:
+                raise ValueError(f"No configuration or spectra in {file_name}")
+            if config_group is not None and not isinstance(config_group, h5py.Group):
+                raise ValueError(f"Invalid /config group in {file_name}")
+            candidate = self._import_candidate(project)
+            if project:
+                candidate.filetype = 1
+                candidate.hdf_file = os.path.abspath(file_name)
+                candidate.dirname, candidate.filename = os.path.split(candidate.hdf_file)
+                candidate.udir = os.path.splitext(candidate.hdf_file)[0] + "_unidecfiles"
+                candidate.outfname = os.path.join(candidate.udir, "")
+                candidate.default_file_names(s="")
+                if collection and not getattr(candidate, "agent_mode", None):
+                    candidate.agent_mode = "metaunidec"
+                    candidate.meta_fast = 1
+            values = dict(config_group.attrs) if config_group is not None else {}
+            candidate._load_scalar_values(values, "hdf5", project, collection=collection)
+            candidate._load_hdf5_sidecars(self, hdf, config_group, values, project, collection)
+        self._apply_import(candidate)
 
-        hdf.close()
-        pass
+    def _load_hdf5_sidecars(self, previous, hdf, group, values, project, collection):
+        for key, attr, flag, columns in (
+            ("masslist", "masslist", "mfileflag", None),
+            ("manuallist", "manuallist", "manualfileflag", 5 if self.imflag else 3),
+            ("oligomerlist", "oligomerlist", None, None),
+            ("smashlist", "smashlist", "smashflag", 4 if self.imflag or self.cdmsflag else 2),
+            ("doubledec_kernel", "kerneldata", "doubledec", 2),
+        ):
+            dataset = group.get(key) if group is not None else None
+            if dataset is None and not (project or flag in values or "version" in values):
+                continue
+            if dataset is None and not (flag and getattr(self, flag)):
+                setattr(self, attr, np.array([]))
+                continue
+            try:
+                if not isinstance(dataset, h5py.Dataset):
+                    raise ValueError("missing or invalid dataset")
+                setattr(self, attr, self._checked_sidecar(dataset[()], columns, attr))
+                if key == "doubledec_kernel":
+                    self.kernel = ""
+            except (OSError, TypeError, ValueError) as error:
+                self._skip(f"/config/{key}", None, error)
+                if flag:
+                    setattr(self, flag, getattr(previous, flag) if not project else 0)
 
-    def read_hdf5(self, file_name=None):
-        if file_name is None:
-            file_name = self.hdf_file
-        hdf = h5py.File(file_name, 'r')
-        config_group = hdf.get("config")
-        self._read_hdf5_scalar_parameters(config_group)
-        # self.infname = self.read_attr(self.infname, "input", config_group)
-        self.inputversion = read_attr(self.inputversion, "version", config_group)
-        self.metamode = read_attr(self.metamode, "metamode", config_group)
-        # self.outfname = self.read_attr(self.outfname, "output", config_group)
-        self.zout = read_attr(self.zout, "zout", config_group)
-
-        self.pusher = read_attr(self.pusher, "pusher", config_group)
-        self.mindt = read_attr(self.mindt, "mindt", config_group)
-        self.maxdt = read_attr(self.maxdt, "maxdt", config_group)
-        self.ccsub = read_attr(self.ccsub, "ccsub", config_group)
-        self.ccslb = read_attr(self.ccslb, "ccslb", config_group)
-        self.dtsig = read_attr(self.dtsig, "dtsig", config_group)
-        self.UClineardecon = read_attr(self.UClineardecon, "UClineardecon", config_group)
-        self.UCtype = read_attr(self.UCtype, "UCtype", config_group)
-        self.unichromzeropad = read_attr(self.unichromzeropad, "unichromzeropad", config_group)
-        self.calc_unichrom_scores = read_attr(
-            self.calc_unichrom_scores, "calc_unichrom_scores", config_group)
-        self.csig = read_attr(self.csig, "csig", config_group)
-        self.ccsbins = read_attr(self.ccsbins, "ccsbins", config_group)
-        self.subbufdt = read_attr(self.subbufdt, "subbufdt", config_group)
-        self.smoothdt = read_attr(self.smoothdt, "smoothdt", config_group)
-        self.nativeccsub = read_attr(
-            read_attr(self.nativeccsub, "nativeccsub", config_group), "ubnativeccs", config_group)
-        self.nativeccslb = read_attr(
-            read_attr(self.nativeccslb, "nativeccslb", config_group), "lbnativeccs", config_group)
-        self.twaveflag = read_attr(self.twaveflag, "twaveflag", config_group)
-        self.temp = read_attr(self.temp, "temp", config_group)
-        self.pressure = read_attr(self.pressure, "pressure", config_group)
-        self.volt = read_attr(self.volt, "volt", config_group)
-        self.to = read_attr(self.to, "tnaught", config_group)
-        self.driftlength = read_attr(self.driftlength, "driftlength", config_group)
-        self.tcal1 = read_attr(self.tcal1, "tcal1", config_group)
-        self.tcal2 = read_attr(self.tcal2, "tcal2", config_group)
-        self.tcal3 = read_attr(self.tcal3, "tcal3", config_group)
-        self.tcal4 = read_attr(self.tcal4, "tcal4", config_group)
-        self.edc = read_attr(self.edc, "edc", config_group)
-        self.gasmass = read_attr(self.gasmass, "gasmass", config_group)
-
-        self.original_file = read_attr(self.original_file, "original_file", config_group)
-
-        self.exchoice = read_attr(self.exchoice, "exchoice", config_group)
-        self.exchoicez = read_attr(self.exchoicez, "exchoicez", config_group)
-        self.exthresh = read_attr(self.exthresh, "exthresh", config_group)
-        self.exnorm = read_attr(self.exnorm, "exnorm", config_group)
-        self.exnormz = read_attr(self.exnormz, "exnormz", config_group)
-        self.exwindow = read_attr(self.exwindow, "exwindow", config_group)
-
-        self.masslist = get_dataset(config_group, "masslist")
-        self.manuallist = get_dataset(config_group, "manuallist")
-        self.oligomerlist = get_dataset(config_group, "oligomerlist").astype(np.str_)
-        self.kerneldata = get_dataset(config_group, "doubledec_kernel")
-        self.smashlist = get_dataset(config_group, "smashlist")
-
-        self.time_window = read_attr(self.time_window, "chrom_time_window", config_group)
-        self.chrom_peak_width = read_attr(self.chrom_peak_width, "chrom_peak_width", config_group)
-        self.chromatogram_type = read_attr(self.chromatogram_type, "chromatogram_type", config_group)
-        self.chromatogram_norm = read_attr(self.chromatogram_norm, "chromatogram_norm", config_group)
-        self.sw_time_window = read_attr(self.sw_time_window, "sw_time_window", config_group)
-        self.sw_scan_offset = read_attr(self.sw_scan_offset, "sw_scan_offset", config_group)
-        self.scan_window = read_attr(self.scan_window, "scan_window", config_group)
-
-        self.time_start = read_attr(self.time_start, "time_start", config_group)
-        self.time_end = read_attr(self.time_end, "time_end", config_group)
-
-        hdf.close()
+        if self.variablepw and ("variablepw" in values or project):
+            spectra = hdf["ms_dataset"].values() if collection else (hdf.get("ms_data"),)
+            try:
+                found = False
+                for spectrum in spectra:
+                    if not isinstance(spectrum, h5py.Group):
+                        continue
+                    found = True
+                    widths = spectrum.get("fwhm")
+                    processed = spectrum.get("processed_data")
+                    if not isinstance(widths, h5py.Dataset) or not isinstance(processed, h5py.Dataset):
+                        raise ValueError(f"{spectrum.name}: missing fwhm or processed_data")
+                    rows = self._checked_sidecar(widths[()].reshape(-1, 1) if widths.ndim == 1
+                                                 else widths[()], 1, "fwhm")
+                    if len(rows) != len(processed):
+                        raise ValueError(f"{widths.name}: expected {len(processed)} widths, got {len(rows)}")
+                if not found:
+                    raise ValueError("no spectra with per-spectrum widths")
+            except (OSError, TypeError, ValueError) as error:
+                self._skip("variablepw", self.variablepw, error)
+                self.variablepw = previous.variablepw if not project else 0
 
     def materialize_doubledec_kernel(self):
         """Return a usable kernel path, exporting embedded HDF5 data when needed."""
@@ -1967,115 +894,86 @@ class UniDecConfig(object):
         return str(path)
 
     def check_badness(self):
-        """
-        Test for a few things that will crash the program:
-        Min is greater than Max for m/z, charge, mass, native charge, ccs, native ccs, dt
-        Bad IM-MS calibration values.
-        Peak width is zero
-        m/z resolution is really small.
-        :return: None
-        """
-        badest = 0
-        warning = ""
+        """Repair malformed bounds and return the run severity and displayed warning."""
+        for attribute, fallback in (("maxmz", 100000.0), ("minmz", 0.0), ("massub", 1000000), ("masslb", 0)):
+            if attribute in ("minmz", "maxmz") and getattr(self, attribute) is None:
+                continue
+            try:
+                float(getattr(self, attribute))
+            except Exception:
+                setattr(self, attribute, fallback)
 
-        try:
-            x = float(self.maxmz)
-        except Exception:
-            self.maxmz = 100000
-        try:
-            x = float(self.minmz)
-        except Exception:
-            self.minmz = 0
-
-        try:
-            x = float(self.massub)
-        except Exception:
-            self.massub = 1000000
-        try:
-            x = float(self.masslb)
-        except Exception:
-            self.masslb = 0
-
-        # Check that mz min and max are not reversed
-        if self.maxmz <= self.minmz:
+        severity, warning = 0, ""
+        # Later checks can replace the warning while keeping an earlier error's severity.
+        if self.minmz is not None and self.maxmz is not None and self.maxmz <= self.minmz:
+            severity = 1
             warning = "Max m/z is less or equal to Min m/z\nFix m/z range."
-            badest = 1
 
-        # Check that bin size is not too small
         if 0 < self.mzbins < 0.01 and self.linflag != 2:
             warning = "Bin size is really small!\nGo ahead, but know that it will be really slow."
 
-        # Check Charge range
         if self.endz < self.startz:
+            severity = 1
             warning = "Max charge is less than Min charge\nFix charge range."
-            badest = 1
 
-        # Check Mass Range
         if abs(self.massub) <= abs(self.masslb):
+            severity = 1
             warning = "Max mass is less or equal to Min mass\nFix mass range."
-            badest = 1
 
-        # Check Native Z range
         if self.nativezub <= self.nativezlb:
+            severity = 1
             warning = "Max native z offset is less or equal to Min native z offset\nFix native z offset range."
-            badest = 1
 
-        # Check topn parameter
-        if self.suppression_topn > self.endz-self.startz:
+        if self.suppression_topn > self.endz - self.startz:
+            severity = 1
             warning = "The Top N Charges parameter is too large.\n Set to less than total number of charge states"
-            badest = 1
 
-        # Check topx
-        if self.suppression_topx < 0 or self.suppression_topx >= 1:
+        if unidec_parameters.SUPPRESSION_TOPX_SPEC.bound_error(self.suppression_topx):
+            severity = 1
             warning = "The Z cutoff (Top X%) parameter is out of range.\n Set to 0<= x < 1"
-            badest = 1
 
-        # Check suppression_startit
         if self.suppression_startit >= self.numit:
+            severity = 1
             warning = "The Z cutoff start iteration parameter is too large.\n Set to less than total number of iterations"
-            badest = 1
 
-        # Check suppression_percent
-        if self.suppression_percent < 0 or self.suppression_percent >= 1:
+        if unidec_parameters.SUPPRESSION_PERCENT_SPEC.bound_error(self.suppression_percent):
+            severity = 1
             warning = "The Z cutoff percent parameter is out of range.\n Set to 0<= x < 1"
-            badest = 1
-
-        # Check peak width
-        # if self.mzsig == 0:
-        #    warning = "Peak width is zero\nFix peak width to be positive number"
-        #    badest = 1
 
         if self.imflag == 1:
             if self.nativeccsub <= self.nativeccslb:
+                severity = 1
                 warning = "Max native ccs offset is less or equal to Min native ccs offset" \
                           "\nFix native ccs offset range."
-                badest = 1
 
-            if self.maxdt < self.mindt:
+            if self.mindt is not None and self.maxdt is not None and self.maxdt < self.mindt:
+                severity = 1
                 warning = "Max Arrival Time is less or equal to Min Arrival Time\nFix Arrival Time range."
-                badest = 1
 
             if self.ccsub < self.ccslb:
+                severity = 1
                 warning = "CCS Upper Bound lower then CCS Lower Bound\nFix CCS range."
-                badest = 1
 
-            if self.twaveflag > 0 and (self.tcal1 == 0 or self.tcal2 == 0 or self.edc == 0):
-                warning = "Note: One or more T-wave calibration parameters has been set to 0" \
-                          "\nCheck to make sure this is correct"
+            specs = self._parameter_specs()
+            if not warning and "twaveflag" in specs:
+                try:
+                    unidec_parameters.validate_im_calibration(self.parameter_values(), specs)
+                except ValueError as error:
+                    warning = f"Check IM-MS calibration: {error}"
 
         path = os.path.join(os.getcwd(), self.confname)
         if len(path) > 250:
-            badest = 1
+            severity = 1
             warning = "ERROR: PATH LENGTH TOO LONG: Windows sets a 260 character path length." \
                       "\nPlease shorten your file and folder path lengths."
 
         try:
             self.resolved_integration_bounds()
         except (TypeError, ValueError):
-            badest = 1
+            severity = 1
             warning = "Integration lower bound must be less than upper bound and both must be finite."
 
-        return badest, warning
+        return severity, warning
 
     def default_high_res(self):
         """
@@ -2191,8 +1089,8 @@ class UniDecConfig(object):
         self.psfun = 0
         self.isotopemode = 1
         self.adductmass = 0
-        self.minmz = ''
-        self.maxmz = ''
+        self.minmz = None
+        self.maxmz = None
         self.poolflag = 2
 
     def cdms_defaults(self):
@@ -2200,77 +1098,53 @@ class UniDecConfig(object):
         self.rawflag = 1
         self.poolflag = 1
         self.massbins = 100
-        self.csig = 5
+        self.zsig = 5
+        self.chromsig = 0.0
         self.massub = 10000000
         self.endz = 200
-        self.zzsig = 1e-6
+        self.cdzsig = 1e-6
+        self.CDcalmode = 0
         self.mzsig = 10
 
     def initialize_system_paths(self):
-        """
-        Initialize initial paths for UniDec directories
-        :return: None
-        """
-
-        # print "\nInitial File Locations..."
-        pathtofile = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self.defaultUnidecDir = os.path.join(pathtofile, 'bin')
-
-        if self.system == 'Windows':
-            self.defaultUnidecName = "unidec.exe"
-            self.h5repackfile = "h5repack.exe"
-            self.opencommand = "start \"\" "
-            # print "Windows: ", self.defaultUnidecName
-        elif self.system == 'Darwin':
-            self.defaultUnidecName = "unidecmac"
-            self.h5repackfile = "h5repack"
-            # self.defaultUnidecDir = '/Applications/GUniDecMac.app/Contents/MacOS'
-            self.opencommand = "open "
-            # print "Mac:", self.defaultUnidecName
+        """Locate the UniDec executable and set the paths for bundled resources."""
+        package_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        fallback_dir = os.path.dirname(package_dir)
+        if self.system == "Windows":
+            executable, repacker, self.opencommand = "unidec.exe", "h5repack.exe", 'start "" '
+        elif self.system == "Darwin":
+            executable, repacker, self.opencommand = "unidecmac", "h5repack", "open "
+            fallback_dir = "/Applications/GUniDecMac.app/Contents/MacOS"
         else:
-            self.defaultUnidecName = "unideclinux"
-            self.h5repackfile = "h5repack"
-            self.opencommand = "gnome-open "  # TODO: Test whether this is right
-            # print "Linux or other: unidec"
+            executable, repacker, self.opencommand = "unideclinux", "h5repack", "gnome-open "
 
-        def giveup():
-            self.defaultUnidecDir = ""
-            self.UniDecPath = self.defaultUnidecName
-            print("Assuming " + self.defaultUnidecName + " is in system path.")
-            print(pathtofile)
+        for directory in (os.path.join(package_dir, "bin"), package_dir, fallback_dir):
+            if os.path.isfile(os.path.join(directory, executable)):
+                break
+        else:
+            directory = ""
+            print(f"Assuming {executable} is in system path.")
+            print(package_dir)
 
-        self.UniDecPath = os.path.join(self.defaultUnidecDir, self.defaultUnidecName)
-        if not os.path.isfile(self.UniDecPath):
-            self.defaultUnidecDir = pathtofile
-            self.UniDecPath = os.path.join(self.defaultUnidecDir, self.defaultUnidecName)
-
-            if not os.path.isfile(self.UniDecPath):
-                if self.system == 'Darwin':
-                    self.defaultUnidecDir = '/Applications/GUniDecMac.app/Contents/MacOS'
-                    self.UniDecPath = os.path.join(self.defaultUnidecDir, self.defaultUnidecName)
-                    if not os.path.isfile(self.UniDecPath):
-                        giveup()
-                else:
-                    self.defaultUnidecDir = os.path.split(pathtofile)[0]
-                    self.UniDecPath = os.path.join(self.defaultUnidecDir, self.defaultUnidecName)
-                    if not os.path.isfile(self.UniDecPath):
-                        giveup()
+        self.defaultUnidecName = self.UniDecName = executable
+        self.defaultUnidecDir = self.UniDecDir = directory
+        self.UniDecPath = os.path.join(directory, executable)
+        # UNIDEC_BIN_DIR selects other native binaries (such as a build with the netflag 1 net); resources stay here.
+        override = os.environ.get("UNIDEC_BIN_DIR", "")
+        if override and os.path.isfile(os.path.join(override, executable)):
+            self.UniDecPath = os.path.join(override, executable)
 
         if self.system == 'Windows' and 'MASSLYNX_RAW_DLL' not in os.environ:
-            masslynx_dll = os.path.join(self.defaultUnidecDir, 'MassLynxRaw.dll')
+            masslynx_dll = os.path.join(directory, 'MassLynxRaw.dll')
             if os.path.isfile(masslynx_dll):
                 os.environ['MASSLYNX_RAW_DLL'] = masslynx_dll
 
-        self.UniDecName = self.defaultUnidecName
-        self.UniDecDir = self.defaultUnidecDir
-        self.UniDecPath = os.path.join(self.UniDecDir, self.UniDecName)
-        # self.rawreaderpath = os.path.join(self.UniDecDir, "rawreader.exe")
         self.cdcreaderpath = os.path.join(self.UniDecDir, "CDCreader.exe")
         self.defaultconfig = os.path.join(self.UniDecDir, "default_conf.dat")
         self.masstablefile = os.path.join(self.UniDecDir, "mass_table.csv")
         self.recentfile = os.path.join(self.UniDecDir, "recent.txt")
         self.recentfileCD = os.path.join(self.UniDecDir, "recentCD.txt")
-        self.h5repackfile = os.path.join(self.UniDecDir, self.h5repackfile)
+        self.h5repackfile = os.path.join(directory, repacker)
         self.presetdir = os.path.join(self.UniDecDir, "Presets")
         self.presetdirCD = os.path.join(self.UniDecDir, "Presets", "CDMS")
         self.exampledatadir = os.path.join(self.UniDecDir, "Example Data")
@@ -2282,6 +1156,10 @@ class UniDecConfig(object):
         self.mplstylefile = os.path.join(self.mplstyledir, "UniDec.mplstyle")
 
         print("\nUniDec Path:", self.UniDecPath)
+
+    def net_available(self):
+        """True when the net weights for netflag 1 sit beside the UniDec executable."""
+        return os.path.isfile(os.path.join(os.path.dirname(self.UniDecPath), "unidecnet.udnet"))
 
     def check_new(self, other):
         flag = False
@@ -2324,463 +1202,6 @@ class UniDecConfig(object):
     def get_preset_list(self):
         for dirpath, dirnames, files in os.walk(self.presetdir):
             print(files)
-
-
-class IsoDecConfig:  # (udstruct.UniDecConfig):
-    def __init__(self, config=None):
-        """
-        Configuration class for IsoDec Engine. Holds the key parameters for the data processing and deconvolution.
-        """
-        super().__init__()
-        if config is None:
-            config = UniDecConfig()
-        self.config = config
-
-        self.adductmass = self.config.adductmass
-        self.verbose = self.config.verbose
-
-        self.filepath = ""
-        self.batch_size = 32
-        self.test_batch_size = 2048
-        self.current_KD_round = 0
-        self.activescan = -1
-        self.activescanrt = -1
-        self.activescanorder = -1
-        self.meanpeakspacing_thresh = 0.01  ##This needs to be optimized.
-        self.background_subtraction = 0
-
-        self.mass_diff_c = 1.0033
-        self.peakwindow = 80
-        self.phaseres = 8
-        self.matchtol = 5  # In ppm
-        self.minpeaks = 3
-        self.peakthresh = 0.0001
-        self.css_thresh = 0.7
-        self.maxshift = 3  # This will get overwritten for smaller z, where it's dangerous to have more than 1 or 2
-        self.mzwindowlb = -1.05
-        self.mzwindowub = 4.05
-        self.plusoneintwindowlb = 0.1
-        self.plusoneintwindowub = 0.6
-        self.knockdown_rounds = 5
-        self.min_score_diff = 0.1
-        self.minareacovered = 0.20
-        self.minusoneaszero = 1
-        self.isotopethreshold = 0.01
-        self.datathreshold = 0.05
-        self.zscore_threshold = 0.95
-
-        self.avgpeakmasses = 0
-        self.report_multiple_monoisos = 1
-        self.write_scans_without_precs = 1
-        self.write_msalign = 0
-        self.write_tsv = 1
-        self.analyte_type = "Peptide"
-
-    def set_scan_info(self, s, reader=None):
-        """
-        Sets the active scan info
-        :param s: The current scan
-        :param reader: The reader object
-        :return: None
-        """
-        self.activescan = s
-        if reader is not None:
-            self.activescanrt = reader.get_scan_time(s)
-            self.activescanorder = reader.get_ms_order(s)
-            polarity = reader.polarity
-            if polarity == "Negative":
-                self.adductmass = -1.007276467
-            else:
-                self.adductmass = 1.007276467
-
-    def __str__(self):
-        outstring = "IsoDec Configuration:\n"
-        outstring += f"Filepath: {self.filepath}\n"
-        outstring += f"Batch Size: {self.batch_size}\n"
-        outstring += f"Test Batch Size: {self.test_batch_size}\n"
-        outstring += f"Current KD Round: {self.current_KD_round}\n"
-        outstring += f"Active Scan: {self.activescan}\n"
-        outstring += f"Active Scan RT: {self.activescanrt}\n"
-        outstring += f"Active Scan Order: {self.activescanorder}\n"
-        outstring += f"Mean Peak Spacing Threshold: {self.meanpeakspacing_thresh}\n"
-        outstring += f"Background Subtraction: {self.background_subtraction}\n"
-        outstring += f"Adduct Mass: {self.adductmass}\n"
-        outstring += f"Mass Diff C: {self.mass_diff_c}\n"
-        outstring += f"Verbose: {self.verbose}\n"
-        outstring += f"Peak Window: {self.peakwindow}\n"
-        outstring += f"Phase Resolution: {self.phaseres}\n"
-        outstring += f"Match Tolerance: {self.matchtol} ppm\n"
-        outstring += f"Minimum Peaks: {self.minpeaks}\n"
-        outstring += f"Peak Threshold: {self.peakthresh}\n"
-        outstring += f"CSS Threshold: {self.css_thresh}\n"
-        outstring += f"Max Shift: {self.maxshift}\n"
-        outstring += f"m/z Window: {self.mzwindowlb} {self.mzwindowub}\n"
-        outstring += f"Plus One Intensity Window: {self.plusoneintwindowlb} {self.plusoneintwindowub}\n"
-        outstring += f"Knockdown Rounds: {self.knockdown_rounds}\n"
-        outstring += f"Minimum Score Difference: {self.min_score_diff}\n"
-        outstring += f"Minimum Area Covered: {self.minareacovered}\n"
-        outstring += f"Minus One as Zero: {self.minusoneaszero}\n"
-        outstring += f"Isotope Threshold: {self.isotopethreshold}\n"
-        outstring += f"Data Threshold: {self.datathreshold}\n"
-        outstring += f"Z-Score Threshold: {self.zscore_threshold}\n"
-        outstring += f"Report Multiple Monoisotopes: {self.report_multiple_monoisos}\n"
-        outstring += f"Write Scans Without Precursors: {self.write_scans_without_precs}\n"
-        outstring += f"Write MSAlign: {self.write_msalign}\n"
-        outstring += f"Write TSV: {self.write_tsv}\n"
-        return outstring
-
-    def config_export(self, file=None):
-        """
-        Write the configuration to a file.
-        :param file: The name of the file to write the configuration to or the file object.
-        :return: None
-        """
-        outputstring = ""
-        outputstring += "iso_meanpeakspacing_thresh " + str(self.meanpeakspacing_thresh) + "\n"
-        outputstring += "iso_background_subtraction " + str(self.background_subtraction) + "\n"
-        outputstring += "iso_adduct_mass " + str(self.adductmass) + "\n"
-        outputstring += "iso_mass_diff_c " + str(self.mass_diff_c) + "\n"
-        outputstring += "iso_peak_window " + str(self.peakwindow) + "\n"
-        outputstring += "iso_phaseres " + str(self.phaseres) + "\n"
-        outputstring += "iso_matchtol " + str(self.matchtol) + "\n"
-        outputstring += "iso_minpeaks " + str(self.minpeaks) + "\n"
-        outputstring += "iso_peak_thresh " + str(self.peakthresh) + "\n"
-        outputstring += "iso_css_thresh " + str(self.css_thresh) + "\n"
-        outputstring += "iso_maxshift " + str(self.maxshift) + "\n"
-        outputstring += "iso_mzwindowlb " + str(self.mzwindowlb) + "\n"
-        outputstring += "iso_mzwindowub " + str(self.mzwindowub) + "\n"
-        outputstring += "iso_plusoneintwindowlb " + str(self.plusoneintwindowlb) + "\n"
-        outputstring += "iso_plusoneintwindowub " + str(self.plusoneintwindowub) + "\n"
-        outputstring += "iso_knockdown_rounds " + str(self.knockdown_rounds) + "\n"
-        outputstring += "iso_min_score_diff " + str(self.min_score_diff) + "\n"
-        outputstring += "iso_minareacovered " + str(self.minareacovered) + "\n"
-        outputstring += "iso_minusoneaszero " + str(self.minusoneaszero) + "\n"
-        outputstring += "iso_isotopethreshold " + str(self.isotopethreshold) + "\n"
-        outputstring += "iso_datathreshold " + str(self.datathreshold) + "\n"
-        outputstring += "iso_zscore_threshold " + str(self.zscore_threshold) + "\n"
-        outputstring += "iso_report_multiple_monoisos " + str(self.report_multiple_monoisos) + "\n"
-        outputstring += "iso_write_scans_without_precs " + str(self.write_scans_without_precs) + "\n"
-        outputstring += "iso_write_msalign " + str(self.write_msalign) + "\n"
-        outputstring += "iso_write_tsv " + str(self.write_tsv) + "\n"
-
-        if file is None:
-            return outputstring
-        elif isinstance(file, str):
-            with open(file, 'w') as f:
-                f.write(outputstring)
-            return outputstring
-        elif isinstance(file, io.TextIOWrapper):
-            file.write(outputstring)
-            return outputstring
-        else:
-            raise ValueError("File must be a string or a file object.")
-
-    def config_import(self, file):
-        """
-        Read the configuration from a file.
-        :param file: The name of the file to read the configuration from or the file object.
-        :return: None
-        """
-        if isinstance(file, str):
-            with open(file, 'r') as f:
-                lines = f.readlines()
-        elif isinstance(file, io.TextIOWrapper):
-            lines = file.readlines()
-        else:
-            raise ValueError("File must be a string or a file object.")
-
-        for line in lines:
-            if line.startswith("#") or not line.strip():
-                continue
-
-            try:
-                key, value = line.split(maxsplit=1)
-            except:
-                print(f"Skipping malformed line: {line.strip()}")
-                continue
-            key = key.strip()
-            value = value.strip()
-            if key == "iso_meanpeakspacing_thresh":
-                self.meanpeakspacing_thresh = float(value)
-            elif key == "iso_background_subtraction":
-                self.background_subtraction = float(value)
-            elif key == "iso_adduct_mass":
-                self.adductmass = float(value)
-            elif key == "iso_mass_diff_c":
-                self.mass_diff_c = float(value)
-            elif key == "iso_peak_window":
-                self.peakwindow = float(value)
-            elif key == "iso_phaseres":
-                self.phaseres = int(value)
-            elif key == "iso_matchtol":
-                self.matchtol = float(value)
-            elif key == "iso_minpeaks":
-                self.minpeaks = int(value)
-            elif key == "iso_peak_thresh":
-                self.peakthresh = float(value)
-            elif key == "iso_css_thresh":
-                self.css_thresh = float(value)
-            elif key == "iso_maxshift":
-                self.maxshift = int(value)
-            elif key == "iso_mzwindowlb":
-                self.mzwindowlb = float(value)
-            elif key == "iso_mzwindowub":
-                self.mzwindowub = float(value)
-            elif key == "iso_plusoneintwindowlb":
-                self.plusoneintwindowlb = float(value)
-            elif key == "iso_plusoneintwindowub":
-                self.plusoneintwindowub = float(value)
-            elif key == "iso_knockdown_rounds":
-                self.knockdown_rounds = int(value)
-            elif key == "iso_min_score_diff":
-                self.min_score_diff = float(value)
-            elif key == "iso_minareacovered":
-                self.minareacovered = float(value)
-            elif key == "iso_minusoneaszero":
-                self.minusoneaszero = value.lower() in ["true", "1", "yes"]
-                self.minusoneaszero = int(self.minusoneaszero)  # Ensure it's an integer
-            elif key == "iso_isotopethreshold":
-                self.isotopethreshold = float(value)
-            elif key == "iso_datathreshold":
-                self.datathreshold = float(value)
-            elif key == "iso_zscore_threshold":
-                self.zscore_threshold = float(value)
-            elif key == "iso_report_multiple_monoisos":
-                self.report_multiple_monoisos = value.lower() in ["true", "1", "yes"]
-                self.report_multiple_monoisos = int(self.report_multiple_monoisos)  # Ensure it's an integer
-            elif key == "iso_write_scans_without_precs":
-                self.write_scans_without_precs = value.lower() in ["true", "1", "yes"]
-                self.write_scans_without_precs = int(self.write_scans_without_precs)  # Ensure it's an integer
-            elif key == "iso_write_msalign":
-                self.write_msalign = value.lower() in ["true", "1", "yes"]
-                self.write_msalign = int(self.write_msalign)  # Ensure it's an integer
-            elif key == "iso_write_tsv":
-                self.write_tsv = value.lower() in ["true", "1", "yes"]
-                # Ensure it's an integer
-                self.write_tsv = int(self.write_tsv)
-
-
-class OligomerContainer:
-    def __init__(self):
-        self.oligonames = np.array([])
-        self.oligomernames = np.array([])
-        self.oligomasslist = np.array([])
-        self.oligomerlist = np.array([])
-
-    def make_oligomers(self, isolated=False, oligomerlist=None, minsites=None, maxsites=None):
-        print("Starting to make oligomers. Isolated=", isolated)
-        stime = time.perf_counter()
-        self.oligomerlist = oligomerlist
-        if not isolated:
-            self.oligomasslist, self.oligonames = ud.make_all_matches(oligomerlist)
-        else:
-            self.oligomasslist, self.oligonames = ud.make_isolated_match(oligomerlist)
-        if minsites is not None:
-            sums = np.sum(self.oligonames, axis=1)
-            b1 = sums >= minsites
-            self.oligomasslist = self.oligomasslist[b1]
-            self.oligonames = self.oligonames[b1]
-        if maxsites is not None:
-            sums = np.sum(self.oligonames, axis=1)
-            b1 = sums <= maxsites
-            self.oligomasslist = self.oligomasslist[b1]
-            self.oligonames = self.oligonames[b1]
-        print("Oligomers Made in ", time.perf_counter() - stime, "s")
-
-    def pair_glyco(self):
-        self.oligomasslist, self.oligonames = ud.pair_glyco_matches(self.oligomasslist, self.oligonames,
-                                                                    self.oligomerlist)
-
-    def get_alts(self, pks, tolerance=10):
-        altmasses = []
-        altindexes = []
-        matchcounts = []
-        for p in pks.peaks:
-            m = p.mass
-            b1 = np.abs(self.oligomasslist - m) < tolerance
-            altmasses.append(self.oligomasslist[b1])
-            altindexes.append(self.oligonames[b1])
-            matchcounts.append(np.sum(b1))
-        return altmasses, altindexes, np.array(matchcounts)
-
-
-class DataContainer:
-    """Mutable arrays from one engine run.
-
-    For conventional MS, ``rawdata`` and ``data2`` hold m/z and intensity
-    pairs before and after processing. ``massdat`` holds mass (Da) and
-    intensity after deconvolution, and ``ztab`` holds integer charge states.
-    Arrays start empty and stages can replace them.
-    """
-
-    def __init__(self):
-        """
-        Initialize DataContainer with empty arrays.
-        :return: None
-        """
-        self.fitdat = np.array([])  # Fit of m/z data from deconvolution
-        self.baseline = np.array([])  # Baseline of the m/z data
-        self.fitdat2d = np.array([])  # Fit of 2D data from deconvolution
-        self.rawdata = np.array([])  # Raw m/z data
-        self.rawdata3 = np.array([])  # Raw IMMS data
-        self.data2 = np.array([])  # Processed m/z data
-        self.data3 = np.array([])  # Processed IMMS data
-        self.massdat = np.array([])  # Deconvolved 1D mass data
-        self.mzgrid = np.array([])  # Deconvolved 2D m/z vs charge grid
-        self.massgrid = np.array([])  # Deconvolved 2D mass vs charge grid
-        self.mzmassgrid = np.array([])  # Deconvolved 2D m/z vs mass grid
-        self.ztab = np.array([])  # Charge state table
-        self.massccs = np.array([])  # Mass vs CCS table
-        self.ccsz = np.array([])  # CCS vs charge table
-        self.ccsdata = np.array([])  # CCS data in 1D
-        self.fwhmlist = np.array([])  # FWHM list for peaks
-        self.tscore = 0
-
-    def write_hdf5(self, file_name):
-        hdf = h5py.File(file_name, "a")
-        config_group = hdf.require_group("ms_data")
-        immsdata = hdf.require_group("imms_data")
-        replace_dataset(config_group, "raw_data_ms", data=self.rawdata)
-        replace_dataset(immsdata, "raw_data_imms", data=self.rawdata3)
-        replace_dataset(config_group, "fit_data", data=self.fitdat)
-        replace_dataset(immsdata, "fit_data_2d", data=self.fitdat2d)
-        replace_dataset(config_group, "processed_data", data=self.data2)
-        replace_dataset(config_group, "fwhm", data=self.fwhmlist)
-        replace_dataset(immsdata, "processed_data_2d", data=self.data3)
-        replace_dataset(config_group, "mass_data", data=self.massdat)
-        replace_dataset(config_group, "mz_grid", data=self.mzgrid)
-        replace_dataset(config_group, "mass_grid", data=self.massgrid)
-        replace_dataset(config_group, "charges", data=self.ztab)
-        replace_dataset(immsdata, "mass_ccs_grid", data=self.massccs)
-        replace_dataset(immsdata, "ccs_charge_grid", data=self.ccsz)
-        replace_dataset(immsdata, "ccs_data", data=self.ccsdata)
-        replace_dataset(config_group, "baseline", data=self.baseline)
-        hdf.close()
-
-    def read_hdf5(self, file_name):
-        hdf = h5py.File(file_name)
-        config_group = hdf.get("ms_data")
-        immsdata = hdf.get("imms_data")
-        self.rawdata = config_group.get("raw_data_ms")
-        self.rawdata3 = immsdata.get("raw_data_imms")
-        self.fitdat = config_group.get("fit_data")
-        self.fitdat2d = immsdata.get("fit_data_2d")
-        self.data2 = config_group.get("processed_data")
-        self.fwhmlist = get_dataset(config_group, "fwhm")
-        self.data3 = immsdata.get("processed_data_2d")
-        self.massdat = config_group.get("mass_data")
-        self.mzgrid = config_group.get("mz_grid")
-        self.massgrid = config_group.get("mass_grid")
-        self.ztab = config_group.get("charges")
-        self.massccs = immsdata.get("mass_ccs_grid")
-        self.ccsz = immsdata.get("ccs_charge_grid")
-        self.ccsdata = immsdata.get("ccs_data")
-        self.baseline = config_group.get("baseline")
-        hdf.close()
-
-
-class Chromatogram:
-    def __init__(self):
-        self.chromdat = np.array([])
-        self.decondat = np.array([])
-        self.ccsdat = np.array([])
-        self.label = ""
-        self.color = "#000000"
-        self.index = 0
-        self.mzrange = [-1, -1]
-        self.zrange = [-1, -1]
-        self.sarray = [-1, -1, -1, -1]
-        self.sum = -1
-        self.ignore = 0
-        self.ht = False
-        self.massrange = [-1, -1]
-        self.massmode = False
-        self.dataobj = None
-        self.swoopmode = False
-        self.massdat = None
-
-    def to_row(self):
-        out = [self.label, str(self.color), str(self.index), str(self.mzrange[0]), str(self.mzrange[1]),
-               str(self.zrange[0]), str(self.zrange[1]), str(self.sum), str(self.ht), str(self.sarray[0])
-            , str(self.sarray[1]), str(self.sarray[2]), str(self.sarray[3]), str(self.massrange[0]),
-               str(self.massrange[1]), str(self.massmode)]
-        return out
-
-
-class ChromatogramContainer:
-    def __init__(self):
-        self.chromatograms = []
-
-    def add_chromatogram(self, data, decondat=None, ccsdat=None, label=None, color="#000000", index=None, mzrange=None,
-                         zrange=None, massrange=None, massmode=False, mode="DM", sarray=None):
-        chrom = Chromatogram()
-        chrom.chromdat = data
-        chrom.decondat = decondat
-        chrom.ccsdat = ccsdat
-        chrom.sum = np.sum(data[:, 1])
-
-        if label is None:
-            label = ""
-            if mzrange is not None:
-                label += "m/z: " + str(round(mzrange[0])) + "-" + str(round(mzrange[1]))
-            if zrange is not None:
-                label += " z: " + str(round(zrange[0])) + "-" + str(round(zrange[1]))
-            if sarray is not None:
-                label += "Swoop m/z: " + str(round(sarray[0])) + " z: " + str(round(sarray[1]))
-
-        chrom.label = label
-
-        chrom.color = color
-
-        if index is not None:
-            chrom.index = index
-        else:
-            chrom.index = len(self.chromatograms)
-
-        if mzrange is not None and len(mzrange) >= 2 and mzrange[0] != -1:
-            chrom.mzrange = mzrange
-            chrom.massmode = False
-
-        if zrange is not None and len(zrange) >= 2 and zrange[0] != -1:
-            chrom.zrange = zrange
-
-        if massrange is not None and len(massrange) >= 2 and massrange[0] != -1:
-            chrom.massrange = massrange
-            chrom.massmode = True
-
-        if sarray is not None and len(sarray) >= 2 and sarray[0] != -1 and sarray[1] != -1:
-            chrom.sarray = sarray
-            chrom.swoopmode = True
-            chrom.massmode = False
-
-        # Preserve the mode inferred from the supplied extraction range. This
-        # used to reset mass EICs to m/z mode because massmode defaults False.
-        if massmode:
-            chrom.massmode = True
-
-        # If label already exists, replace it
-        if label in [x.label for x in self.chromatograms]:
-            for i, x in enumerate(self.chromatograms):
-                if x.label == label:
-                    self.chromatograms[i] = chrom
-                    break
-        else:
-            # Add it if new
-            if type(self.chromatograms) is np.ndarray:
-                self.chromatograms = np.concatenate((self.chromatograms, [chrom]))
-            else:
-                self.chromatograms.append(chrom)
-
-        return chrom
-
-    def clear(self):
-        self.chromatograms = []
-
-    def to_array(self):
-        arr = []
-        for chrom in self.chromatograms:
-            arr.append(chrom.to_row())
-        return np.array(arr).astype(str)
 
 
 if __name__ == '__main__':

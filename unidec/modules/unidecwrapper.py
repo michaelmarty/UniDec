@@ -22,7 +22,11 @@ elif platform.system() == "Linux":
 else:
     dllname = "libunideclib.dylib"
 
-default_dll_path = start_at_iso(dllname, guess=default_dll_path)
+_override_dir = os.environ.get("UNIDEC_BIN_DIR", "")
+if _override_dir and os.path.isfile(os.path.join(_override_dir, dllname)):
+    default_dll_path = os.path.join(_override_dir, dllname)
+else:
+    default_dll_path = start_at_iso(dllname, guess=default_dll_path)
 
 if not default_dll_path:
     print("DLL not found anywhere")
@@ -191,7 +195,7 @@ struct Config {
     int poolflag;
     int manualflag;
     float intthresh;
-    float reserved_peakshape;
+    int meta_fast;
     int fixedmassaxis;
     int isotopemode;
     int filetype;
@@ -213,7 +217,7 @@ struct Config {
     float tcal4;
     int twaveflag;
     float hmass;
-    float to;
+    float tnaught;
     float len;
     float edc;
     float nativeccsub;
@@ -221,7 +225,7 @@ struct Config {
     int baselineflag;
     int noiseflag;
     int zout;
-    int metamode;
+    int active_index;
     float minmz;
     float maxmz;
     float mzres;
@@ -262,6 +266,9 @@ struct Config {
     int suppression_satellite;
     float suppression_percent;
     int suppression_startit;
+    float chromsig;
+    int netflag;
+    char netfile[500];
 };
 """
 
@@ -303,7 +310,7 @@ class Config(ctypes.Structure):
         ("poolflag", ctypes.c_int),
         ("manualflag", ctypes.c_int),
         ("intthresh", ctypes.c_float),
-        ("_reserved_peakshape", ctypes.c_float),
+        ("meta_fast", ctypes.c_int),
         ("fixedmassaxis", ctypes.c_int),
         ("isotopemode", ctypes.c_int),
         ("filetype", ctypes.c_int),
@@ -324,7 +331,7 @@ class Config(ctypes.Structure):
         ("tcal4", ctypes.c_float),
         ("twaveflag", ctypes.c_int),
         ("hmass", ctypes.c_float),
-        ("to", ctypes.c_float),
+        ("tnaught", ctypes.c_float),
         ("len", ctypes.c_float),
         ("edc", ctypes.c_float),
         ("nativeccsub", ctypes.c_float),
@@ -332,7 +339,7 @@ class Config(ctypes.Structure):
         ("baselineflag", ctypes.c_int),
         ("noiseflag", ctypes.c_int),
         ("zout", ctypes.c_int),
-        ("metamode", ctypes.c_int),
+        ("active_index", ctypes.c_int),
         ("minmz", ctypes.c_float),
         ("maxmz", ctypes.c_float),
         ("mzres", ctypes.c_float),
@@ -370,6 +377,9 @@ class Config(ctypes.Structure):
         ("suppression_satellite", ctypes.c_int),
         ("suppression_percent", ctypes.c_float),
         ("suppression_startit", ctypes.c_int),
+        ("chromsig", ctypes.c_float),
+        ("netflag", ctypes.c_int),
+        ("netfile", ctypes.c_char * 500),
     ]
 
 
@@ -396,9 +406,11 @@ def py_to_c_config(py_config):
     unideclib.SetDefaultConfig(ctypes.byref(c_config))
     for field in c_config._fields_:
         name, ctype = field
-        if name in py_config:
-            value = py_config[name]
-            value, type = value
+        key = "psfunz" if name == "zpsfun" and "psfunz" in py_config else name
+        if key in py_config:
+            value, type = py_config[key]
+            if value is None and key in ("minmz", "maxmz"):
+                continue
 
             if type == str:
                 value = str(value).encode('utf-8')
@@ -427,7 +439,7 @@ def c_to_py_decon(c_decon, eng):
     """
     mlen = c_decon.mlen
     mzlen = len(eng.data.data2[:, 0]) if eng.data.data2 is not None else 0
-    zlen = eng.config.numz
+    zlen = eng.config.endz - eng.config.startz + 1
     eng.data.fitdat = np.ctypeslib.as_array(c_decon.fitdat, shape=(mzlen,))
     massx = np.ctypeslib.as_array(c_decon.massaxis, shape=(mlen,))
     massy = np.ctypeslib.as_array(c_decon.massaxisval, shape=(mlen,))

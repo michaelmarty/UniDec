@@ -20,6 +20,7 @@ class TestIsoDecOutputNames(unittest.TestCase):
             legacy.open_file(spectrum.name, directory, simple_output=False)
             legacy.config.startz = 7
             legacy.config.masslist = np.array([1000., 2000.])
+            legacy.config.mfileflag = 1
             legacy.export_config()
             self.assertTrue((output / "ca_etd_conf.dat").is_file())
 

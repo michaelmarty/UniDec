@@ -1,6 +1,8 @@
 import os
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -236,6 +238,130 @@ class TestBatchRowOrchestration(unittest.TestCase):
             self.assertEqual(result["Batch Error"].tolist(), ["", "", ""])
             self.assertEqual([p.filenumber for p in processor.pks.peaks], [0, 1])
             self.assertEqual([Path(p.filename).name for p in processor.pks.peaks], ["first.txt", "second.txt"])
+
+
+class TestBatchDAR(unittest.TestCase):
+    def test_max_drugs_includes_the_peak_at_the_limit(self):
+        processor = batch.UniDecBatchProcessor()
+        row = pd.Series({"Protein Mass": 100.0, "Drug Mass": 10.0, "Max Drugs": 2, "Tolerance (Da)": 0.2})
+        peaks = peakstructure.Peaks()
+        peaks.add_peaks([[100.0, 1.0], [120.0, 3.0], [130.0, 100.0]])
+
+        result = processor.run_dar(row, pks=peaks)
+
+        self.assertEqual(result["DAR"], 1.5)
+        self.assertEqual([peak.label for peak in peaks.peaks], ["ADC+0 Drugs", "ADC+2 Drugs", ""])
+
+    def test_numeric_sequence_and_pair_masses_include_fixed_modifications(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixed_mods = Path(directory) / "fixed.csv"
+            fixed_mods.write_text("Name,Mass,Number\nTag,10,2\n", encoding="utf-8")
+            processor = batch.UniDecBatchProcessor()
+            for protein, expected_mass in (("100.0", 125.0), ("A", 114.09), ("Seq1+Seq2", 325.0)):
+                with self.subTest(protein=protein):
+                    row = pd.Series({
+                        "Protein Mass": protein,
+                        "Drug Mass": "10.0",
+                        "Min Drugs": "0.0",
+                        "Max Drugs": "3.0",
+                        "Tolerance (Da)": "0.2",
+                        "Fixed Mod File": str(fixed_mods),
+                        "Global Fixed Mod": "5.0",
+                        "Sequence 1": 100.0,
+                        "Sequence 2": 200.0,
+                        "Apply Fixed Mods": "Seq1",
+                    })
+                    peaks = peakstructure.Peaks()
+                    peaks.add_peaks([[expected_mass, 1.0], [expected_mass + 10.1, 3.0],
+                                     [expected_mass + 20.5, 100.0]])
+
+                    result = processor.run_dar(row, pks=peaks)
+
+                    self.assertAlmostEqual(result["DAR"], 0.75)
+                    self.assertEqual([peak.label for peak in peaks.peaks], ["ADC+0 Drugs", "ADC+1 Drugs", ""])
+
+    def test_minimum_defaults_to_zero_and_no_matches_return_minus_one(self):
+        processor = batch.UniDecBatchProcessor()
+        row = pd.Series({"Protein Mass": 100.0, "Drug Mass": 10.0, "Max Drugs": 3, "Tolerance (Da)": 0.2})
+        peaks = peakstructure.Peaks()
+        peaks.add_peaks([[100.0, 1.0], [110.0, 3.0]])
+
+        for minimum, expected in ((None, 0.75), ("invalid", 0.75), ("1.0", 1.0)):
+            with self.subTest(minimum=minimum):
+                sample = row.copy()
+                if minimum is not None:
+                    sample["Min Drugs"] = minimum
+                self.assertEqual(processor.run_dar(sample, pks=peaks)["DAR"], expected)
+
+        unmatched = peakstructure.Peaks()
+        unmatched.add_peaks([[150.0, 1.0]])
+        self.assertEqual(processor.run_dar(row.copy(), pks=unmatched)["DAR"], -1)
+
+    def test_invalid_required_fields_leave_dar_unset_and_report_the_error(self):
+        processor = batch.UniDecBatchProcessor()
+        valid = {"Protein Mass": 100.0, "Drug Mass": 10.0, "Max Drugs": 3}
+        for field, value, message in (
+            ("Protein Mass", None, "No Protein Mass Specified"),
+            ("Protein Mass", "Seq9", "Error in calculating the protein mass"),
+            ("Drug Mass", None, "No Drug Mass Specified"),
+            ("Drug Mass", "invalid", "Drug Mass is not a number"),
+            ("Max Drugs", None, "No Max Drugs Specified"),
+            ("Max Drugs", "invalid", "Max Drugs is not an integer"),
+            ("Drug Mass", 0, "DAR Calculation Failed"),
+        ):
+            with self.subTest(field=field, value=value):
+                values = valid.copy()
+                if value is None:
+                    del values[field]
+                else:
+                    values[field] = value
+                output = StringIO()
+                with redirect_stdout(output):
+                    result = processor.run_dar(pd.Series(values))
+                self.assertNotIn("DAR", result)
+                self.assertIn(message, output.getvalue())
+
+    def test_batch_reports_keep_height_integral_and_invalid_results_with_their_rows(self):
+        processor = batch.UniDecBatchProcessor()
+        engine = RecordingEngine()
+        processor.eng = engine
+
+        def supply_peaks(**kwargs):
+            engine.pks = peakstructure.Peaks()
+            engine.pks.add_peaks([[100.0, 3.0], [110.0, 1.0]])
+
+        def integrate_peaks():
+            engine.pks.peaks[0].integral = 1.0
+            engine.pks.peaks[1].integral = 3.0
+
+        engine.autorun = supply_peaks
+        engine.autointegrate = Mock(side_effect=integrate_peaks)
+        engine.gen_html_report = Mock(wraps=engine.gen_html_report)
+        with tempfile.TemporaryDirectory() as directory:
+            rows = []
+            for name, mode, drug_mass in (
+                ("height.txt", "Height", "10.0"),
+                ("invalid.txt", "Height", "invalid"),
+                ("integral.txt", "Integral", "10.0"),
+            ):
+                (Path(directory) / name).write_text("100 1\n", encoding="utf-8")
+                rows.append({
+                    "Sample name": name, "Data Directory": directory, "Quant Mode": mode,
+                    "Protein Mass": 100.0, "Drug Mass": drug_mass, "Max Drugs": 2, "Tolerance (Da)": 0.2,
+                })
+
+            result = processor.run_df(pd.DataFrame(rows), write_html=False, write_xlsx=False, write_peaks=False)
+
+        self.assertEqual(result.at[0, "DAR"], 0.25)
+        self.assertTrue(pd.isna(result.at[1, "DAR"]))
+        self.assertEqual(result.at[2, "DAR"], 0.75)
+        self.assertEqual(result["NumPeaks"].tolist(), [2, 2, 2])
+        engine.autointegrate.assert_called_once_with()
+        self.assertEqual([call.kwargs["results_string"] for call in engine.gen_html_report.call_args_list], [
+            "The Drug-to-Antibody Ratio (DAR) is: 0.25",
+            None,
+            "The Drug-to-Antibody Ratio (DAR) is: 0.75",
+        ])
 
 
 if __name__ == "__main__":

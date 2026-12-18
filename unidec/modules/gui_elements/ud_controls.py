@@ -1,11 +1,17 @@
 import wx
 import wx.lib.agw.foldpanelbar as fpb
+from unidec.modules.gui_elements.fold_panels import add_section_content, caption_style
 import os
 import unidec.tools as ud
 import numpy as np
 import time
 import wx.lib.scrolledpanel as scrolled
 from unidec.modules.gui_elements.PlotControlsPanel import PlotControlsPanel
+from unidec.modules.gui_elements.parameter_controls import (
+    NumericParameterCtrl, add_checkbox_control, add_choice_control, add_colormap_controls, add_dropdown_control,
+    add_numeric_control, apply_adduct_polarity, save_parameter_controls,
+)
+from unidec.modules.unidec_parameters import IM_MZ_BINS, IM_TWAVE_GAS_MASS
 
 
 class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
@@ -23,6 +29,8 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         self.psigsettings = [0, 1, 10, 100]
         self.betasettings = [0, 50, 500, 1000]
         self.update_flag = True
+        self.controls = []
+        self.calibration_controls = []
 
         # Get a few toolbar icons
         tsize = wx.Size(16, 16)
@@ -77,41 +85,23 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         self.scrolledpanel.SetupScrolling()
         size1 = wx.Size(75, -1)
         self.foldpanels = fpb.FoldPanelBar(self.scrolledpanel, -1, size=(250, 1900), agwStyle=fpb.FPB_VERTICAL)
-        style1 = fpb.CaptionBarStyle()
-        style1b = fpb.CaptionBarStyle()
-        style1c = fpb.CaptionBarStyle()
-        style2 = fpb.CaptionBarStyle()
-        style2b = fpb.CaptionBarStyle()
-        style3 = fpb.CaptionBarStyle()
-        style3b = fpb.CaptionBarStyle()
-
         bright = 150
         bright2 = 200
-        style1.SetFirstColour(wx.Colour(bright, bright, 255))
-        style1b.SetFirstColour(wx.Colour(bright2, bright2, 255))
-        style1c.SetFirstColour(wx.Colour(bright2, 255, bright2))
-        style2.SetFirstColour(wx.Colour(255, 255, bright))
-        style2b.SetFirstColour(wx.Colour(255, 255, bright2))
-        style3.SetFirstColour(wx.Colour(255, bright, bright))
-        style3b.SetFirstColour(wx.Colour(255, bright2, bright2))
-
-        bright3 = 255
-        bright4 = 255
-        style1.SetSecondColour(wx.Colour(bright3, bright3, 255))
-        style1b.SetSecondColour(wx.Colour(bright4, bright4, 255))
-        style1c.SetSecondColour(wx.Colour(bright4, 255, bright4))
-        style2.SetSecondColour(wx.Colour(255, 255, bright3))
-        style2b.SetSecondColour(wx.Colour(255, 255, bright4))
-        style3.SetSecondColour(wx.Colour(255, bright3, bright3))
-        style3b.SetSecondColour(wx.Colour(255, bright4, bright4))
+        style1 = caption_style((bright, bright, 255))
+        style1b = caption_style((bright2, bright2, 255))
+        style1c = caption_style((bright2, 255, bright2))
+        style2 = caption_style((255, 255, bright))
+        style2b = caption_style((255, 255, bright2))
+        style3 = caption_style((255, bright, bright))
+        style3b = caption_style((255, bright2, bright2))
 
         # Panel to set the data prep controls
         foldpanel1 = self.foldpanels.AddFoldPanel(caption="Data Processing", collapsed=False, cbstyle=style1)
         panel1 = wx.Panel(foldpanel1, -1)
         sizercontrol1 = wx.GridBagSizer(wx.VERTICAL)
 
-        self.ctlminmz = wx.TextCtrl(panel1, value="", size=wx.Size(50, -1))
-        self.ctlmaxmz = wx.TextCtrl(panel1, value="", size=wx.Size(60, -1))
+        self.ctlminmz = NumericParameterCtrl(panel1, "minmz", wx.Size(50, -1))
+        self.ctlmaxmz = NumericParameterCtrl(panel1, "maxmz", wx.Size(60, -1))
         mzrange = wx.BoxSizer(wx.HORIZONTAL)
         if self.config.imflag == 1:
             mzrange.Add(wx.StaticText(panel1, label="               "), 0, wx.ALIGN_CENTER_VERTICAL)
@@ -128,8 +118,8 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         i += 1
 
         if self.config.imflag == 1:
-            self.ctlmindt = wx.TextCtrl(panel1, value="", size=wx.Size(50, -1))
-            self.ctlmaxdt = wx.TextCtrl(panel1, value="", size=wx.Size(60, -1))
+            self.ctlmindt = NumericParameterCtrl(panel1, "mindt", wx.Size(50, -1))
+            self.ctlmaxdt = NumericParameterCtrl(panel1, "maxdt", wx.Size(60, -1))
             dtrange = wx.BoxSizer(wx.HORIZONTAL)
             dtrange.Add(wx.StaticText(panel1, label="Arrival Time Range: "), 0, wx.ALIGN_CENTER_VERTICAL)
             dtrange.Add(self.ctlmindt)
@@ -160,8 +150,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
 
         panel1.SetSizer(sizercontrol1)
         sizercontrol1.Fit(panel1)
-        self.foldpanels.AddFoldPanelWindow(foldpanel1, panel1, fpb.FPB_ALIGN_WIDTH)
-        self.foldpanels.AddFoldPanelWindow(foldpanel1, wx.StaticText(foldpanel1, -1, " "), fpb.FPB_ALIGN_WIDTH)
+        add_section_content(self.foldpanels, foldpanel1, panel1)
 
         # Panel for Additional Data Processing Parameters
         foldpanel1b = self.foldpanels.AddFoldPanel(caption="Additional Data Processing Parameters", collapsed=True,
@@ -170,53 +159,55 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         gbox1b = wx.GridBagSizer(wx.VERTICAL)
         i = 0
 
-        self.ctlsmooth = wx.TextCtrl(panel1b, value="", size=size1)
+        self.ctlsmooth = add_numeric_control(self.controls, panel1b, "smooth", size1)
         gbox1b.Add(self.ctlsmooth, (i, 1))
         gbox1b.Add(wx.StaticText(panel1b, label="Gaussian Smoothing: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
         if self.imflag == 1:
             gbox1b.Add(wx.StaticText(panel1b, label=" m/z"), (i - 1, 2), flag=wx.ALIGN_CENTER_VERTICAL)
             gbox1b.Add(wx.StaticText(panel1b, label=" A.T."), (i, 2), flag=wx.ALIGN_CENTER_VERTICAL)
-            self.ctlsmoothdt = wx.TextCtrl(panel1b, value="", size=size1)
+            self.ctlsmoothdt = add_numeric_control(self.controls, panel1b, "smoothdt", size1)
             gbox1b.Add(self.ctlsmoothdt, (i, 1))
             i += 1
 
-            self.ctlpusher = wx.TextCtrl(panel1b, value="", size=size1)
+            self.ctlpusher = add_numeric_control(self.controls, panel1b, "pusher", size1)
             gbox1b.Add(self.ctlpusher, (i, 1))
             gbox1b.Add(wx.StaticText(panel1b, label="Pusher Interval (\u03BCs)"), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
-        self.subtypectl = wx.Choice(panel1b, -1, choices=self.backgroundchoices)
+        self.subtypectl = add_dropdown_control(
+            self.controls, panel1b, "subtype", choices=self.backgroundchoices, show_tooltip=False
+        )
         self.subtypectl.Bind(wx.EVT_MOUSEWHEEL, self.on_mousewheel)
-        self.ctlbuff = wx.TextCtrl(panel1b, value="", size=size1)
+        self.ctlbuff = add_numeric_control(self.controls, panel1b, "subbuff", size1)
         self.subtypectl.SetSelection(2)
         gbox1b.Add(self.subtypectl, (i, 0))
         gbox1b.Add(self.ctlbuff, (i, 1))
         i += 1
         if self.imflag == 1:
             gbox1b.Add(wx.StaticText(panel1b, label=" m/z"), (i - 1, 2), flag=wx.ALIGN_CENTER_VERTICAL)
-            self.ctlsubbuffdt = wx.TextCtrl(panel1b, value="", size=size1)
+            self.ctlsubbuffdt = add_numeric_control(self.controls, panel1b, "subbufdt", size1)
             gbox1b.Add(self.ctlsubbuffdt, (i, 1))
             gbox1b.Add(wx.StaticText(panel1b, label=" A.T."), (i, 2), flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
-        self.ctlaccelvolt = wx.TextCtrl(panel1b, value='', size=size1)
+        self.ctlaccelvolt = add_numeric_control(self.controls, panel1b, "detectoreffva", size1)
         gbox1b.Add(self.ctlaccelvolt, (i, 1), span=(1, 1))
         gbox1b.Add(wx.StaticText(panel1b, label="Acceleration Voltage (kV): "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
-        self.ctlintthresh = wx.TextCtrl(panel1b, value="", size=size1)
+        self.ctlintthresh = add_numeric_control(self.controls, panel1b, "intthresh", size1)
         gbox1b.Add(self.ctlintthresh, (i, 1), span=(1, 1))
         gbox1b.Add(wx.StaticText(panel1b, label="Intensity Threshold: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
         if self.config.imflag == 0:
-            self.ctldatareductionpercent = wx.TextCtrl(panel1b, value="", size=size1)
+            self.ctldatareductionpercent = add_numeric_control(self.controls, panel1b, "reductionpercent", size1)
             gbox1b.Add(self.ctldatareductionpercent, (i, 1), span=(1, 1))
             gbox1b.Add(wx.StaticText(panel1b, label="Data Reduction (%): "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
-            self.ctldatanorm = wx.CheckBox(panel1b, label="Normalize Data")
+            self.ctldatanorm = add_checkbox_control(self.controls, panel1b, "datanorm", "Normalize Data")
             self.ctldatanorm.SetValue(True)
             gbox1b.Add(self.ctldatanorm, (i, 0), span=(1, 2))
             i += 1
@@ -226,16 +217,13 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         gbox1b.Add(self.ctlsmashflag, (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
-        self.ctlbinsize = wx.TextCtrl(panel1b, value="", size=size1)
+        self.ctlbinsize = add_numeric_control(self.controls, panel1b, "mzbins", size1)
         gbox1b.Add(self.ctlbinsize, (i, 1))
         gbox1b.Add(wx.StaticText(panel1b, label="Bin Every: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
         if self.config.imflag == 0:
-            self.ctlbintype = wx.Choice(panel1b, -1, size=wx.Size(240, 50),
-                                        choices=["Linear m/z (Constant " + '\N{GREEK CAPITAL LETTER DELTA}' + "m/z)",
-                                                 "Linear resolution (Constant (m/z)/(" + '\N{GREEK CAPITAL LETTER DELTA}' + "m/z))",
-                                                 "Nonlinear", "Linear Interpolated", "Linear Resolution Interpolated"])
+            self.ctlbintype = add_dropdown_control(self.controls, panel1b, "linflag", wx.Size(240, 50))
             self.ctlbintype.Bind(wx.EVT_MOUSEWHEEL, self.on_mousewheel)
             gbox1b.Add(self.ctlbintype, (i, 0), span=(1, 2))
             i += 1
@@ -256,108 +244,36 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         if self.config.imflag == 1:
             foldpanel1c = self.foldpanels.AddFoldPanel(caption="Ion Mobility Parameters", collapsed=False,
                                                        cbstyle=style1c)
-            panel1c = wx.Panel(foldpanel1c, -1)
-            gbox1c = wx.GridBagSizer(wx.VERTICAL)
-            i = 0
-            self.ctltwave = wx.RadioBox(panel1c, label="", choices=["Linear Cell", "Travelling Wave"])
+            self.calibration_fold = foldpanel1c
+            calibration_panel = wx.Panel(foldpanel1c)
+            layout = wx.BoxSizer(wx.VERTICAL)
+            self.ctltwave = wx.RadioBox(calibration_panel, label="", choices=["Linear Cell", "Travelling Wave"])
             self.parent.Bind(wx.EVT_RADIOBOX, self.pres.on_flip_twave, self.ctltwave)
-            gbox1c.Add(self.ctltwave, (i, 0), span=(1, 2))
-            i += 1
-
-            self.twave = self.config.twaveflag > 0
-            if not self.twave:
-                self.ctltwave.SetSelection(0)
-
-                self.ctlvolt = wx.TextCtrl(panel1c, value="", size=size1)
-                gbox1c.Add(self.ctlvolt, (1, 1), span=(1, 1))
-                gbox1c.Add(wx.StaticText(panel1c, label="Voltage (V): "), (1, 0), flag=wx.ALIGN_CENTER_VERTICAL)
-
-                self.ctlpressure = wx.TextCtrl(panel1c, value='', size=size1)
-                gbox1c.Add(self.ctlpressure, (2, 1), span=(1, 1))
-                gbox1c.Add(wx.StaticText(panel1c, label="Pressure (Torr): "), (2, 0), flag=wx.ALIGN_CENTER_VERTICAL)
-
-                self.ctltemp = wx.TextCtrl(panel1c, value='', size=size1)
-                gbox1c.Add(self.ctltemp, (3, 1), span=(1, 1))
-                gbox1c.Add(wx.StaticText(panel1c, label="Temperature (\u00B0C): "), (3, 0),
-                           flag=wx.ALIGN_CENTER_VERTICAL)
-
-                self.ctlgasmass = wx.TextCtrl(panel1c, value='', size=size1)
-                gbox1c.Add(self.ctlgasmass, (4, 1), span=(1, 1))
-                gbox1c.Add(wx.StaticText(panel1c, label="Gas Mass (Da): "), (4, 0), flag=wx.ALIGN_CENTER_VERTICAL)
-
-                self.ctlto = wx.TextCtrl(panel1c, value='', size=size1)
-                gbox1c.Add(self.ctlto, (5, 1), span=(1, 1))
-                gbox1c.Add(wx.StaticText(panel1c, label="Dead Time (t\u2080 in ms): "), (5, 0),
-                           flag=wx.ALIGN_CENTER_VERTICAL)
-
-                self.ctldriftlength = wx.TextCtrl(panel1c, value='', size=size1)
-                gbox1c.Add(self.ctldriftlength, (6, 1), span=(1, 1))
-                gbox1c.Add(wx.StaticText(panel1c, label="Drift Cell Length (m)\nor Beta (Agilent)"), (6, 0),
-                           flag=wx.ALIGN_CENTER_VERTICAL)
-
-            else:
-                self.ctltwave.SetSelection(1)
-
-                self.ctltcal1 = wx.TextCtrl(panel1c, value="", size=size1)
-                gbox1c.Add(self.ctltcal1, (i, 1), span=(1, 1))
-                gbox1c.Add(wx.StaticText(panel1c, label="Calibration Parameter 1: "), (i, 0),
-                           flag=wx.ALIGN_CENTER_VERTICAL)
-                i += 1
-
-                self.ctltcal2 = wx.TextCtrl(panel1c, value='', size=size1)
-                gbox1c.Add(self.ctltcal2, (i, 1), span=(1, 1))
-                gbox1c.Add(wx.StaticText(panel1c, label="Calibration Parameter 2: "), (i, 0),
-                           flag=wx.ALIGN_CENTER_VERTICAL)
-                i += 1
-
-                self.ctledc = wx.TextCtrl(panel1c, value='', size=size1)
-                gbox1c.Add(self.ctledc, (i, 1), span=(1, 1))
-                gbox1c.Add(wx.StaticText(panel1c, label="EDC Parameter: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
-                i += 1
-
-                self.ctltcal3 = wx.TextCtrl(panel1c, value='', size=size1)
-                gbox1c.Add(self.ctltcal3, (i, 1), span=(1, 1))
-                gbox1c.Add(wx.StaticText(panel1c, label="SLIM Param. 3: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
-                i += 1
-
-                self.ctltcal4 = wx.TextCtrl(panel1c, value='', size=size1)
-                gbox1c.Add(self.ctltcal4, (i, 1), span=(1, 1))
-                gbox1c.Add(wx.StaticText(panel1c, label="SLIM Param. 4: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
-                i += 1
-
-                self.ctlgasmass = wx.TextCtrl(panel1c, value='', size=size1)
-                gbox1c.Add(self.ctlgasmass, (i, 1), span=(1, 1))
-                gbox1c.Add(wx.StaticText(panel1c, label="Gas Mass (Da): "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
-                i += 1
-
-                self.ctltwavecaltype = wx.Choice(panel1c, -1, choices=list(self.config.twavedict.values()))
-                self.ctltwavecaltype.Bind(wx.EVT_MOUSEWHEEL, self.on_mousewheel)
-                gbox1c.Add(self.ctltwavecaltype, (i, 1), span=(1, 1))
-                gbox1c.Add(wx.StaticText(panel1c, label="Calibration Type: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
-                i += 1
-
-            self.ctltwave.SetSelection(int(self.twave))
-            panel1c.SetSizer(gbox1c)
-            gbox1c.Fit(panel1c)
-
-            self.foldpanels.AddFoldPanelWindow(foldpanel1c, panel1c, fpb.FPB_ALIGN_WIDTH)
-            self.foldpanels.AddFoldPanelWindow(foldpanel1c, wx.StaticText(foldpanel1c, -1, " "), fpb.FPB_ALIGN_WIDTH)
+            layout.Add(self.ctltwave)
+            self.calibration_fields = wx.Panel(calibration_panel)
+            self.calibration_fields.SetSizer(wx.GridBagSizer(wx.VERTICAL))
+            layout.Add(self.calibration_fields)
+            layout.Add(wx.StaticText(calibration_panel, label=" "))
+            calibration_panel.SetSizer(layout)
+            self._build_calibration_fields()
+            layout.Fit(calibration_panel)
+            self.foldpanels.AddFoldPanelWindow(foldpanel1c, calibration_panel, fpb.FPB_ALIGN_WIDTH)
 
         # Panel for unidec Parameters
         foldpanel2 = self.foldpanels.AddFoldPanel(caption="UniDec Parameters", collapsed=False, cbstyle=style2)
         panel2 = wx.Panel(foldpanel2, -1)
         sizercontrol2 = wx.GridBagSizer(wx.VERTICAL)
 
-        self.ctlstartz = wx.TextCtrl(panel2, value="", size=wx.Size(60, -1))
-        self.ctlendz = wx.TextCtrl(panel2, value="", size=wx.Size(60, -1))
+        self.ctlstartz = add_numeric_control(self.controls, panel2, "startz", wx.Size(60, -1))
+        self.ctlendz = add_numeric_control(self.controls, panel2, "endz", wx.Size(60, -1))
         zrange = wx.BoxSizer(wx.HORIZONTAL)
         zrange.Add(wx.StaticText(panel2, label="Charge Range: "), 0, wx.ALIGN_CENTER_VERTICAL)
         zrange.Add(self.ctlstartz)
         zrange.Add(wx.StaticText(panel2, label=" to "), 0, wx.ALIGN_CENTER_VERTICAL)
         zrange.Add(self.ctlendz)
 
-        self.ctlmasslb = wx.TextCtrl(panel2, value="", size=wx.Size(60, -1))
-        self.ctlmassub = wx.TextCtrl(panel2, value="", size=wx.Size(70, -1))
+        self.ctlmasslb = add_numeric_control(self.controls, panel2, "masslb", wx.Size(60, -1))
+        self.ctlmassub = add_numeric_control(self.controls, panel2, "massub", wx.Size(70, -1))
         massrange = wx.BoxSizer(wx.HORIZONTAL)
         massrange.Add(wx.StaticText(panel2, label="Mass Range: "), 0, wx.ALIGN_CENTER_VERTICAL)
         massrange.Add(self.ctlmasslb)
@@ -372,8 +288,8 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         i += 1
 
         if self.config.imflag == 1:
-            self.ctlccslb = wx.TextCtrl(panel2, value="", size=wx.Size(60, -1))
-            self.ctlccsub = wx.TextCtrl(panel2, value="", size=wx.Size(70, -1))
+            self.ctlccslb = add_numeric_control(self.controls, panel2, "ccslb", wx.Size(60, -1))
+            self.ctlccsub = add_numeric_control(self.controls, panel2, "ccsub", wx.Size(70, -1))
             ccsrange = wx.BoxSizer(wx.HORIZONTAL)
             ccsrange.Add(wx.StaticText(panel2, label="CCS Range: "), 0, wx.ALIGN_CENTER_VERTICAL)
             ccsrange.Add(self.ctlccslb)
@@ -383,13 +299,13 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             sizercontrol2.Add(ccsrange, (i, 0), span=(1, 2))
             i += 1
 
-            self.ctlccsbins = wx.TextCtrl(panel2, value="", size=size1)
+            self.ctlccsbins = add_numeric_control(self.controls, panel2, "ccsbins", size1)
             sizercontrol2.Add(self.ctlccsbins, (i, 1), span=(1, 2))
             sizercontrol2.Add(wx.StaticText(panel2, label="Sample CCS Every (\u212B\u00B2): "), (i, 0),
                               flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
-        self.ctlmassbins = wx.TextCtrl(panel2, value="", size=size1)
+        self.ctlmassbins = add_numeric_control(self.controls, panel2, "massbins", size1)
         sizercontrol2.Add(self.ctlmassbins, (i, 1), span=(1, 2))
         sizercontrol2.Add(wx.StaticText(panel2, label="Sample Mass Every (Da): "), (i, 0),
                           flag=wx.ALIGN_CENTER_VERTICAL)
@@ -402,8 +318,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
 
         panel2.SetSizer(sizercontrol2)
         sizercontrol2.Fit(panel2)
-        self.foldpanels.AddFoldPanelWindow(foldpanel2, panel2, fpb.FPB_ALIGN_WIDTH)
-        self.foldpanels.AddFoldPanelWindow(foldpanel2, wx.StaticText(foldpanel2, -1, " "), fpb.FPB_ALIGN_WIDTH)
+        add_section_content(self.foldpanels, foldpanel2, panel2)
 
         # Quick Access Panel
         foldpanel2a = self.foldpanels.AddFoldPanel(caption="Quick Controls", collapsed=False, cbstyle=style2)
@@ -434,7 +349,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             sizercontrol2a.Add(self.ctlbselect, (i, 0), span=(1, 2), flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
-        self.ctlmolig = wx.TextCtrl(panel2a, value="", size=size1)
+        self.ctlmolig = add_numeric_control(self.controls, panel2a, "molig", size1)
         self.ctlmsmoothcheck = wx.CheckBox(panel2a, label="Mass Differences (Da): ", style=wx.CHK_3STATE)
         self.parent.Bind(wx.EVT_CHECKBOX, self.on_m_smooth, self.ctlmsmoothcheck)
         # sizercontrol2.Add(wx.StaticText(panel2, label="Mass Difference (Da): "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
@@ -444,8 +359,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
 
         panel2a.SetSizer(sizercontrol2a)
         sizercontrol2a.Fit(panel2a)
-        self.foldpanels.AddFoldPanelWindow(foldpanel2a, panel2a, fpb.FPB_ALIGN_WIDTH)
-        self.foldpanels.AddFoldPanelWindow(foldpanel2a, wx.StaticText(foldpanel2a, -1, " "), fpb.FPB_ALIGN_WIDTH)
+        add_section_content(self.foldpanels, foldpanel2a, panel2a)
 
         # Panel for Additional Restraints
         foldpanel2b = self.foldpanels.AddFoldPanel(caption="Additional Deconvolution Parameters", collapsed=True,
@@ -453,9 +367,8 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         panel2b = wx.Panel(foldpanel2b, -1)
         gbox2b = wx.GridBagSizer(wx.VERTICAL)
 
-        self.ctlmzsig = wx.TextCtrl(panel2b, value="", size=size1)
-        self.ctlpsfun = wx.RadioBox(panel2b, label="Peak Shape Function",
-                                    choices=["Gaussian", "Lorentzian", "Split G/L"])
+        self.ctlmzsig = add_numeric_control(self.controls, panel2b, "mzsig", size1)
+        self.ctlpsfun = add_choice_control(self.controls, panel2b, "psfun", "Peak Shape Function")
         i = 0
         gbox2b.Add(self.ctlmzsig, (i, 1), span=(1, 2))
         gbox2b.Add(wx.StaticText(panel2b, label="Peak FWHM (Th): "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
@@ -464,50 +377,50 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         i += 1
 
         if self.config.imflag == 1:
-            self.ctldtsig = wx.TextCtrl(panel2b, value="", size=size1)
+            self.ctldtsig = add_numeric_control(self.controls, panel2b, "dtsig", size1)
             gbox2b.Add(self.ctldtsig, (i, 1), span=(1, 2))
             gbox2b.Add(wx.StaticText(panel2b, label="Peak FWHM (ms): "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
-        self.ctlzzsig = wx.TextCtrl(panel2b, value="", size=size1)
+        self.ctlzzsig = add_numeric_control(self.controls, panel2b, "zzsig", size1)
         gbox2b.Add(wx.StaticText(panel2b, label="Charge Smooth Width: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         gbox2b.Add(self.ctlzzsig, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
-        self.ctlpsig = wx.TextCtrl(panel2b, value="", size=size1)
+        self.ctlpsig = add_numeric_control(self.controls, panel2b, "psig", size1)
         gbox2b.Add(wx.StaticText(panel2b, label="Point Smooth Width: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         gbox2b.Add(self.ctlpsig, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
-        self.ctlmsig = wx.TextCtrl(panel2b, value="", size=size1)
+        self.ctlmsig = add_numeric_control(self.controls, panel2b, "msig", size1)
         gbox2b.Add(wx.StaticText(panel2b, label="Mass Smooth Width: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         gbox2b.Add(self.ctlmsig, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
         if self.config.imflag == 1:
-            self.ctlcsig = wx.TextCtrl(panel2b, value="", size=size1)
+            self.ctlcsig = add_numeric_control(self.controls, panel2b, "ccssig", size1)
             gbox2b.Add(wx.StaticText(panel2b, label="CCS Smooth Width: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
             gbox2b.Add(self.ctlcsig, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
-        self.ctlbeta = wx.TextCtrl(panel2b, value="", size=size1)
+        self.ctlbeta = add_numeric_control(self.controls, panel2b, "beta", size1)
         gbox2b.Add(wx.StaticText(panel2b, label="Beta: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         gbox2b.Add(self.ctlbeta, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
-        self.ctlsuppressiontopn = wx.TextCtrl(panel2b, value="", size=size1)
+        self.ctlsuppressiontopn = add_numeric_control(self.controls, panel2b, "suppression_topn", size1)
         gbox2b.Add(wx.StaticText(panel2b, label="Suppression Top N Charges: "), (i, 0),
                    flag=wx.ALIGN_CENTER_VERTICAL)
         gbox2b.Add(self.ctlsuppressiontopn, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
-        self.ctlsuppressiontopx = wx.TextCtrl(panel2b, value="", size=size1)
+        self.ctlsuppressiontopx = add_numeric_control(self.controls, panel2b, "suppression_topx", size1)
         gbox2b.Add(wx.StaticText(panel2b, label="Suppression Top X %: "), (i, 0),
                    flag=wx.ALIGN_CENTER_VERTICAL)
         gbox2b.Add(self.ctlsuppressiontopx, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
-        self.ctlsuppressionsatellite = wx.TextCtrl(panel2b, value="", size=size1)
+        self.ctlsuppressionsatellite = add_numeric_control(self.controls, panel2b, "suppression_satellite", size1)
         gbox2b.Add(wx.StaticText(panel2b, label="Suppression Satellites: "), (i, 0),
                    flag=wx.ALIGN_CENTER_VERTICAL)
         gbox2b.Add(self.ctlsuppressionsatellite, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
@@ -515,11 +428,11 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
 
         gbox2b.Add(wx.StaticText(panel2b, label="Suppression Harmonics: "), (i, 0),
                    flag=wx.ALIGN_CENTER_VERTICAL)
-        self.ctlsuppressionharmonic = wx.CheckBox(panel2b, label="")
+        self.ctlsuppressionharmonic = add_checkbox_control(self.controls, panel2b, "suppression_harmonic", "")
         gbox2b.Add(self.ctlsuppressionharmonic, (i, 1), span=(1, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
-        self.ctlsuppressionstartit = wx.TextCtrl(panel2b, value="", size=size1)
+        self.ctlsuppressionstartit = add_numeric_control(self.controls, panel2b, "suppression_startit", size1)
         gbox2b.Add(wx.StaticText(panel2b, label="Suppression Start Iteration: "), (i, 0),
                    flag=wx.ALIGN_CENTER_VERTICAL)
         gbox2b.Add(self.ctlsuppressionstartit, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
@@ -527,23 +440,21 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
 
 
 
-        self.ctlnumit = wx.TextCtrl(panel2b, value='', size=size1)
+        self.ctlnumit = add_numeric_control(self.controls, panel2b, "numit", size1)
         gbox2b.Add(wx.StaticText(panel2b, label='Maximum # of Iterations: '), (i, 0),
                    flag=wx.ALIGN_CENTER_VERTICAL)
         gbox2b.Add(self.ctlnumit, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
-        self.ctlpoolflag = wx.RadioBox(panel2b, label="m/z to Mass Transformation",
-                                       choices=["Integrate", "Interpolate", "Smart"])
+        self.ctlpoolflag = add_choice_control(self.controls, panel2b, "poolflag", "m/z to Mass Transformation")
         gbox2b.Add(self.ctlpoolflag, (i, 0), span=(1, 2), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
-        self.ctlrawflag = wx.RadioBox(panel2b, label="Output Type",
-                                      choices=["Reconvolved/Profile", "Raw/Centroid"])
+        self.ctlrawflag = add_choice_control(self.controls, panel2b, "rawflag", "Output Type")
         gbox2b.Add(self.ctlrawflag, (i, 0), span=(1, 2), flag=wx.EXPAND)
         i += 1
 
-        self.ctladductmass = wx.TextCtrl(panel2b, value='', size=size1)
+        self.ctladductmass = add_numeric_control(self.controls, panel2b, "adductmass", size1)
         gbox2b.Add(self.ctladductmass, (i, 1), span=(1, 1))
         gbox2b.Add(wx.StaticText(panel2b, label="Adduct Mass (Da): "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
@@ -563,14 +474,17 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             # self.ctlisotopemode.Bind(wx.EVT_MOUSEWHEEL, self.on_mousewheel)
             # gbox2b.Add(self.ctlisotopemode, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
 
-            self.ctlorbimode = wx.CheckBox(panel2b, label="Charge Scaling")
+            self.ctlorbimode = add_checkbox_control(self.controls, panel2b, "orbimode", "Charge Scaling")
             gbox2b.Add(self.ctlorbimode, (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
+            if self.config.net_available():
+                self.ctlnetflag = add_checkbox_control(self.controls, panel2b, "netflag", "UniDecNet (Experimental)")
+                gbox2b.Add(self.ctlnetflag, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
         mlsizer = wx.BoxSizer(wx.HORIZONTAL)
         self.ctlmasslistflag = wx.CheckBox(panel2b, label="Mass List Window:")
         self.parent.Bind(wx.EVT_CHECKBOX, self.on_mass_list, self.ctlmasslistflag)
-        self.ctlmtabsig = wx.TextCtrl(panel2b, value="", size=wx.Size(60, -1))
+        self.ctlmtabsig = add_numeric_control(self.controls, panel2b, "mtabsig", wx.Size(60, -1))
         mlsizer.Add(self.ctlmasslistflag, 0, wx.ALIGN_CENTER_VERTICAL)
         mlsizer.Add(self.ctlmtabsig, 0, wx.ALIGN_CENTER_VERTICAL)
         mlsizer.Add(wx.StaticText(panel2b, label=" Da "), 0, wx.ALIGN_CENTER_VERTICAL)
@@ -579,8 +493,8 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
 
         sb = wx.StaticBox(panel2b, label='Native Charge Offset Range')
         sbs = wx.StaticBoxSizer(sb, orient=wx.HORIZONTAL)
-        self.ctlminnativez = wx.TextCtrl(sb, value='', size=wx.Size(75, -1))
-        self.ctlmaxnativez = wx.TextCtrl(sb, value='', size=wx.Size(75, -1))
+        self.ctlminnativez = add_numeric_control(self.controls, sb, "nativezlb", wx.Size(75, -1))
+        self.ctlmaxnativez = add_numeric_control(self.controls, sb, "nativezub", wx.Size(75, -1))
         sbs.Add(self.ctlminnativez, flag=wx.LEFT | wx.EXPAND, border=5)
         sbs.Add(wx.StaticText(sb, label=' to '), 0, wx.EXPAND)
         sbs.Add(self.ctlmaxnativez, flag=wx.LEFT | wx.EXPAND, border=5)
@@ -590,8 +504,8 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         if self.config.imflag == 1:
             sb2 = wx.StaticBox(panel2b, label='Native CCS Offset Range')
             sbs2 = wx.StaticBoxSizer(sb2, orient=wx.HORIZONTAL)
-            self.ctlnativeccslb = wx.TextCtrl(sb2, value='', size=wx.Size(75, -1))
-            self.ctlnativeccsub = wx.TextCtrl(sb2, value='', size=wx.Size(75, -1))
+            self.ctlnativeccslb = add_numeric_control(self.controls, sb2, "nativeccslb", wx.Size(75, -1))
+            self.ctlnativeccsub = add_numeric_control(self.controls, sb2, "nativeccsub", wx.Size(75, -1))
             sbs2.Add(self.ctlnativeccslb, flag=wx.LEFT | wx.EXPAND, border=5)
             sbs2.Add(wx.StaticText(sb2, label=' to '), 0, wx.EXPAND)
             sbs2.Add(self.ctlnativeccsub, flag=wx.LEFT | wx.EXPAND, border=5)
@@ -611,8 +525,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
 
         panel2b.SetSizer(gbox2b)
         gbox2b.Fit(panel2b)
-        self.foldpanels.AddFoldPanelWindow(foldpanel2b, panel2b, fpb.FPB_ALIGN_WIDTH)
-        self.foldpanels.AddFoldPanelWindow(foldpanel2b, wx.StaticText(foldpanel2b, -1, " "), fpb.FPB_ALIGN_WIDTH)
+        add_section_content(self.foldpanels, foldpanel2b, panel2b)
 
         # Panel for Peak Selection and Plotting
         foldpanel3 = self.foldpanels.AddFoldPanel(caption="Peak Selection and Plotting", collapsed=False,
@@ -620,8 +533,8 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         panel3 = wx.Panel(foldpanel3, -1)
 
         sizercontrol3 = wx.GridBagSizer(wx.VERTICAL)
-        self.ctlwindow = wx.TextCtrl(panel3, value="", size=size1)
-        self.ctlthresh = wx.TextCtrl(panel3, value="", size=size1)
+        self.ctlwindow = add_numeric_control(self.controls, panel3, "peakwindow", size1)
+        self.ctlthresh = add_numeric_control(self.controls, panel3, "peakthresh", size1)
 
         self.plotbutton = wx.Button(panel3, -1, "Peak Detection")
         self.plotbutton2 = wx.Button(panel3, -1, "Plot Peaks")
@@ -640,8 +553,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
 
         panel3.SetSizer(sizercontrol3)
         sizercontrol3.Fit(panel3)
-        self.foldpanels.AddFoldPanelWindow(foldpanel3, panel3, fpb.FPB_ALIGN_WIDTH)
-        self.foldpanels.AddFoldPanelWindow(foldpanel3, wx.StaticText(foldpanel3, -1, " "), fpb.FPB_ALIGN_WIDTH)
+        add_section_content(self.foldpanels, foldpanel3, panel3)
 
         # Plotting Parameters
         foldpanel3b = self.foldpanels.AddFoldPanel(caption="Additional Plotting Parameters", collapsed=True,
@@ -664,6 +576,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         #    self.ctlpeakcm.Append(mp)
         self.ctl2dcm.AppendItems(self.config.cmaps2)
         self.ctlpeakcm.AppendItems(self.config.cmaps)
+        add_colormap_controls(self.controls, self.ctl2dcm, self.ctlpeakcm)
 
         gbox3b.Add(self.ctl2dcm, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         gbox3b.Add(wx.StaticText(panel3b, label='2D Color Map: '), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
@@ -673,35 +586,35 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         gbox3b.Add(wx.StaticText(panel3b, label='Peaks Color Map: '), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
-        self.ctldiscrete = wx.CheckBox(panel3b, label="Discrete Plot")
+        self.ctldiscrete = add_checkbox_control(self.controls, panel3b, "discreteplot", "Discrete Plot")
         gbox3b.Add(self.ctldiscrete, (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
 
-        self.ctlpublicationmode = wx.CheckBox(panel3b, label="Publication Mode")
+        self.ctlpublicationmode = add_checkbox_control(self.controls, panel3b, "publicationmode", "Publication Mode")
         gbox3b.Add(self.ctlpublicationmode, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
-        self.ctlnorm = wx.RadioBox(panel3b, label="Peak Normalization", choices=["None", "Max", "Total"])
+        self.ctlnorm = add_choice_control(self.controls, panel3b, "peaknorm", "Peak Normalization")
         gbox3b.Add(self.ctlnorm, (i, 0), span=(1, 2), flag=wx.EXPAND)
         i += 1
 
-        self.ctlnormpeakthresh = wx.CheckBox(panel3b, label="Normalize Peak Threshold")
+        self.ctlnormpeakthresh = add_checkbox_control(self.controls, panel3b, "normthresh", "Normalize Peak Threshold")
         gbox3b.Add(self.ctlnormpeakthresh, (i, 0), span=(1, 2), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
-        self.ctlthresh2 = wx.TextCtrl(panel3b, value="", size=size1)
+        self.ctlthresh2 = add_numeric_control(self.controls, panel3b, "peakplotthresh", size1)
         gbox3b.Add(wx.StaticText(panel3b, label="Marker Threshold: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         gbox3b.Add(self.ctlthresh2, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
-        self.ctlsep = wx.TextCtrl(panel3b, value="", size=size1)
+        self.ctlsep = add_numeric_control(self.controls, panel3b, "separation", size1)
         gbox3b.Add(wx.StaticText(panel3b, label="Species Separation: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         gbox3b.Add(self.ctlsep, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
         sb2 = wx.StaticBox(panel3b, label='Integration Range')
         sbs2 = wx.StaticBoxSizer(sb2, orient=wx.HORIZONTAL)
-        self.ctlintlb = wx.TextCtrl(sb2, value='', size=wx.Size(75, -1))
-        self.ctlintub = wx.TextCtrl(sb2, value='', size=wx.Size(75, -1))
+        self.ctlintlb = add_numeric_control(self.controls, sb2, "integratelb", (75, -1), display_type=float)
+        self.ctlintub = add_numeric_control(self.controls, sb2, "integrateub", (75, -1), display_type=float)
         sbs2.Add(self.ctlintlb, flag=wx.LEFT | wx.EXPAND, border=5)
         sbs2.Add(wx.StaticText(sb2, label=' to '), 0, flag=wx.EXPAND)
         sbs2.Add(self.ctlintub, flag=wx.LEFT | wx.EXPAND, border=5)
@@ -726,8 +639,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
 
         panel3b.SetSizer(gbox3b)
         gbox3b.Fit(panel3b)
-        self.foldpanels.AddFoldPanelWindow(foldpanel3b, panel3b, fpb.FPB_ALIGN_WIDTH)
-        self.foldpanels.AddFoldPanelWindow(foldpanel3b, wx.StaticText(foldpanel3b, -1, " "), fpb.FPB_ALIGN_WIDTH)
+        add_section_content(self.foldpanels, foldpanel3b, panel3b)
 
         # Create plotcontrol panel
         # foldpanel4 = self.foldpanels.AddFoldPanel(caption="Plot Controls", collapsed=False, cbstyle=style3b)
@@ -791,6 +703,62 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         self.setup_tool_tips()
         self.bind_changes()
 
+    def _build_calibration_fields(self):
+        linear_fields = (
+            ("ctlvolt", "volt", "Voltage (V): ", None),
+            ("ctlpressure", "pressure", "Pressure (Torr): ", None),
+            ("ctltemp", "temp", "Temperature (\u00B0C): ", None),
+            ("ctlgasmass", "gasmass", "Gas Mass (Da): ", "Mass of gas in drift cell.\nDefault is for Helium."),
+            ("ctlto", "tnaught", "Dead Time (t\u2080 in ms): ", "Set Drift Cell Length in meters."),
+            ("ctldriftlength", "driftlength", "Drift Cell Length (m)\nor Beta (Agilent)", ""),
+        )
+        wave_fields = (
+            ("ctltcal1", "tcal1", "Calibration Parameter 1: ", None),
+            ("ctltcal2", "tcal2", "Calibration Parameter 2: ", None),
+            ("ctledc", "edc", "EDC Parameter: ", None),
+            ("ctltcal3", "tcal3", "SLIM Param. 3: ", None),
+            ("ctltcal4", "tcal4", "SLIM Param. 4: ", None),
+            ("ctlgasmass", "gasmass", "Gas Mass (Da): ", "Mass of gas in drift cell.\nDefault is for Nitrogen."),
+        )
+        panel = self.calibration_fields
+        grid = panel.GetSizer()
+        grid.Clear(delete_windows=True)
+        self.calibration_controls.clear()
+        self.twave = self.config.twaveflag > 0
+        self.parent.twave = self.twave
+        self.ctltwave.SetSelection(int(self.twave))
+        fields, inactive = (wave_fields, linear_fields) if self.twave else (linear_fields, wave_fields)
+        for name, _, _, _ in inactive:
+            self.__dict__.pop(name, None)
+        self.__dict__.pop("ctltwavecaltype", None)
+
+        for row, (name, key, label, tooltip) in enumerate(fields):
+            control = add_numeric_control(self.calibration_controls, panel, key, wx.Size(75, -1), tooltip=tooltip)
+            setattr(self, name, control)
+            grid.Add(control, (row, 1))
+            grid.Add(wx.StaticText(panel, label=label), (row, 0), flag=wx.ALIGN_CENTER_VERTICAL)
+
+        if self.twave:
+            self.ctltwavecaltype = wx.Choice(panel, choices=list(self.config.twavedict.values()))
+            self.ctltwavecaltype.Bind(wx.EVT_MOUSEWHEEL, self.on_mousewheel)
+            grid.Add(self.ctltwavecaltype, (len(fields), 1))
+            grid.Add(wx.StaticText(panel, label="Calibration Type: "), (len(fields), 0),
+                     flag=wx.ALIGN_CENTER_VERTICAL)
+        panel.InvalidateBestSize()
+
+    def update_calibration_fields(self):
+        if self.twave != (self.config.twaveflag > 0):
+            self._build_calibration_fields()
+            panel = self.calibration_fields.GetParent()
+            panel.GetSizer().Fit(panel)
+            self.calibration_fold.InvalidateBestSize()
+            self.calibration_fold.ResizePanel()
+            self.foldpanels.RefreshPanelsFrom(self.calibration_fold)
+        for control in self.calibration_controls:
+            control.load(self.config)
+        if self.twave:
+            self.ctltwavecaltype.SetSelection(list(self.config.twavedict).index(self.config.twaveflag))
+
     def import_config_to_gui(self):
         """
         Imports parameters from the config object to the GUI.
@@ -802,111 +770,27 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         self.update_flag = False
         if self.config.batchflag == 0:
 
-            if self.config.imflag == 1 and self.twave != (self.config.twaveflag > 0):
-                self.pres.on_flip_twave(0)
-            self.ctlmassbins.SetValue(str(self.config.massbins))
-            self.ctlstartz.SetValue(str(self.config.startz))
-            self.ctlendz.SetValue(str(self.config.endz))
-            self.ctlzzsig.SetValue(str(self.config.zzsig))
-            self.ctlmzsig.SetValue(str(self.config.mzsig))
-            self.ctlpsfun.SetSelection(int(self.config.psfun))
-            self.ctlnorm.SetSelection(int(self.config.peaknorm))
-            self.ctlmasslb.SetValue(str(self.config.masslb))
-            self.ctlmassub.SetValue(str(self.config.massub))
+            if self.config.imflag == 1:
+                self.update_calibration_fields()
+            for control in self.controls:
+                control.load(self.config)
             self.ctlmasslistflag.SetValue(self.config.mfileflag)
-            self.ctlmtabsig.SetValue(str(self.config.mtabsig))
-            self.ctlbuff.SetValue(str(self.config.subbuff))
-            self.subtypectl.SetSelection(int(self.config.subtype))
-            self.ctlsmooth.SetValue(str(self.config.smooth))
-            self.ctlbinsize.SetValue(str(self.config.mzbins))
-            self.ctlwindow.SetValue(str(self.config.peakwindow))
-            self.ctlthresh.SetValue(str(self.config.peakthresh))
-            self.ctlnormpeakthresh.SetValue(bool(self.config.normthresh))
-            self.ctlthresh2.SetValue(str(self.config.peakplotthresh))
-            self.ctlsep.SetValue(str(self.config.separation))
-            self.ctlintthresh.SetValue(str(self.config.intthresh))
-            self.ctladductmass.SetValue(str(self.config.adductmass))
-            self.ctlaccelvolt.SetValue(str(self.config.detectoreffva))
-            self.ctlmsig.SetValue(str(self.config.msig))
-            self.ctlmolig.SetValue(str(self.config.molig))
-            self.ctlnumit.SetValue(str(self.config.numit))
-            self.ctlminnativez.SetValue(str(self.config.nativezlb))
-            self.ctlmaxnativez.SetValue(str(self.config.nativezub))
-            self.ctlpoolflag.SetSelection(self.config.poolflag)
             if self.config.imflag == 0:
                 if self.config.kernel != "":
                     kernel_name = os.path.splitext(os.path.basename(self.config.kernel))[0]
                     self.doubledecbutton.SetLabel(kernel_name)
                 self.doubledecflag.SetValue(self.config.doubledec)  # DoubleDec config import
-                self.ctldatareductionpercent.SetValue(str(self.config.reductionpercent))
                 self.ctlmanualassign.SetValue(self.config.manualfileflag)
                 # self.ctlisotopemode.SetSelection(self.config.isotopemode)
-                self.ctlorbimode.SetValue(bool(self.config.orbimode))
-                self.ctldatanorm.SetValue(bool(self.config.datanorm))
-                self.ctlbintype.SetSelection(int(self.config.linflag))
 
-            self.ctlbeta.SetValue(str(self.config.beta))
-            self.ctlpsig.SetValue(str(self.config.psig))
-            self.ctlsuppressiontopn.SetValue(str(self.config.suppression_topn))
-            self.ctlsuppressionstartit.SetValue(str(self.config.suppression_startit))
-            self.ctlsuppressiontopx.SetValue(str(self.config.suppression_topx))
-            self.ctlsuppressionsatellite.SetValue(str(self.config.suppression_satellite))
-            self.ctlsuppressionharmonic.SetValue(bool(self.config.suppression_harmonic))
 
             self.ctlsmashflag.SetValue(self.config.smashflag)
-            self.ctldiscrete.SetValue(self.config.discreteplot)
-            self.ctlpublicationmode.SetValue(self.config.publicationmode)
-            self.ctlrawflag.SetSelection(self.config.rawflag)
 
             # self.ctlremoveisotopes.SetSelection(self.config.isomode)
 
-            if self.config.adductmass < 0:
-                self.ctlnegmode.SetValue(True)
-            else:
-                self.ctlnegmode.SetValue(False)
+            self.ctlnegmode.SetValue(bool(self.config.adductmass < 0))
 
-            try:
-                self.ctl2dcm.SetSelection(self.config.cmaps2.index(self.config.cmap))
-                self.ctlpeakcm.SetSelection(self.config.cmaps.index(self.config.peakcmap))
-            except ValueError:
-                print("Could not find the specified color map. Try upgrading to the latest version of matplotlib.")
-                import matplotlib
-                print("Current version:", matplotlib.__version__)
-                # Revert to the defaults
-                self.ctl2dcm.SetSelection(self.config.cmaps.index("nipy_spectral"))
-                self.ctlpeakcm.SetSelection(self.config.cmaps.index("rainbow"))
 
-            if self.config.imflag == 1:
-                self.ctlpusher.SetValue(str(self.config.pusher))
-                self.ctlsubbuffdt.SetValue(str(self.config.subbufdt))
-                self.ctlsmoothdt.SetValue(str(self.config.smoothdt))
-                self.ctlccslb.SetValue(str(self.config.ccslb))
-                self.ctlccsub.SetValue(str(self.config.ccsub))
-                self.ctlccsbins.SetValue(str(self.config.ccsbins))
-                self.ctldtsig.SetValue(str(self.config.dtsig))
-                self.ctlcsig.SetValue(str(self.config.csig))
-                self.ctlnativeccslb.SetValue(str(self.config.nativeccslb))
-                self.ctlnativeccsub.SetValue(str(self.config.nativeccsub))
-                if not self.twave:
-                    self.ctlvolt.SetValue(str(self.config.volt))
-                    self.ctltemp.SetValue(str(self.config.temp))
-                    self.ctlpressure.SetValue(str(self.config.pressure))
-                    self.ctlgasmass.SetValue(str(self.config.gasmass))
-                    self.ctlto.SetValue(str(self.config.to))
-                    self.ctldriftlength.SetValue(str(self.config.driftlength))
-                else:
-                    self.ctltcal1.SetValue(str(self.config.tcal1))
-                    self.ctltcal2.SetValue(str(self.config.tcal2))
-                    self.ctltcal3.SetValue(str(self.config.tcal3))
-                    self.ctltcal4.SetValue(str(self.config.tcal4))
-                    self.ctledc.SetValue(str(self.config.edc))
-                    self.ctlgasmass.SetValue(str(self.config.gasmass))
-                    self.ctltwavecaltype.SetSelection(list(self.config.twavedict.keys()).index(self.config.twaveflag))
-
-            self.ctlintlb.SetValue(
-                "" if self.config.integratelb is None else str(float(self.config.integratelb)))
-            self.ctlintub.SetValue(
-                "" if self.config.integrateub is None else str(float(self.config.integrateub)))
             if self.config.imflag == 0:
                 try:
                     if self.config.aggressiveflag == 1:
@@ -932,11 +816,11 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
 
         # If the batchflag is not 1, it will import the data range as well
         if self.config.batchflag != 1:
-            self.ctlminmz.SetValue(str(self.config.minmz))
-            self.ctlmaxmz.SetValue(str(self.config.maxmz))
+            self.ctlminmz.load(self.config)
+            self.ctlmaxmz.load(self.config)
             if self.config.imflag == 1:
-                self.ctlmindt.SetValue(str(self.config.mindt))
-                self.ctlmaxdt.SetValue(str(self.config.maxdt))
+                self.ctlmindt.load(self.config)
+                self.ctlmaxdt.load(self.config)
         # print("4: %.2gs" % (time.perf_counter() - tstart))
         self.update_flag = True
         try:
@@ -951,122 +835,42 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         Exports parameters from the GUI to the config object.
         :return: None
         """
-        self.config.minmz = ud.string_to_value(self.ctlminmz.GetValue())
-        self.config.maxmz = ud.string_to_value(self.ctlmaxmz.GetValue())
-        self.config.smooth = ud.string_to_value(self.ctlsmooth.GetValue())
-        self.config.mzbins = ud.string_to_value(self.ctlbinsize.GetValue())
-        self.config.subbuff = ud.string_to_value(self.ctlbuff.GetValue())
-        self.config.subtype = self.subtypectl.GetSelection()
-        self.config.intthresh = ud.string_to_value(self.ctlintthresh.GetValue())
-        self.config.massbins = ud.string_to_value(self.ctlmassbins.GetValue())
-        self.config.endz = ud.string_to_int(self.ctlendz.GetValue())
-        self.config.startz = ud.string_to_int(self.ctlstartz.GetValue())
-        self.config.zzsig = ud.string_to_value(self.ctlzzsig.GetValue())
-        self.config.mzsig = ud.string_to_value(self.ctlmzsig.GetValue())
-        self.config.massub = ud.string_to_value(self.ctlmassub.GetValue())
-        self.config.masslb = ud.string_to_value(self.ctlmasslb.GetValue())
-        self.config.mtabsig = ud.string_to_value(self.ctlmtabsig.GetValue())
-        self.config.psfun = self.ctlpsfun.GetSelection()
-        self.config.peaknorm = self.ctlnorm.GetSelection()
+        controls = (*self.controls, *self.calibration_controls, self.ctlminmz, self.ctlmaxmz)
+        defaults = {}
+        if self.config.imflag == 1:
+            controls += (self.ctlmindt, self.ctlmaxdt)
+            defaults["mzbins"] = IM_MZ_BINS
+            if self.twave:
+                defaults["gasmass"] = IM_TWAVE_GAS_MASS
+        save_parameter_controls((self.config, controls), defaults=defaults)
         self.config.mfileflag = int(self.ctlmasslistflag.GetValue())
-        self.config.peakwindow = ud.string_to_value(self.ctlwindow.GetValue())
-        self.config.peakthresh = ud.string_to_value(self.ctlthresh.GetValue())
-        self.config.normthresh = int(self.ctlnormpeakthresh.GetValue())
-        self.config.peakplotthresh = ud.string_to_value(self.ctlthresh2.GetValue())
-        self.config.separation = ud.string_to_value(self.ctlsep.GetValue())
-        self.config.adductmass = ud.string_to_value(self.ctladductmass.GetValue())
-        self.config.detectoreffva = ud.string_to_value(self.ctlaccelvolt.GetValue())
-        self.config.msig = ud.string_to_value(self.ctlmsig.GetValue())
-        self.config.molig = ud.string_to_value(self.ctlmolig.GetValue())
-        self.config.numit = ud.string_to_int(self.ctlnumit.GetValue())
-        self.config.nativezlb = ud.string_to_value(self.ctlminnativez.GetValue())
-        self.config.nativezub = ud.string_to_value(self.ctlmaxnativez.GetValue())
-        self.config.integratelb = ud.string_to_optional_float(self.ctlintlb.GetValue())
-        self.config.integrateub = ud.string_to_optional_float(self.ctlintub.GetValue())
         if self.config.imflag == 0:
             self.config.doubledec = self.doubledecflag.GetValue()  # DoubleDec config export
-            self.config.reductionpercent = ud.string_to_value(self.ctldatareductionpercent.GetValue())
             # self.config.isotopemode = int(self.ctlisotopemode.GetSelection())
-            self.config.orbimode = int(self.ctlorbimode.GetValue())
-            self.config.datanorm = int(self.ctldatanorm.GetValue())
             self.config.manualfileflag = int(self.ctlmanualassign.GetValue())
-            self.config.linflag = self.ctlbintype.GetSelection()
             if self.config.mzbins == 0:
                 self.config.linflag = 2
                 self.ctlbintype.SetSelection(int(self.config.linflag))
-        self.config.beta = ud.string_to_value(self.ctlbeta.GetValue())
-        self.config.psig = ud.string_to_value(self.ctlpsig.GetValue())
-        self.config.suppression_topn = ud.string_to_int(self.ctlsuppressiontopn.GetValue())
-        self.config.suppression_startit = ud.string_to_int(self.ctlsuppressionstartit.GetValue())
-        self.config.suppression_topx = ud.string_to_value(self.ctlsuppressiontopx.GetValue())
-        self.config.suppression_satellite = ud.string_to_int(self.ctlsuppressionsatellite.GetValue())
-        self.config.suppression_harmonic = int(self.ctlsuppressionharmonic.GetValue())
         self.config.smashflag = int(self.ctlsmashflag.GetValue())
-        self.config.discreteplot = int(self.ctldiscrete.GetValue())
-        self.config.publicationmode = int(self.ctlpublicationmode.GetValue())
-        self.config.rawflag = self.ctlrawflag.GetSelection()
         # self.config.isomode = int(self.ctlremoveisotopes.GetSelection())
 
-        try:
-            test = float(self.config.adductmass)
-        except:
-            self.config.adductmass = 0
+        apply_adduct_polarity(self.config, self.ctladductmass, self.ctlnegmode.GetValue())
 
-        if self.ctlnegmode.GetValue() == 1:
-            # print("Negative Ion Mode")
-            if self.config.adductmass > 0:
-                self.config.adductmass *= -1
-                self.ctladductmass.SetValue(str(self.config.adductmass))
-        else:
-            # print("Positive Ion Mode")\
-            if self.config.adductmass < 0:
-                self.config.adductmass *= -1
-                self.ctladductmass.SetValue(str(self.config.adductmass))
-
-        self.config.cmap = str(self.ctl2dcm.GetStringSelection())
-        self.config.peakcmap = str(self.ctlpeakcm.GetStringSelection())
-        self.config.poolflag = self.ctlpoolflag.GetSelection()
 
         if self.config.imflag == 1:
             self.config.compressflag = int(self.ctlconvertflag.GetValue())
-            self.config.pusher = ud.string_to_value(self.ctlpusher.GetValue())
-            self.config.mindt = ud.string_to_value(self.ctlmindt.GetValue())
-            self.config.maxdt = ud.string_to_value(self.ctlmaxdt.GetValue())
-            self.config.smoothdt = ud.string_to_value(self.ctlsmoothdt.GetValue())
-            self.config.subbufdt = ud.string_to_value(self.ctlsubbuffdt.GetValue())
-            self.config.ccslb = ud.string_to_value(self.ctlccslb.GetValue())
-            self.config.ccsub = ud.string_to_value(self.ctlccsub.GetValue())
-            self.config.ccsbins = ud.string_to_value(self.ctlccsbins.GetValue())
-            self.config.dtsig = ud.string_to_value(self.ctldtsig.GetValue())
-            self.config.csig = ud.string_to_value(self.ctlcsig.GetValue())
-            self.config.nativeccslb = ud.string_to_value(self.ctlnativeccslb.GetValue())
-            self.config.nativeccsub = ud.string_to_value(self.ctlnativeccsub.GetValue())
-
-            if not self.twave:
-                self.config.volt = ud.string_to_value(self.ctlvolt.GetValue())
-                self.config.temp = ud.string_to_value(self.ctltemp.GetValue())
-                self.config.pressure = ud.string_to_value(self.ctlpressure.GetValue())
-                self.config.gasmass = ud.string_to_value(self.ctlgasmass.GetValue())
-                self.config.to = ud.string_to_value(self.ctlto.GetValue())
-                self.config.driftlength = ud.string_to_value(self.ctldriftlength.GetValue())
-            else:
-                self.config.tcal1 = ud.string_to_value(self.ctltcal1.GetValue())
-                self.config.tcal2 = ud.string_to_value(self.ctltcal2.GetValue())
-                self.config.tcal3 = ud.string_to_value(self.ctltcal3.GetValue())
-                self.config.tcal4 = ud.string_to_value(self.ctltcal4.GetValue())
-                self.config.edc = ud.string_to_value(self.ctledc.GetValue())
-                self.config.gasmass = ud.string_to_value(self.ctlgasmass.GetValue())
+            if self.twave:
                 self.config.twaveflag = list(self.config.twavedict.keys())[self.ctltwavecaltype.GetSelection()]
 
-            if not self.config.mindt and not ud.isempty(self.pres.eng.data.rawdata3):
+            if self.config.mindt is None and not ud.isempty(self.pres.eng.data.rawdata3):
                 self.config.mindt = np.amin(self.pres.eng.data.rawdata3[:, 1])
-            if not self.config.maxdt and not ud.isempty(self.pres.eng.data.rawdata3):
+            if self.config.maxdt is None and not ud.isempty(self.pres.eng.data.rawdata3):
                 self.config.maxdt = np.amax(self.pres.eng.data.rawdata3[:, 1])
 
-        if not self.config.minmz and not ud.isempty(self.pres.eng.data.rawdata):
-            self.config.minmz = np.amin(self.pres.eng.data.rawdata[:, 0])
-        if not self.config.maxmz and not ud.isempty(self.pres.eng.data.rawdata):
-            self.config.maxmz = np.amax(self.pres.eng.data.rawdata[:, 0])
+        if self.config.minmz is None and not ud.isempty(self.pres.eng.data.rawdata):
+            self.config.minmz = float(np.amin(self.pres.eng.data.rawdata[:, 0]))
+        if self.config.maxmz is None and not ud.isempty(self.pres.eng.data.rawdata):
+            self.config.maxmz = float(np.amax(self.pres.eng.data.rawdata[:, 0]))
 
         try:
             if self.config.msig > 0:
@@ -1084,107 +888,22 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         Sets Tool Tips for items on the Main Panel
         :return: None
         """
-        self.ctlthresh2.SetToolTip(wx.ToolTip(
-            "Set threshold for peaks to be plotted in m/z. "
-            "Peak at given charge state must be greater than threshold * maximum m/z intensity."))
-        self.ctlsep.SetToolTip(wx.ToolTip("Set distance between isolated peak m/z plots."))
-        self.ctlwindow.SetToolTip(
-            wx.ToolTip("Peak detection window. Peak must be maximum in a +/- window range in mass (Da)."))
-        self.ctlthresh.SetToolTip(wx.ToolTip(
-            "Peak detection threshold. Peak's intensity must be great than threshold times maximum mass intensity."))
         self.plotbutton.SetToolTip(wx.ToolTip("Pick peaks and plot. (Ctrl+P)"))
         self.plotbutton2.SetToolTip(wx.ToolTip("Plot individual peak species in m/z. (Ctrl+K)"))
         self.ctlmasslistflag.SetToolTip(wx.ToolTip(
             "Limit deconvolution to specific masses +/- some window.\nDefine in Tools>Oligomer and Mass Tools."))
-        self.ctlmtabsig.SetToolTip(
-            wx.ToolTip("Set window for mass limitations. Setting to 0 will force only listed masses."))
-        self.ctlpsfun.SetToolTip(wx.ToolTip("Expected peak shape.\nSee Tools>Peak Width Tool for more tools."))
         self.rununidec.SetToolTip(wx.ToolTip("Write Configuration File, Run UniDec, and Plot Results. (Ctrl+R)"))
-        self.ctlmzsig.SetToolTip(wx.ToolTip(
-            "Expected peak FWHM in m/z (Th).\nFor nonlinear mode, minimum FWHM"
-            "\nSee Tools>Peak Width Tool for more tools."))
-        self.ctlzzsig.SetToolTip(wx.ToolTip(
-            "Parameter for defining the width of the charge state smooth."
-            "\nUniDec will use a mean filter of width 2n+1 on log_e of the charge distribution"))
-        self.ctlmassub.SetToolTip(wx.ToolTip(
-            "Maximum allowed mass in deconvolution.\nTip: A negative value will force the axis to the absolute value."))
-        self.ctlmassbins.SetToolTip(wx.ToolTip("Sets the resolution of the zero-charge mass spectrum"))
-        self.ctlmasslb.SetToolTip(wx.ToolTip(
-            "Minimum allowed mass in deconvolution.\nTip: A negative value will force the axis to the absolute value."))
-        self.ctlstartz.SetToolTip(wx.ToolTip("Minimum allowed charge state in deconvolution."))
-        self.ctlendz.SetToolTip(wx.ToolTip("Maximum allowed charge state in deconvolution."))
-        self.ctlsmooth.SetToolTip(wx.ToolTip("Gaussian smooth sigma in units of data point number."))
-        self.ctlbinsize.SetToolTip(wx.ToolTip(
-            "Controls Linearization.\nConstant bin size (Th) for Linear m/z"
-            "\nMinimum bin size (Th) for Linear Resolution"
-            "\nNumber of data points compressed together for Nonlinear"))
-        self.ctlintthresh.SetToolTip(
-            wx.ToolTip("Set intensity threshold. Data points below threshold are excluded from deconvolution."))
-        self.ctlbuff.SetToolTip(wx.ToolTip(
-            "Background subtraction parameters.\nMinimum: 0=off 1=on"
-            "\nLine: The first and last n data points will be averaged;"
-            "\n a line between the two averages will be subtracted.\nCurved: Width of smoothed background"))
-        self.ctlminmz.SetToolTip(wx.ToolTip("Set minimum m/z of data"))
-        self.ctlmaxmz.SetToolTip(wx.ToolTip("Set maximum m/z of data"))
         self.dataprepbutton.SetToolTip(
             wx.ToolTip("Subtract, linearize, smooth, threshold, and write data to file. (Ctrl+D)"))
-        self.ctladductmass.SetToolTip(wx.ToolTip("Mass of charge carrying adduct;\ntypically the mass of a proton"))
-        self.ctlaccelvolt.SetToolTip(
-            wx.ToolTip("QToF Acceleration Voltage: When set, will correct data for detector efficiency"))
-        self.ctlmsig.SetToolTip(wx.ToolTip("Width of Mass Smooth Filter"))
-        self.ctlmolig.SetToolTip(wx.ToolTip("Mass difference used for Mass Smooth Filter"))
-        self.ctlminnativez.SetToolTip(wx.ToolTip("Minimum offset from a native charge state"))
-        self.ctlmaxnativez.SetToolTip(wx.ToolTip("Maximum offset from a native charge state"))
         if self.config.imflag == 0:
-            self.ctldatanorm.SetToolTip(wx.ToolTip("Normalize Data and Results"))
-            self.ctldatareductionpercent.SetToolTip(
-                wx.ToolTip(
-                    "Reduces the amount of data by removing everything below a threshold.\nSets the threshold to fit the percentage of data to remove."))
             # self.ctlisotopemode.SetToolTip(wx.ToolTip(
             #     "Use isotopic distributions in deconvolution.\nOutput either monoisotopic or average masses"))
-            self.ctlorbimode.SetToolTip(wx.ToolTip("Scale intensities by 1/z to compensate for induced charge effects"))
             self.ctlmanualassign.SetToolTip(wx.ToolTip("Use manual assignments. See Tools>Manual Assignment"))
             self.ctlsmashflag.SetToolTip(wx.ToolTip("Remove Noise Peaks. See Tools>Select Noise Peaks"))
-            self.ctlbintype.SetToolTip(wx.ToolTip(
-                "Sets how to bin the data\nValue set by above with Bin Every\nLinear bins with linear m/z axis"
-                "\nLinear Resolution bins with m/z axis that has a constant resolution"
-                "\nNonlinear merges adjacent data points"
-                "\nInterpolation uses the same axes but with interpolation instead of integration"))
             self.ctlpselect.SetToolTip(wx.ToolTip(
                 "Select whether to smooth nearby data points to have similar charge assignments"))
             self.ctlbselect.SetToolTip(wx.ToolTip(
                 "Select whether to suppress deconvolution artifacts"))
-        self.ctlbeta.SetToolTip(wx.ToolTip(
-            "Parameter for defining the degree of Softmax distribution applied to the charge state vectors."
-            "\n0 will shut it off."))
-        self.ctlpsig.SetToolTip(wx.ToolTip(
-            "Parameter for defining the width of the data point smooth."
-            "\nUniDec will weight +/- n data points to have the same charge state."))
-        self.ctlsuppressiontopn.SetToolTip(wx.ToolTip("Keep only the top N charge states during suppression."))
-        self.ctlsuppressiontopx.SetToolTip(wx.ToolTip("Suppress charge states below this fraction of the local maximum."))
-        self.ctlsuppressionstartit.SetToolTip(wx.ToolTip("Iteration number after which suppression starts."))
-        self.ctlsuppressionsatellite.SetToolTip(wx.ToolTip("Integer setting for satellite peak suppression."))
-        self.ctlsuppressionharmonic.SetToolTip(wx.ToolTip("Enable harmonic suppression."))
-        self.ctlnumit.SetToolTip(wx.ToolTip(
-            "Maximum number of iterations. Note: Deconvolution will stop automically before this if it converges."))
-        self.ctldiscrete.SetToolTip(wx.ToolTip("Set 2D plots to discrete rather than continuous"))
-        self.ctlpublicationmode.SetToolTip(wx.ToolTip("Set plots to look good for publication rather than utility"))
-        self.ctlrawflag.SetToolTip(
-            wx.ToolTip(
-                "Decide whether to outputs should be reconvolved with the peak shape or the raw deconvolution"))
-        self.ctl2dcm.SetToolTip(wx.ToolTip("Set 2D plot color function"))
-        self.ctlpeakcm.SetToolTip(wx.ToolTip("Set the color function for the peaks"))
-        self.ctlintlb.SetToolTip(wx.ToolTip(
-            "Controls range for integration.\nDefault is +/- Peak Detection Window."
-            "\nSet both bounds to 0 to use peak height."
-            "\nUse these boxes to manually set - and +"))
-        self.ctlintub.SetToolTip(wx.ToolTip(
-            "Controls range for integration.\nDefault is +/- Peak Detection Window."
-            "\nSet both bounds to 0 to use peak height."
-            "\nUse these boxes to manually set - and +"))
-        self.ctlnorm.SetToolTip(wx.ToolTip(
-            "Sets normalization of mass data.\nMaximum will normalize so that the maximum value is %100."
-            "\nTotal will normalize so that the sum of all peaks is %100"))
         self.replotbutton.SetToolTip(wx.ToolTip("Replot some of the plots. (Ctrl+N)"))
         self.compositebutton.SetToolTip(
             wx.ToolTip("Plot composite of simulated spectra from selected peaks. (Ctrl+C)"))
@@ -1195,43 +914,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         self.autobutton.SetToolTip(wx.ToolTip("Process Data, Run UniDec, Pick Peaks (Ctrl+E)"))
         if self.config.imflag == 1:
             self.cubeplotbutton.SetToolTip(wx.ToolTip("Plot the cubes!"))
-            self.ctlmindt.SetToolTip(wx.ToolTip("Set minimum arrival time in ms"))
-            self.ctlmaxdt.SetToolTip(wx.ToolTip("Set maximum arrival time in ms"))
-            self.ctlsubbuffdt.SetToolTip(wx.ToolTip("Same as for m/z but in the arrival time dimension"))
-            self.ctlsmoothdt.SetToolTip(wx.ToolTip("Same as for m/z but in the arrival time dimension"))
-            self.ctlpusher.SetToolTip(
-                wx.ToolTip(
-                    "Pusher interval to convert ion mobility bin number into arrival time.\nAT=Pusher*Bin/1000"))
             self.ctltwave.SetToolTip(wx.ToolTip("Change between Linear Cell and Travelling Wave"))
-            if not self.twave:
-                self.ctlvolt.SetToolTip(wx.ToolTip("Linear voltage across drift cell."))
-                self.ctlpressure.SetToolTip(wx.ToolTip("Pressure of drift cell in Torr."))
-                self.ctltemp.SetToolTip(wx.ToolTip("Temperature of drift cell in Celsius."))
-                self.ctlgasmass.SetToolTip(wx.ToolTip("Mass of gas in drift cell.\nDefault is for Helium."))
-                self.ctlto.SetToolTip(
-                    wx.ToolTip("Set dead time in instrument.\nDrift Time=Arrival Time - Dead Time"))
-                self.ctlto.SetToolTip(wx.ToolTip("Set Drift Cell Length in meters."))
-            else:
-                self.ctltcal1.SetToolTip(wx.ToolTip("T-Wave calibration parameter 1."))
-                self.ctltcal2.SetToolTip(wx.ToolTip("T-Wave calibration parameter 2."))
-                self.ctledc.SetToolTip(wx.ToolTip("T-Wave instrument EDC parameter."))
-                self.ctltcal3.SetToolTip(wx.ToolTip("T-Wave calibration parameter 3 for SLIM poly2."))
-                self.ctltcal4.SetToolTip(wx.ToolTip("T-Wave calibration parameter 4 for SLIM poly3."))
-                self.ctlgasmass.SetToolTip(wx.ToolTip("Mass of gas in drift cell.\nDefault is for Nitrogen."))
-            self.ctlccslb.SetToolTip(wx.ToolTip("Minimum allowed CCS."))
-            self.ctlccsub.SetToolTip(wx.ToolTip("Maximum allowed CCS."))
-            self.ctlccsbins.SetToolTip(wx.ToolTip("Sample CCS at this resolution."))
-            self.ctldtsig.SetToolTip(wx.ToolTip("Peak width in the arrival time dimension."))
-            self.ctlcsig.SetToolTip(
-                wx.ToolTip("Width of CCS smooth.\nCCS difference is taken as the CCS bin size."))
-            self.ctlnativeccslb.SetToolTip(wx.ToolTip("Sets lower bound on offset from native CCS."))
-            self.ctlnativeccsub.SetToolTip(wx.ToolTip("Sets upper bound on offset from native CCS."))
-        self.ctlpoolflag.SetToolTip(wx.ToolTip(
-            "Sets type of conversion from m/z to mass.\nIntegration:\n\tEach m/z bin goes to the nearest mass bin"
-            "\n\tBest for undersampled masses\nInterpolation:\n\tEach mass value interpolates its value in m/z space"
-            "\n\tBest for oversampled mass data"
-            "\nSmart:\n\tDetermines interpolation vs. integration automatically\n\tfrom the data and blends the two."
-            "\n\tUse Smart in most cases (default). \n\tNot available for IM-MS data."))
         self.ctlmsmoothcheck.SetToolTip(
             wx.ToolTip("Select whether to assume a smooth distribution spaced by a known mass difference"))
         self.ctlzsmoothcheck.SetToolTip(

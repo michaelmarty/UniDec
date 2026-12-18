@@ -1,9 +1,12 @@
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 
-from unidec.modules import CDEng
+from unidec.modules import CDEng, IM_functions
 from unidec.modules import peakstructure
 
 
@@ -11,7 +14,7 @@ class TestCDCalibrationAndFiltering(unittest.TestCase):
     @staticmethod
     def _engine(**config):
         engine = CDEng.UniDecCD.__new__(CDEng.UniDecCD)
-        defaults = dict(CDslope=10.0, subtype=1)
+        defaults = dict(CDslope=10.0, CDcalmode=1)
         defaults.update(config)
         engine.config = SimpleNamespace(**defaults)
         engine.noise = 2.0
@@ -45,6 +48,38 @@ class TestCDCalibrationAndFiltering(unittest.TestCase):
         engine.farray = np.array([[100.0, 10.0], [101.0, 20.0], [102.0, 30.0]])
         engine.filter_z([1.0, 3.0])
         np.testing.assert_array_equal(engine.farray, [[101.0, 20.0]])
+
+    def test_extract_intensities_filters_events_and_scales_signal_to_noise(self):
+        engine = self._engine(adductmass=1.0)
+        engine.darray = np.array([
+            [60, 11], [60.5, 10], [61, 12], [61.5, 14], [61, 60], [62, 13],
+            [61, 6], [61, 5], [40.5, 20], [41, 22], [41.5, 24], [41, 80],
+        ], dtype=float)
+        original = engine.darray.copy()
+
+        extracts, snextracts = engine.extract_intensities(120, 2, 3, window=1, sdmult=1, noise_mult=3)
+
+        np.testing.assert_array_equal(extracts, [[2, 10], [2, 12], [2, 14], [3, 20], [3, 22], [3, 24]])
+        np.testing.assert_array_equal(snextracts, [[2, 5], [2, 6], [2, 7], [3, 10], [3, 11], [3, 12]])
+        np.testing.assert_array_equal(engine.darray, original)
+
+    def test_extract_intensities_keeps_later_charges_after_empty_first_window(self):
+        engine = self._engine(adductmass=1.0)
+        engine.darray = np.array([[41, 20], [41, 22], [25, 30], [25, 32]], dtype=float)
+
+        extracts, snextracts = engine.extract_intensities(120, 2, 5, window=1)
+
+        np.testing.assert_array_equal(extracts, [[3, 20], [3, 22], [5, 30], [5, 32]])
+        np.testing.assert_array_equal(snextracts, [[3, 10], [3, 11], [5, 15], [5, 16]])
+
+    def test_extract_intensities_returns_empty_lists_when_no_windows_match(self):
+        engine = self._engine(adductmass=1.0)
+        engine.darray = np.array([[16, 20]], dtype=float)
+
+        extracts, snextracts = engine.extract_intensities(120, 2, 3, window=1)
+
+        self.assertEqual(extracts, [])
+        self.assertEqual(snextracts, [])
 
 
 class TestCDHistogramAndTransform(unittest.TestCase):
@@ -85,6 +120,48 @@ class TestCDHistogramAndTransform(unittest.TestCase):
         engine.zarray = np.array([])
         self.assertEqual(engine.histogram(x=np.array([]), y=np.array([])), 0)
         self.assertEqual(engine.harray, [])
+
+    def test_ucd_process_data_selects_events_and_smashes_histogram_bins(self):
+        engine = self._engine(
+            minmz=50, maxmz=54, startz=1, endz=3, CDScanStart=2, CDScanEnd=3,
+            CDScanCompress=1, CDres=0, CDslope=10.0, CDcalmode=1, mzbins=1, CDzbins=1,
+            smooth=0, smoothz=0, intthresh=0, reductionpercent=0, subbuff=0, subbufz=0,
+            smashrange=(51, 53), smashlist=[(53, 1, 3, 1)], smashflag=1,
+        )
+        engine.pks = peakstructure.Peaks()
+        # The retained events span both included scans and both charge bins.
+        selected = [
+            (51, 20, 2), (52, 20, 2), (53.25, 20, 2),
+            (51, 32, 3), (52, 32, 3), (53.25, 32, 3),
+        ]
+        rejected = [
+            (51, 20, 1), (51, 20, 4), (50, 20, 2), (54, 20, 2),
+            (51, 10, 2), (51, 40, 2),
+        ]
+        engine.darray = np.array([(mz, signal, scan, 1, scan / 60) for mz, signal, scan in selected + rejected])
+        original = engine.darray.copy()
+
+        with tempfile.TemporaryDirectory() as directory:
+            engine.config.infname = Path(directory) / "input.txt"
+            self.assertEqual(engine.process_data(transform=False), 1)
+            np.testing.assert_array_equal(np.loadtxt(engine.config.infname), [[51, 2], [52, 0], [53, 1]])
+
+        np.testing.assert_array_equal(engine.darray, original)
+        np.testing.assert_array_equal(engine.farray[:, :3], selected)
+        np.testing.assert_array_equal(engine.mz, [51, 52, 53])
+        np.testing.assert_array_equal(engine.ztab, [2, 3])
+        np.testing.assert_array_equal(engine.harray, [[1, 0, 1], [1, 0, 0]])
+
+    def test_charge_axis_preprocessing_matches_the_legacy_calculation(self):
+        engine = self._engine(smooth=0, smoothz=0.7, smoothdt=4, subbuff=0, subbufz=1, subbufdt=3,
+                              intthresh=0, reductionpercent=0, smashrange=[], smashlist=[])
+        histogram = np.array([[0., 2., 8.], [10., 3., 1.], [0., 3., 4.], [1., 1., 0.]])
+        smoothed = IM_functions.smooth_2d(histogram, 0.7, 0)
+        expected = IM_functions.subtract_complex_2d(
+            smoothed.T, SimpleNamespace(subbuff=0, subbufdt=1)
+        ).T
+
+        np.testing.assert_array_equal(engine.hist_data_prep(histogram), expected)
 
     def test_data_reduction_uses_only_occupied_histogram_bins(self):
         engine = self._engine()
@@ -144,7 +221,7 @@ class TestCDRichardsonLucy(unittest.TestCase):
     def _engine(observed, **config):
         engine = CDEng.UniDecCD.__new__(CDEng.UniDecCD)
         defaults = dict(
-            psig=0, beta=0, zzsig=0, msig=0, mzsig=1, csig=0,
+            psig=0, beta=0, cdzsig=0, msig=0, mzsig=1, zsig=0,
             numit=200, datanorm=0, rawflag=1,
         )
         defaults.update(config)
@@ -221,6 +298,44 @@ class TestCDRichardsonLucy(unittest.TestCase):
                     # Fit evidence stays on the measured scale even when the
                     # returned deconvolution is normalized to a maximum of one.
                     np.testing.assert_allclose(engine.data.fitdat, np.sum(observed, axis=0), atol=1e-12)
+
+
+class TestCDDistributionSmoothing(unittest.TestCase):
+    def setUp(self):
+        self.engine = CDEng.UniDecCD.__new__(CDEng.UniDecCD)
+        self.engine.config = SimpleNamespace(adductmass=1.0, cdzsig=1.0, msig=1.0, molig=2.0, mzbins=1.0)
+        self.engine.mz = np.arange(1.0, 5.0)
+        self.engine.ztab = np.arange(1.0, 4.0)
+        self.engine.mass = self.engine.ztab[:, None] * (self.engine.mz - 1.0)
+        self.intensity = np.array([[0, 2, 4, 8], [1, 3, 5, 9], [10, 20, 30, 40]], dtype=float)
+
+    def test_charge_smoothing_remaps_mass_and_reuses_neighbor_indices(self):
+        # Adjacent charge rows use the nearest m/z bin for the same mass.
+        # At the end of the charge axis the current row supplies its own values.
+        upper = np.array([[1, 1, 3, 5], [10, 20, 20, 30], [10, 20, 30, 40]])
+        lower = np.array([[0, 2, 4, 8], [0, 4, 4, 8], [1, 5, 9, 9]])
+        geometric = np.cbrt((upper + 1) * (self.intensity + 1) * (lower + 1)) - 1
+        np.testing.assert_allclose(self.engine.filter_zdist(self.intensity), geometric)
+
+        self.engine.config.cdzsig = -0.5
+        weighted = (0.5 * upper + self.intensity + 0.5 * lower) / 3
+        with patch.object(self.engine, "setup_zsmooth", wraps=self.engine.setup_zsmooth) as setup:
+            np.testing.assert_allclose(self.engine.filter_zdist(self.intensity, setup=False), weighted)
+        setup.assert_not_called()
+
+    def test_mass_smoothing_uses_charge_dependent_offsets_and_reuses_neighbor_indices(self):
+        # A two-unit mass offset shifts the rows by 2, 1, and 1 bins.
+        # Shifts beyond the m/z axis use the original bin's intensity.
+        upper = np.array([[4, 8, 4, 8], [3, 5, 9, 9], [20, 30, 40, 40]])
+        lower = np.array([[0, 2, 0, 2], [1, 1, 3, 5], [10, 10, 20, 30]])
+        geometric = np.cbrt((upper + 1) * (self.intensity + 1) * (lower + 1)) - 1
+        np.testing.assert_allclose(self.engine.filter_mdist(self.intensity), geometric)
+
+        self.engine.config.msig = -0.5
+        weighted = (0.5 * upper + self.intensity + 0.5 * lower) / 3
+        with patch.object(self.engine, "setup_msmooth", wraps=self.engine.setup_msmooth) as setup:
+            np.testing.assert_allclose(self.engine.filter_mdist(self.intensity, setup=False), weighted)
+        setup.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -4,16 +4,16 @@ import numpy as np
 import wx
 from unidec.modules import unidecstructure
 from unidec.modules.plotting import PlottingWindow
-from unidec.modules import miscwindows
+from unidec.modules.fft_window_base import FFTWindowBase
 from unidec.tools import double_fft_diff, mergedata, datachop
 
 __author__ = 'Michael.Marty'
 
 
-class FFTWindow(wx.Frame):
+class FFTWindow(FFTWindowBase):
     def __init__(self, parent, datalist, xvals=None, config=None, directory=None):
 
-        wx.Frame.__init__(self, parent, title="FFT Analysis")
+        super().__init__(parent, title="FFT Analysis")
 
         # Setup initial values
         if directory is None:
@@ -242,70 +242,6 @@ class FFTWindow(wx.Frame):
         except Exception as e:
             self.plot2.clear_plot()
             print("Failed Plot2",e)
-
-    def on_save_fig(self, e):
-        """
-        Saves the figures in self.directory as PNGs.
-        :param e: Unused event
-        :return: None
-        """
-        name1 = os.path.join(self.directory, "FFTFigure1.png")
-        if self.plot1.flag:
-            self.plot1.on_save_fig(e, name1)
-            # print name1
-        name2 = os.path.join(self.directory, "FFTFigure2.png")
-        if self.plot2.flag:
-            self.plot2.on_save_fig(e, name2)
-            # print name2
-        name3 = os.path.join(self.directory, "FFTFigure3.png")
-        if self.plot3.flag:
-            self.plot3.on_save_fig(e, name3)
-        name4 = os.path.join(self.directory, "FFTFigure4.png")
-        if self.plot4.flag:
-            self.plot4.on_save_fig(e, name4)
-
-    def on_save_fig_pdf(self, e):
-        """
-        Saves the figures in self.directory as PDFs.
-        :param e: Unused event
-        :return: None
-        """
-        name1 = os.path.join(self.directory, "FFTFigure1.pdf")
-        if self.plot1.flag:
-            self.plot1.on_save_fig(e, name1)
-            # print name1
-        name2 = os.path.join(self.directory, "FFTFigure2.pdf")
-        if self.plot2.flag:
-            self.plot2.on_save_fig(e, name2)
-            # print name2
-        name3 = os.path.join(self.directory, "FFTFigure3.pdf")
-        if self.plot3.flag:
-            self.plot3.on_save_fig(e, name3)
-        name4 = os.path.join(self.directory, "FFTFigure4.pdf")
-        if self.plot4.flag:
-            self.plot4.on_save_fig(e, name4)
-
-    def on_add_line(self, e):
-        """
-        Add a horizontal line to the plot to visualize a predicted mass defect.
-        Opens a dialog to input the value. Can be called more than once to add multiple lines.
-        :param e: Unused event
-        :return: None
-        """
-        dialog = miscwindows.SingleInputDialog(self)
-        dialog.initialize_interface(title="Add Line", message="Add Line at Value: ")
-        dialog.ShowModal()
-
-        try:
-            vval = float(dialog.value)
-            xlim = self.plot2.subplot1.get_xlim()
-            self.plot2.subplot1.plot((xlim[0], xlim[1]), (vval, vval), color=self.plot2.tickcolor)
-            self.plot2.repaint()
-            print(xlim, vval)
-        except Exception as e:
-            print("Failed: ", dialog.value, e)
-            pass
-
 
 
 # Main App Execution

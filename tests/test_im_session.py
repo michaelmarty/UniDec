@@ -1,6 +1,9 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
 
 from unidec.modules.IMEng import UniDecIM
 from unidec.session import UniDecSession
@@ -25,7 +28,13 @@ class TestUniDecIMSession(unittest.TestCase):
             schema = session.get_parameters()["schema"]
             self.assertIn("mindt", schema)
             self.assertIn("ccsbins", schema)
-            self.assertNotIn("twaveflag", schema)
+            self.assertEqual(schema["twaveflag"]["choices"], (0, 1, 2, 3, 4, 5))
+
+            revision = session.get_state()["revision"]
+            rejected = session.set_parameters({"twaveflag": 4, "tcal3": 0})
+            self.assertEqual(rejected["error"]["code"], "invalid_parameters")
+            self.assertEqual(session.get_state()["revision"], revision)
+            self.assertEqual(session.get_parameters("twaveflag")["values"], {"twaveflag": 0})
 
             updated = session.set_parameters({
                 "minmz": 4504,
@@ -42,6 +51,9 @@ class TestUniDecIMSession(unittest.TestCase):
                 "subbufdt": 2,
                 "smoothdt": 0,
                 "dtsig": 0.2,
+                "twaveflag": 0,
+                "temp": 25,
+                "tnaught": 0,
                 "ccslb": 100,
                 "ccsub": 25000,
                 "ccsbins": 20,
@@ -58,6 +70,13 @@ class TestUniDecIMSession(unittest.TestCase):
             processed_plot = session.get_plot("processed_spectrum")
             self.assertTrue(processed_plot["ok"], processed_plot)
             self.assertTrue(Path(processed_plot["path"]).is_file())
+            fallback = np.array([[100, 5], [101, 7]])
+            with patch.object(session.engine.data, "data2", fallback):
+                for data3 in (np.array([]), fallback, np.empty((0, 3))):
+                    with self.subTest(shape=data3.shape), patch.object(session.engine.data, "data3", data3):
+                        plot = session.get_plot("processed_spectrum")
+                        self.assertTrue(plot["ok"], plot)
+                        self.assertEqual(plot["source_points"], len(fallback))
             ccs_plot = session.get_plot("ccs_distribution")
             self.assertTrue(ccs_plot["ok"], ccs_plot)
             self.assertTrue(Path(ccs_plot["path"]).is_file())

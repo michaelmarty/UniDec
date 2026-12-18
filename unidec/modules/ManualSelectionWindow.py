@@ -123,127 +123,81 @@ def detectoverlap(manlist):
     return False
 
 
-class ManualListCrtl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMixin):
+class _SelectionListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMixin):
+    _assigned_charge = False
+
     def __init__(self, parent, id_value, pos=wx.DefaultPosition, size=wx.DefaultSize, style=0, imflag=0):
-        """
-        Create a listctrl with either three or five columns depending on whether it is IM or MS mode.
-        :param parent: Passed to wx.ListCtrl
-        :param id_value: Passed to wx.ListCtrl
-        :param pos: Passed to wx.ListCtrl
-        :param size: Passed to wx.ListCtrl
-        :param style: Passed to wx.ListCtrl
-        :param imflag: Whether the listctrl should have 3 columns for MS (0) or 5 columns for IMMS (1)
-        :return: None
-        """
         wx.ListCtrl.__init__(self, parent, id_value, pos, size, style)
         self.imflag = imflag
         listmix.ListCtrlAutoWidthMixin.__init__(self)
         listmix.TextEditMixin.__init__(self)
-        if self.imflag == 0:
-            self.InsertColumn(0, "m/z value (Th)")
-            self.InsertColumn(1, "+/-")
-            self.InsertColumn(2, "Charge")
-            self.SetColumnWidth(0, 100)
-            self.SetColumnWidth(1, 100)
-            self.SetColumnWidth(2, 100)
-        elif self.imflag == 1:
-            self.InsertColumn(0, "m/z value (Th)", wx.LIST_FORMAT_RIGHT)
-            self.InsertColumn(1, "+/-")
-            self.InsertColumn(2, "Arrival Time (ms)", wx.LIST_FORMAT_RIGHT)
-            self.InsertColumn(3, "+/-")
-            self.InsertColumn(4, "Charge")
-            self.SetColumnWidth(0, 90)
-            self.SetColumnWidth(1, 50)
-            self.SetColumnWidth(2, 105)
-            self.SetColumnWidth(3, 50)
-            self.SetColumnWidth(4, 75)
+
+        if imflag == 0:
+            columns = [("m/z value (Th)", 100), ("+/-", 100)]
         else:
-            self.InsertColumn(0, "m/z value (Th)", wx.LIST_FORMAT_RIGHT)
-            self.InsertColumn(1, "+/-")
-            self.InsertColumn(2, "Charge", wx.LIST_FORMAT_RIGHT)
-            self.InsertColumn(3, "+/-")
-            self.InsertColumn(4, "Charge")
-            self.SetColumnWidth(0, 90)
-            self.SetColumnWidth(1, 50)
-            self.SetColumnWidth(2, 105)
-            self.SetColumnWidth(3, 50)
-            self.SetColumnWidth(4, 75)
+            axis_label = "Arrival Time (ms)" if imflag == 1 else "Charge"
+            columns = [("m/z value (Th)", 90), ("+/-", 50), (axis_label, 105), ("+/-", 50)]
+        if self._assigned_charge:
+            columns.append(("Charge", 100 if imflag == 0 else 75))
+        for index, (label, _) in enumerate(columns):
+            align = wx.LIST_FORMAT_RIGHT if imflag != 0 and index in (0, 2) else wx.LIST_FORMAT_LEFT
+            self.InsertColumn(index, label, align)
+        for index, (_, width) in enumerate(columns):
+            self.SetColumnWidth(index, width)
 
     def clear(self):
-        """
-        Clear the list.
-        :return: None
-        """
         self.DeleteAllItems()
 
     def add_line(self, line=None):
-        """
-        Insert a new line into the listctrl.
-        :param line: Optional list of values for the new line. Default is [0,0,0,0]
-        :return: None
-        """
         if not line:
             line = [0, 0, 0, 0]
         index = self.InsertItem(10000, str(line[0]))
-        self.SetItem(index, 1, str(line[1]))
-        self.SetItem(index, 2, str(line[2]))
-        if self.imflag >= 1:
-            self.SetItem(index, 3, str(line[3]))
-            self.SetItem(index, 4, str(0))
+        for column in range(1, self._input_column_count()):
+            # A new two-dimensional manual range starts with charge zero.
+            value = 0 if column == 4 else line[column]
+            self.SetItem(index, column, str(value))
 
     def populate(self, data, colors=None):
-        """
-        Add data from an array to the listctrl.
-        :param data: Data array to be added
-        :param colors: Optional list of background colors.
-        :return: None
-        """
         self.DeleteAllItems()
-        for i in range(0, len(data)):
-            index = self.InsertItem(i, str(data[i][0]))
-            self.SetItem(index, 1, str(data[i][1]))
-            self.SetItem(index, 2, str(data[i][2]))
-            if self.imflag >= 1:
-                self.SetItem(index, 3, str(data[i][3]))
-                self.SetItem(index, 4, str(data[i][4]))
+        columns = self._input_column_count()
+        for index, row in enumerate(data):
+            item = self.InsertItem(index, str(row[0]))
+            for column in range(1, columns):
+                self.SetItem(item, column, str(row[column]))
             if colors is not None:
-                color = colors[i]
-                color = wx.Colour(int(round(color[0] * 255)), int(round(color[1] * 255)), int(round(color[2] * 255)),
-                                  alpha=255)
-                self.SetItemBackgroundColour(index, col=color)
+                color = colors[index]
+                color = wx.Colour(*(int(round(channel * 255)) for channel in color[:3]), alpha=255)
+                self.SetItemBackgroundColour(item, col=color)
 
     def get_list(self):
-        """
-        Return a nested list of the values in the listctrl.
-        :return: Nested list of the outputs.
-        """
-        count = self.GetItemCount()
-        list_out = []
-        for i in range(0, count):
-            if self.imflag == 0:
-                sublist = [float(self.GetItem(i, col=0).GetText()), float(self.GetItem(i, col=1).GetText()),
-                           float(self.GetItem(i, col=2).GetText())]
-            else:
-                sublist = [float(self.GetItem(i, col=0).GetText()), float(self.GetItem(i, col=1).GetText()),
-                           float(self.GetItem(i, col=2).GetText()), float(self.GetItem(i, col=3).GetText()),
-                           float(self.GetItem(i, col=4).GetText())]
-            list_out.append(sublist)
-        return list_out
+        columns = range(self.GetColumnCount())
+        return [[float(self.GetItem(row, col=column).GetText()) for column in columns]
+                for row in range(self.GetItemCount())]
+
+    def _input_column_count(self):
+        return (4 if self.imflag >= 1 else 2) + self._assigned_charge
 
 
-class ManualListCtrlPanel(wx.Panel):
+class ManualListCrtl(_SelectionListCtrl):
+    _assigned_charge = True
+
+
+class SmashListCrtl(_SelectionListCtrl):
+    pass
+
+
+class _SelectionListCtrlPanel(wx.Panel):
     def __init__(self, parent, imflag=0):
         """
-        Create the panel for the ManualListCtrl. Binds right click options.
+        Create the editable list panel. Binds right click options.
         :param parent: Parent window or panel.
         :param imflag: Whether it should be IM-MS mode (1) or just MS (0).
         :return: None
         """
         wx.Panel.__init__(self, parent, -1, style=wx.WANTS_CHARS)
         sizer = wx.BoxSizer(wx.VERTICAL)
-        self.list = ManualListCrtl(self, wx.NewIdRef(), size=(300 + 100 * np.amin([imflag, 1]), 150),
-                                   style=wx.LC_REPORT,
-                                   imflag=imflag)
+        self.list = self._list_type(self, wx.NewIdRef(), size=(300 + 100 * np.amin([imflag, 1]), 150),
+                                    style=wx.LC_REPORT, imflag=imflag)
         self.Bind(wx.EVT_LIST_ITEM_RIGHT_CLICK, self.on_right_click, self.list)
         sizer.Add(self.list, 1, wx.EXPAND)
         self.SetSizer(sizer)
@@ -282,7 +236,19 @@ class ManualListCtrlPanel(wx.Panel):
             self.list.DeleteItem(self.selection[num - i - 1])
 
 
-class ManualSelection(wx.Dialog):
+class ManualListCtrlPanel(_SelectionListCtrlPanel):
+    _list_type = ManualListCrtl
+
+
+class SmashListCtrlPanel(_SelectionListCtrlPanel):
+    _list_type = SmashListCrtl
+
+
+class _SelectionDialog(wx.Dialog):
+    _cd_axis_label = "Arrival Time (ms)"
+    _require_plot_data = False
+    _reset_plot_zoom = False
+
     def __init__(self, *args, **kwargs):
         """
         Create the initial dialog.
@@ -291,7 +257,7 @@ class ManualSelection(wx.Dialog):
         :return: None
         """
         wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
-        self.SetTitle("Manually Assign Masses")
+        self.SetTitle(self._title)
         self.config = None
         self.data = []
         self.plot1 = None
@@ -331,7 +297,7 @@ class ManualSelection(wx.Dialog):
         vbox2.Add(self.plot1, 0, wx.EXPAND)
 
         hbox = wx.BoxSizer(wx.HORIZONTAL)
-        sb = wx.StaticBox(panel, label='Manually Set Masses')
+        sb = wx.StaticBox(panel, label=self._actions_label)
         sbs = wx.StaticBoxSizer(sb, orient=wx.VERTICAL)
 
         importbutton = wx.Button(sb, label="Import from File")
@@ -356,10 +322,9 @@ class ManualSelection(wx.Dialog):
         sbs.Add(plotbutton, 0, wx.EXPAND)
         hbox.Add(sbs)
 
-        sb2 = wx.StaticBox(panel, label='Manual List')
+        sb2 = wx.StaticBox(panel, label=self._list_label)
         sbs2 = wx.StaticBoxSizer(sb2, orient=wx.VERTICAL)
-        self.masslistbox = ManualListCtrlPanel(sb2, imflag=self.tdflag)
-        # sbs2.Add(wx.StaticText(panel, label="Manual List"))
+        self.masslistbox = self._list_panel(sb2, imflag=self.tdflag)
         sbs2.Add(self.masslistbox)
         hbox.Add(sbs2)
         vbox2.Add(hbox, 1)
@@ -380,32 +345,27 @@ class ManualSelection(wx.Dialog):
         closebutton.Bind(wx.EVT_BUTTON, self.on_close_cancel)
         self.Bind(wx.EVT_CLOSE, self.on_close_cancel)
 
-        self.masslistbox.list.populate(self.config.manuallist)
-        self.on_plot(0)
+        self.masslistbox.list.populate(getattr(config, self._config_field))
+        if not self._require_plot_data or (data is not None and len(data) > 1):
+            self.on_plot(0)
         self.CenterOnParent()
 
     def on_close(self, e):
-        """
-        Get manuallist from listctrl, clean up, write it to self.config.manuallist, and then destroy the window.
-        :param e: Unused event
-        :return: None
-        """
-        manuallist = self.masslistbox.list.get_list()
-        if not ud.isempty(manuallist):
-            manuallist = np.array(manuallist)
-            manuallist = manuallist[np.any([manuallist != 0], axis=2)[0], :]
-
-        if len(manuallist) > 0:
-            self.config.manuallist = manuallist
-        else:
-            self.config.manuallist = []
-
+        rows = self.masslistbox.list.get_list()
+        if not ud.isempty(rows):
+            rows = self._nonzero_ranges(rows)
+        setattr(self.config, self._config_field, rows if len(rows) > 0 else [])
         self.Destroy()
         self.EndModal(wx.ID_OK)
 
+    @staticmethod
+    def _nonzero_ranges(rows):
+        ranges = np.asarray(rows)
+        return ranges[np.any(ranges != 0, axis=1)]
+
     def on_close_cancel(self, e):
         """
-        Destroy the dialog without updating the manual assignment list in UniDecConfig.
+        Close the dialog without updating the configuration.
         :param e: Unused event
         :return: None
         """
@@ -430,7 +390,7 @@ class ManualSelection(wx.Dialog):
 
     def on_add_from_plot(self, e):
         """
-        Grab the limits of the plot and make that the limits of the manual assignment.
+        Add the current plot bounds as a range.
         :param e: Unused event
         :return: None
         """
@@ -443,11 +403,10 @@ class ManualSelection(wx.Dialog):
             ywin = (y1 - y0) / 2.
             line = [x0 + xwin, xwin, y0 + ywin, ywin]
         self.masslistbox.list.add_line(line=line)
-        pass
 
     def on_plot(self, e):
         """
-        Attempts to correct and plot the manual assignments.
+        Plot the selected ranges.
         :param e: Unused event
         :return: None
         """
@@ -456,28 +415,24 @@ class ManualSelection(wx.Dialog):
             self.plot1.plotrefreshtop(self.data[:, 0], self.data[:, 1], "", "m/z (Th)", "Normalized Intensity", "Data",
                                       self.config)
         else:
-            self.plot1.contourplot(self.data, self.config, xlab="m/z (Th)", ylab="Arrival Time (ms)", title="")
+            ylabel = self._cd_axis_label if self.tdflag == 2 else "Arrival Time (ms)"
+            self.plot1.contourplot(self.data, self.config, xlab="m/z (Th)", ylab=ylabel, title="")
 
-        # Get manual assignments from list
-        manuallist = self.masslistbox.list.get_list()
-        if not ud.isempty(manuallist):
-            # Clean up list to remove empties
-            manuallist = np.array(manuallist)
-            manuallist = manuallist[np.any([manuallist != 0], axis=2)[0], :]
-            # Make the color map
-            # colormap = cm.get_cmap('rainbow', len(manuallist))
-            colormap = mpl.colormaps['rainbow'].resampled(len(manuallist))
-            xcolors = colormap(np.arange(len(manuallist)))
+        ranges = self.masslistbox.list.get_list()
+        if not ud.isempty(ranges):
+            ranges = self._nonzero_ranges(ranges)
+            colormap = mpl.colormaps['rainbow'].resampled(len(ranges))
+            xcolors = colormap(np.arange(len(ranges)))
             if self.tdflag == 1:
                 # Try to correct for overlapping regions in IM-MS.
                 try:
-                    if detectoverlap(manuallist):
-                        manuallist = correctassignments(manuallist, np.unique(self.data[:, 0]),
-                                                        np.unique(self.data[:, 1]))
+                    if detectoverlap(ranges):
+                        ranges = correctassignments(ranges, np.unique(self.data[:, 0]),
+                                                    np.unique(self.data[:, 1]))
                 except Exception as e:
                     print("Error with overlapping assignments. Try making sure regions don't intersect.", e)
             # Plot the appropriate regions on the plot.
-            for i, l in enumerate(manuallist):
+            for i, l in enumerate(ranges):
                 if self.tdflag == 0:
                     y0 = np.amin(self.data[:, 1])
                     ywidth = np.amax(self.data[:, 1]) - y0
@@ -487,422 +442,39 @@ class ManualSelection(wx.Dialog):
                 self.plot1.subplot1.add_patch(
                     Rectangle((l[0] - l[1], y0), l[1] * 2., ywidth, alpha=0.5, facecolor=xcolors[i], edgecolor='black',
                               fill=True))
-            self.plot1.repaint()
+            self.plot1.repaint(resetzoom=self._reset_plot_zoom)
             # Refill the list with the corrected values
-            self.masslistbox.list.populate(manuallist, colors=xcolors)
-        pass
+            self.masslistbox.list.populate(ranges, colors=xcolors)
 
     def on_import(self, e):
-        """
-        Open a file dialog and import a N x 3 (MS) or N x 5 (IMMS) array of manual assignment.
-        Add the array to the listctrl.
-        :param e: Unused event
-        :return: None
-        """
         import_file_name = FileDialogs.open_file_dialog("Open File", file_types="*.*")
-        if import_file_name is not None:
-            importtrunc = np.loadtxt(import_file_name)
-            if self.tdflag == 0:
-                if importtrunc.shape == (3,):
-                    importtrunc = [importtrunc]
-                if len(importtrunc[0]) == 3:
-                    self.masslistbox.list.populate(importtrunc)
-                    # print importtrunc
-            else:
-                if importtrunc.shape == (5,):
-                    importtrunc = [importtrunc]
-                if len(importtrunc[0]) == 5:
-                    self.masslistbox.list.populate(importtrunc)
-                    # print importtrunc
+        if import_file_name is None:
+            return
+        rows = np.loadtxt(import_file_name)
+        columns = self.masslistbox.list.GetColumnCount()
+        if rows.shape == (columns,):
+            rows = [rows]
+        if len(rows[0]) == columns:
+            self.masslistbox.list.populate(rows)
 
 
-class SmashListCrtl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMixin):
-    def __init__(self, parent, id_value, pos=wx.DefaultPosition, size=wx.DefaultSize, style=0, imflag=0):
-        """
-        Create a listctrl with either three or five columns depending on whether it is IM or MS mode.
-        :param parent: Passed to wx.ListCtrl
-        :param id_value: Passed to wx.ListCtrl
-        :param pos: Passed to wx.ListCtrl
-        :param size: Passed to wx.ListCtrl
-        :param style: Passed to wx.ListCtrl
-        :param imflag: Whether the listctrl should have 3 columns for MS (0) or 5 columns for IMMS (1)
-        :return: None
-        """
-        wx.ListCtrl.__init__(self, parent, id_value, pos, size, style)
-        self.imflag = imflag
-        listmix.ListCtrlAutoWidthMixin.__init__(self)
-        listmix.TextEditMixin.__init__(self)
-        if self.imflag == 0:
-            self.InsertColumn(0, "m/z value (Th)")
-            self.InsertColumn(1, "+/-")
-            self.SetColumnWidth(0, 100)
-            self.SetColumnWidth(1, 100)
-        elif self.imflag == 1:
-            self.InsertColumn(0, "m/z value (Th)", wx.LIST_FORMAT_RIGHT)
-            self.InsertColumn(1, "+/-")
-            self.InsertColumn(2, "Arrival Time (ms)", wx.LIST_FORMAT_RIGHT)
-            self.InsertColumn(3, "+/-")
-            self.SetColumnWidth(0, 90)
-            self.SetColumnWidth(1, 50)
-            self.SetColumnWidth(2, 105)
-            self.SetColumnWidth(3, 50)
-        else:
-            self.InsertColumn(0, "m/z value (Th)", wx.LIST_FORMAT_RIGHT)
-            self.InsertColumn(1, "+/-")
-            self.InsertColumn(2, "Charge", wx.LIST_FORMAT_RIGHT)
-            self.InsertColumn(3, "+/-")
-            self.SetColumnWidth(0, 90)
-            self.SetColumnWidth(1, 50)
-            self.SetColumnWidth(2, 105)
-            self.SetColumnWidth(3, 50)
-
-    def clear(self):
-        """
-        Clear the list.
-        :return: None
-        """
-        self.DeleteAllItems()
-
-    def add_line(self, line=None):
-        """
-        Insert a new line into the listctrl.
-        :param line: Optional list of values for the new line. Default is [0,0,0,0]
-        :return: None
-        """
-        if not line:
-            line = [0, 0, 0, 0]
-        index = self.InsertItem(10000, str(line[0]))
-        self.SetItem(index, 1, str(line[1]))
-        if self.imflag >= 1:
-            self.SetItem(index, 2, str(line[2]))
-            self.SetItem(index, 3, str(line[3]))
-
-    def populate(self, data, colors=None):
-        """
-        Add data from an array to the listctrl.
-        :param data: Data array to be added
-        :param colors: Optional list of background colors.
-        :return: None
-        """
-        self.DeleteAllItems()
-        for i in range(0, len(data)):
-            index = self.InsertItem(i, str(data[i][0]))
-            self.SetItem(index, 1, str(data[i][1]))
-            if self.imflag >= 1:
-                self.SetItem(index, 2, str(data[i][2]))
-                self.SetItem(index, 3, str(data[i][3]))
-            if colors is not None:
-                color = colors[i]
-                color = wx.Colour(int(round(color[0] * 255)), int(round(color[1] * 255)), int(round(color[2] * 255)),
-                                  alpha=255)
-                self.SetItemBackgroundColour(index, col=color)
-
-    def get_list(self):
-        """
-        Return a nested list of the values in the listctrl.
-        :return: Nested list of the outputs.
-        """
-        count = self.GetItemCount()
-        list_out = []
-        for i in range(0, count):
-            if self.imflag == 0:
-                sublist = [float(self.GetItem(i, col=0).GetText()), float(self.GetItem(i, col=1).GetText())]
-            else:
-                sublist = [float(self.GetItem(i, col=0).GetText()), float(self.GetItem(i, col=1).GetText()),
-                           float(self.GetItem(i, col=2).GetText()), float(self.GetItem(i, col=3).GetText())]
-            list_out.append(sublist)
-        return list_out
+class ManualSelection(_SelectionDialog):
+    _title = "Manually Assign Masses"
+    _actions_label = "Manually Set Masses"
+    _list_label = "Manual List"
+    _list_panel = ManualListCtrlPanel
+    _config_field = "manuallist"
 
 
-class SmashListCtrlPanel(wx.Panel):
-    def __init__(self, parent, imflag=0):
-        """
-        Create the panel for the SmashListCtrl. Binds right click options.
-        :param parent: Parent window or panel.
-        :param imflag: Whether it should be IM-MS mode (1) or just MS (0).
-        :return: None
-        """
-        wx.Panel.__init__(self, parent, -1, style=wx.WANTS_CHARS)
-        sizer = wx.BoxSizer(wx.VERTICAL)
-        self.list = SmashListCrtl(self, wx.NewIdRef(), size=(300 + 100 * np.amin([imflag, 1]), 150), style=wx.LC_REPORT,
-                                  imflag=imflag)
-        self.Bind(wx.EVT_LIST_ITEM_RIGHT_CLICK, self.on_right_click, self.list)
-        sizer.Add(self.list, 1, wx.EXPAND)
-        self.SetSizer(sizer)
-        self.SetAutoLayout(True)
-        self.selection = []
-        self.popupID1 = wx.NewIdRef()
-        self.Bind(wx.EVT_MENU, self.on_popup_one, id=self.popupID1)
-
-    def on_right_click(self, e=None):
-        """
-        Open right click menu.
-        :param e: Unused event
-        :return: None
-        """
-        if hasattr(self, "popupID1"):
-            menu = wx.Menu()
-            menu.Append(self.popupID1, "Delete")
-            self.PopupMenu(menu)
-            menu.Destroy()
-
-    def on_popup_one(self, e=None):
-        """
-        Delete the selected items.
-        :param e: Unused event
-        :return: None
-        """
-        # Delete
-        item = self.list.GetFirstSelected()
-        num = self.list.GetSelectedItemCount()
-        self.selection = []
-        self.selection.append(item)
-        for i in range(1, num):
-            item = self.list.GetNextSelected(item)
-            self.selection.append(item)
-        for i in range(0, num):
-            self.list.DeleteItem(self.selection[num - i - 1])
-
-
-class SmashSelection(wx.Dialog):
-    def __init__(self, *args, **kwargs):
-        """
-        Create the initial dialog.
-        :param args: Passed to wx.Dialog
-        :param kwargs: Passed to wx.Dialog
-        :return: None
-        """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
-        self.SetTitle("Select Noise Peaks to Smash")
-        self.config = None
-        self.data = []
-        self.plot1 = None
-        self.masslistbox = None
-        self.tdflag = 0
-
-    def initiate_dialog(self, config, data):
-        """
-        Initiate the dialog window, lay everything out, and plot the intial results
-        :param config: UniDecConfig object
-        :param data: Data to plot (either MS or IM-MS)
-        :return: None
-        """
-        if config.imflag == 1:
-            self.tdflag = 1
-        elif config.cdmsflag == 1:
-            self.tdflag = 2
-        else:
-            self.tdflag = 0
-
-        self.data = data
-        self.SetSize((700 + np.amin([self.tdflag, 1]) * 50, 650))
-        self.config = config
-
-        panel = wx.Panel(self)
-
-        vbox = wx.BoxSizer(wx.VERTICAL)
-
-        size = (7, 4)
-        vbox2 = wx.BoxSizer(wx.VERTICAL)
-        if self.tdflag == 0:
-            self.plot1 = PlottingWindow.Plot1d(panel, figsize=size)
-        else:
-            self.plot1 = PlottingWindow.Plot2d(panel, figsize=size)
-
-        vbox2.Add(self.plot1, 0, wx.EXPAND)
-
-        hbox = wx.BoxSizer(wx.HORIZONTAL)
-        sb = wx.StaticBox(panel, label='Define Smash Range')
-        sbs = wx.StaticBoxSizer(sb, orient=wx.VERTICAL)
-
-        importbutton = wx.Button(sb, label="Import from File")
-        self.Bind(wx.EVT_BUTTON, self.on_import, importbutton)
-
-        clearbutt = wx.Button(sb, label="Clear List")
-        self.Bind(wx.EVT_BUTTON, self.on_clear, clearbutt)
-
-        addbutton = wx.Button(sb, label="Manual Add Species")
-        self.Bind(wx.EVT_BUTTON, self.on_add, addbutton)
-
-        addbutton2 = wx.Button(sb, label="Add from Plot Zoom Range")
-        self.Bind(wx.EVT_BUTTON, self.on_add_from_plot, addbutton2)
-
-        plotbutton = wx.Button(sb, label="Plot Manual Assignments")
-        self.Bind(wx.EVT_BUTTON, self.on_plot, plotbutton)
-
-        sbs.Add(importbutton, 0, wx.EXPAND)
-        sbs.Add(addbutton, 0, wx.EXPAND)
-        sbs.Add(addbutton2, 0, wx.EXPAND)
-        sbs.Add(clearbutt, 0, wx.EXPAND)
-        sbs.Add(plotbutton, 0, wx.EXPAND)
-        hbox.Add(sbs)
-
-        sb2 = wx.StaticBox(panel, label='Smash List')
-        sbs2 = wx.StaticBoxSizer(sb2, orient=wx.VERTICAL)
-        self.masslistbox = SmashListCtrlPanel(sb2, imflag=self.tdflag)
-        # sbs2.Add(wx.StaticText(panel, label="Manual List"))
-        sbs2.Add(self.masslistbox)
-        hbox.Add(sbs2)
-        vbox2.Add(hbox, 1)
-        panel.SetSizer(vbox2)
-
-        hboxend = wx.BoxSizer(wx.HORIZONTAL)
-        okbutton = wx.Button(self, label='Ok')
-        closebutton = wx.Button(self, label='Cancel')
-        hboxend.Add(okbutton)
-        hboxend.Add(closebutton, flag=wx.LEFT, border=5)
-
-        vbox.Add(panel, proportion=1, flag=wx.ALL | wx.EXPAND, border=5)
-        vbox.Add(hboxend, flag=wx.ALIGN_CENTER | wx.TOP | wx.BOTTOM, border=10)
-
-        self.SetSizer(vbox)
-
-        okbutton.Bind(wx.EVT_BUTTON, self.on_close)
-        closebutton.Bind(wx.EVT_BUTTON, self.on_close_cancel)
-        self.Bind(wx.EVT_CLOSE, self.on_close_cancel)
-
-        self.masslistbox.list.populate(self.config.smashlist)
-        if self.data is not None:
-            if len(self.data) > 1:
-                self.on_plot(0)
-        self.CenterOnParent()
-
-    def on_close(self, e):
-        """
-        Get smashlist from listctrl, clean up, write it to self.config.smashlist, and then destroy the window.
-        :param e: Unused event
-        :return: None
-        """
-        smashlist = self.masslistbox.list.get_list()
-        if not ud.isempty(smashlist):
-            smashlist = np.array(smashlist)
-            smashlist = smashlist[np.any([smashlist != 0], axis=2)[0], :]
-
-        if type(smashlist) is not str:
-            if len(smashlist) > 0:
-                self.config.smashlist = smashlist
-            else:
-                self.config.smashlist = []
-        else:
-            self.config.smashlist = []
-
-        self.Destroy()
-        self.EndModal(wx.ID_OK)
-
-    def on_close_cancel(self, e):
-        """
-        Destroy the dialog without updating the manual assignment list in UniDecConfig.
-        :param e: Unused event
-        :return: None
-        """
-        self.Destroy()
-        self.EndModal(wx.ID_CANCEL)
-
-    def on_clear(self, e):
-        """
-        Clear the listctrl.
-        :param e: Unused event
-        :return: None
-        """
-        self.masslistbox.list.clear()
-
-    def on_add(self, e):
-        """
-        Add a new blank line to the listctrl.
-        :param e: Unused event
-        :return: None
-        """
-        self.masslistbox.list.add_line()
-
-    def on_add_from_plot(self, e):
-        """
-        Grab the limits of the plot and make that the limits of the manual assignment.
-        :param e: Unused event
-        :return: None
-        """
-        x0, x1 = self.plot1.subplot1.get_xlim()
-        xwin = (x1 - x0) / 2.
-        if self.tdflag == 0:
-            line = [x0 + xwin, xwin, 0, 0]
-        else:
-            y0, y1 = self.plot1.subplot1.get_ylim()
-            ywin = (y1 - y0) / 2.
-            line = [x0 + xwin, xwin, y0 + ywin, ywin]
-        self.masslistbox.list.add_line(line=line)
-        pass
-
-    def on_plot(self, e):
-        """
-        Attempts to correct and plot the smash assignments.
-        :param e: Unused event
-        :return: None
-        """
-        # Make initial plot
-        if self.tdflag == 0:
-            self.plot1.plotrefreshtop(self.data[:, 0], self.data[:, 1], "", "m/z (Th)", "Normalized Intensity", "Data",
-                                      self.config)
-        elif self.tdflag == 1:
-            self.plot1.contourplot(self.data, self.config, xlab="m/z (Th)", ylab="Arrival Time (ms)", title="")
-        else:
-            self.plot1.contourplot(self.data, self.config, xlab="m/z (Th)", ylab="Charge", title="")
-
-        # Get manual assignments from list
-        manuallist = self.masslistbox.list.get_list()
-        if not ud.isempty(manuallist):
-            # Clean up list to remove empties
-            manuallist = np.array(manuallist)
-            manuallist = manuallist[np.any([manuallist != 0], axis=2)[0], :]
-            # Make the color map
-            # colormap = cm.get_cmap('rainbow', len(manuallist))
-            colormap = mpl.colormaps['rainbow'].resampled(len(manuallist))
-            xcolors = colormap(np.arange(len(manuallist)))
-            if self.tdflag == 1:
-                # Try to correct for overlapping regions in IM-MS.
-                try:
-                    if detectoverlap(manuallist):
-                        manuallist = correctassignments(manuallist, np.unique(self.data[:, 0]),
-                                                        np.unique(self.data[:, 1]))
-                except Exception as e:
-                    print("Error with overlapping assignments. Try making sure regions don't intersect.", e)
-            # Plot the appropriate regions on the plot.
-            for i, l in enumerate(manuallist):
-                if self.tdflag == 0:
-                    y0 = np.amin(self.data[:, 1])
-                    ywidth = np.amax(self.data[:, 1]) - y0
-                else:
-                    y0 = l[2] - l[3]
-                    ywidth = l[3] * 2.
-                self.plot1.subplot1.add_patch(Rectangle((l[0] - l[1], y0), l[1] * 2., ywidth, alpha=0.5,
-                                                        facecolor=xcolors[i], edgecolor='black', fill=True))
-            self.plot1.repaint(resetzoom=True)
-            #self.plot1.zoomout()
-
-            # Refill the list with the corrected values
-            self.masslistbox.list.populate(manuallist, colors=xcolors)
-        pass
-
-    def on_import(self, e):
-        """
-        Open a file dialog and import a N x 3 (MS) or N x 5 (IMMS) array of manual assignment.
-        Add the array to the listctrl.
-        :param e: Unused event
-        :return: None
-        """
-        import_file_name = FileDialogs.open_file_dialog("Open File", file_types="*.*")
-        if import_file_name is not None:
-            importtrunc = np.loadtxt(import_file_name)
-            if self.tdflag == 0:
-                if importtrunc.shape == (2,):
-                    importtrunc = [importtrunc]
-                if len(importtrunc[0]) == 2:
-                    self.masslistbox.list.populate(importtrunc)
-                    # print importtrunc
-            else:
-                if importtrunc.shape == (4,):
-                    importtrunc = [importtrunc]
-                if len(importtrunc[0]) == 4:
-                    self.masslistbox.list.populate(importtrunc)
-                    # print importtrunc
+class SmashSelection(_SelectionDialog):
+    _title = "Select Noise Peaks to Smash"
+    _actions_label = "Define Smash Range"
+    _list_label = "Smash List"
+    _list_panel = SmashListCtrlPanel
+    _config_field = "smashlist"
+    _cd_axis_label = "Charge"
+    _require_plot_data = True
+    _reset_plot_zoom = True
 
 
 if __name__ == "__main__":

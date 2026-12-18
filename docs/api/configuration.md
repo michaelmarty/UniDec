@@ -29,7 +29,7 @@ assert config.validate_parameters(selection) == selection
 assert config.parameter_values(("startz", "endz")) == initial
 assert config.update_parameters(selection) == selection
 assert config.parameter_values(("startz", "endz")) == selection
-assert config.numz == 17
+assert config.endz - config.startz + 1 == 17
 ```
 
 ```{toctree}

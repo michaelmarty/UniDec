@@ -43,7 +43,6 @@ class Imzml_Reader:
         msdataset.attrs["v2name"] = "ypos"
 
         config = hdf.require_group("config")
-        config.attrs["metamode"] = -1
 
         if len(self.data)==0:
             self.get_data()

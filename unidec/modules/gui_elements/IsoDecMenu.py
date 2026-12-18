@@ -1,23 +1,13 @@
-import wx
-import unidec.modules.isolated_packages.preset_manager as pm
-import numpy as np
 import os
 
+import wx
 
-class main_menu(wx.Menu):
-    # noinspection PyMissingConstructor
+from unidec.modules.gui_elements.menu_base import _SpectrumFileMenu
+
+
+class main_menu(_SpectrumFileMenu):
     def __init__(self, parent, config, pres):
-        super(wx.Menu, self).__init__()
-        self.pres = pres
-        self.config = config
-        self.parent = parent
-
-        self.filemenu = wx.Menu()
-        self.toolsmenu = wx.Menu()
-        self.analysismenu = wx.Menu()
-        self.advancedmenu = wx.Menu()
-        self.experimentalmenu = wx.Menu()
-        self.menuOpenRecent = wx.Menu()
+        super().__init__(parent, config, pres)
 
         # File Menu
         self.menuOpen = self.filemenu.Append(
@@ -77,24 +67,9 @@ class main_menu(wx.Menu):
         self.filemenu.AppendSeparator()
 
         # Example Data
-        self.examplemenu, self.masterd2 = pm.make_preset_menu(
-            os.path.join(self.config.exampledatadir, "IsoDec"),
-            exclude_dir="_unidecfiles",
-            topi=2500,
-            exclude_ext="hdf5",
+        self._append_examples(
+            os.path.join(self.config.exampledatadir, "IsoDec"), shortcuts=True, exclude_ext="hdf5"
         )
-
-        keys = []
-        for i, d in enumerate(self.masterd2):
-            if i < 10:
-                keys.append([str(i + 1), self.pres.on_ex, d[2]])
-        self.menukeys = keys
-
-        self.filemenu.AppendSubMenu(self.examplemenu, "Load Example Data")
-        for i, path, item in self.masterd2:
-            # print(i, path, item)
-            self.parent.Bind(wx.EVT_MENU, self.on_example_data, item)
-        # ..............
         self.filemenu.AppendSeparator()
         self.menuAbout = self.filemenu.Append(
             wx.ID_ABOUT, "&About", " Information about this program"
@@ -158,49 +133,11 @@ class main_menu(wx.Menu):
         self.parent.SetMenuBar(self.menuBar)
 
     def on_example_data(self, e):
-        # print("Clicked", e)
         try:
-            nid = e.GetId()
-            ids = self.masterd2[:, 0].astype(float)
-            pos = np.argmin(np.abs(ids - nid))
-            self.load_example_data(pos)
+            self._open_example_for_id(e.GetId())
         except Exception as error:
             try:
-                nid = e
-                ids = self.masterd2[:, 0].astype(float)
-                pos = np.argmin(np.abs(ids - nid))
-                self.load_example_data(pos)
-            except Exception as error2:
+                self._open_example_for_id(e)
+            except Exception as fallback_error:
                 print(error)
-                print(error2)
-
-    def load_example_data(self, pos):
-        path = self.masterd2[pos, 1]
-        dir = os.path.dirname(path)
-        file = os.path.split(path)[1]
-        print("Opening Path:", path, file, dir)
-        self.pres.on_open_file(file, dir)
-
-    def update_recent(self):
-        menu_list = self.menuOpenRecent.GetMenuItems()
-        for i in range(len(menu_list) - 1, -1, -1):  # clear menu
-            self.menuOpenRecent.DestroyItem(menu_list[i])
-
-        max_items = 5  # can be changed to whatever
-        added = 0
-        for file_path in self.pres.recent_files:
-            if added >= max_items:
-                break
-            filename = os.path.basename(file_path)
-            if os.path.splitext(filename)[1] != ".hdf5":
-                self.add_to_recent(file_path)
-                added += 1
-
-    def add_to_recent(self, file_path):
-        # This needs to be separate from update_recent() for binding to work
-        filename = os.path.basename(file_path)
-        dirname = os.path.dirname(file_path)
-        new_item = self.menuOpenRecent.Append(wx.ID_ANY, filename)
-        self.parent.Bind(
-            wx.EVT_MENU, lambda e: self.pres.on_open_file(filename, dirname), new_item
-        )
+                print(fallback_error)

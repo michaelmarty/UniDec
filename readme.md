@@ -29,90 +29,6 @@ Existing folders containing basename-prefixed files such as
 `sample_conf.dat` remain in legacy naming mode when reopened. UniDec does not
 mix or automatically rename the two layouts.
 
-## UniDecCD peak scoring
-
-After single-histogram CD-MS deconvolution, peak picking calculates DScore for
-each peak and displays UniScore in the status bar. The Experimental menu provides
-the peak score window, score labels, and filtering. Peak parameter exports retain
-the existing DScore column.
-
-CD scoring preserves the processed input and reconvolved fit as aligned
-`[charge, m/z]` histograms. Each peak's mass window is reconstructed with the CD
-response kernel, accounting for the m/z convolution already present in profile
-output. Its fit/uniqueness component is the response-weighted product of local
-fit agreement (`min(observed, fitted) / max(observed, fitted)`) and purity
-(`peak response / total fitted response`, bounded to 0–1). Charge rows are
-averaged with predicted intensity raised to the scoring power. This rewards
-isolated, well-fitted responses and penalizes overlapping responses.
-
-The CD Python engine also provides two alternative UScore modes. Set
-`eng.uscore_method` before `eng.pick_peaks()` or `eng.dscore()`:
-
-```python
-eng.uscore_method = 1  # Default: existing convolution-based response score
-eng.uscore_method = 2  # Local window-area score, with enclosed-kernel correction
-eng.uscore_method = 0  # Skip UScore: set every peak's UScore to one
-```
-
-For a single scoring call, use `eng.dscore(uscore_method=2)` instead. These are
-Python scoring selections, not serialized deconvolution configuration settings.
-Method 2 evaluates each peak at `m/z = mass / charge + adductmass`, rounded to
-the nearest histogram bin. X is the observed rectangle within plus/minus one
-configured m/z FWHM (`mzsig`) and charge FWHM (`csig`). Y is the output strip
-within the same m/z limits at that single charge bin. Zero widths select only
-the central bin. Output is first put on the observed total-signal scale, then Y
-is multiplied by the fraction of the sampled charge kernel enclosed by the
-rectangle. Centroid output also receives the enclosed m/z-kernel correction;
-profile output already contains m/z broadening. The local score is
-`clip(1 - abs(sum(X) - corrected_sum(Y)) / sum(X), 0, 1)`; empty evidence scores
-zero. Charge scores are averaged using output-strip intensity raised to the
-scoring power. Prefix sums provide window areas without additional convolutions.
-The correction gives unit UScore for an ideal isolated impulse; finite source
-width, neighboring charge signals, and overlapping peaks can change local areas.
-This area score measures local signal balance rather than pointwise fit shape.
-Skipping UScore leaves the other DScore components and global fit R-squared
-penalty active. The default response mode is unchanged.
-
-DScore multiplies this component by the existing mass-shape, charge-distribution,
-and FWHM components. UniScore is the peak-height-squared weighted mean DScore
-multiplied by the 2D fit R², bounded to 0–1. Empty evidence scores zero; a perfect
-nonzero constant fit has R² of one. Undefined sparse-data components score zero.
-Before R² and local agreement are calculated, one nonnegative least-squares
-amplitude aligns the fitted histogram with the observed histogram. This removes
-global gain from older native binaries while preserving local fit errors. Current
-native single-histogram kernels are normalized to unit area so Richardson-Lucy and
-profile reconvolution conserve signal directly. Both integration and interpolation
-m/z-to-mass transforms also preserve the summed deconvolved intensity. Python
-rescales unnormalized native output to the processed input sum as a compatibility
-measure for older packaged executables.
-Python and native single-histogram deconvolution both supply fit evidence.
-Chromatographic full-stack output currently lacks the fit evidence required for
-this calculation. Processing new data invalidates previous scores.
-
-These CD-specific scores have not been calibrated against experimental quality
-labels; validate filtering cutoffs on representative CD-MS data before using
-the standard UniDec thresholds.
-
-## UniChrom peak scoring
-
-UniChrom can extend each native DScore with two components calculated from the
-extracted chromatographic trace. The FWHM symmetry score is the smaller left or
-right apex-to-half-height width divided by the larger width. The monotonicity
-score penalizes integrated rises while walking away from the apex on either side
-within the FWHM interval. Both components range from zero to one and multiply
-the native DScore.
-
-This development feature is disabled by default to preserve existing scores.
-Enable it before peak picking with `eng.config.calc_unichrom_scores = True`.
-
-UniScore is the peak-height-squared weighted mean of the resulting DScores.
-Empty, non-finite, truncated, or unresolved chromatographic peaks score zero.
-The final DScore remains in the existing third column of `/peaks/peakdata`;
-`/peaks/unichrom_scores` stores mass, native DScore, symmetry, monotonicity, and
-final DScore, and the `/peaks` group stores UniScore as an attribute. Older HDF5
-files remain readable and gain these values when the flag is enabled and peaks
-are picked again in UniChrom.
-
 ## Installation
 
 ### Binary download 
@@ -354,6 +270,8 @@ Documentation for the Python engine and GUI can be found at https://michaelmarty
 
 My goal is that this documentation will allow you to use the power of the UniDec python engine for scripting data analysis routines and performing custom analysis. Also, it will allow you to add new modules to the UniDec GUI.
 
+See the [run debugging guide](docs/architecture/native-boundary.md#debugging-unidec-runs) for failed deconvolutions.
+
 ## UniDec Architecture
 
 
@@ -418,27 +336,6 @@ The main GUI class is Launcher. You can launch the Launcher from the command lin
 
 Of course, using the pre-compiled version means you don't need to know Python at all and can just click the GUI_UniDec.exe icon to launch the program and get started. However you choose to do it, happy deconvolving!
 
-## Debugging UniDec runs
-
-Interactive deconvolution shows native progress and the result on success. On failure it shows
-a short explanation from the native executable when available and reports the exit code.
-In Python, read `engine.last_run_diagnostic` after `engine.run_unidec()` to inspect the captured
-stdout and stderr for that run.
-
-For the standard single-spectrum MCP session, use the operation ID in the error to request the
-full diagnostic from a retained run. Call `get_run_manifest` with `operation_id` and
-`include_diagnostic: true`. The full text appears in `manifest.native_diagnostic` when available.
-Leave the option off for a compact manifest.
-
-From the package directory, start with the affected test or method. For example:
-
-```shell
-python -m unittest -q -b -f tests.test_engine_failures
-```
-
-For a noisy reproduction, save both output streams to a local file and check the command's exit
-status. Share the relevant error and nearby lines. Use the saved output for the full traceback.
-
 ## Contributing
 
 We welcome contributions from people of all background. We are generally not interested in contributions from bots. Unfortunately, we have seen a rise in AI-generated code contributions that are not reviewed or tested by the contributor and that contain errors. This creates extra work for the maintainers and can introduce bugs and security vulnerabilities into the codebase.
@@ -450,11 +347,19 @@ Contributions that appear to be generated by AI without review and testing may b
 
 ## Change Log
 
-v.9.0.3
+### v.9.0.3
 
-Fixed bugs discovered while expanding unit testing. Mostly minor things. 
+Expanded the Python API documentation and added more workflows to the MCP interface, including ion mobility, CD-MS, MetaUniDec, and UniChrom.
 
-v.9.0.2
+Simplified the configuration and renamed some overlapping parameters. Cleaned up shared code across the GUIs and removed the old FDR estimation tool.
+
+Fixed some issues with UniChrom chromatographic smoothing. Fixed m/z binning and peak-width handling in UniDec and UniChrom, and corrected the blur used for coupled UniChrom deconvolution.
+
+Fixed problems with blank settings in the GUI and with carrying settings over when opening new data or creating a new MetaUniDec project. Also fixed UniChrom defaults and MetaUniDec CSV import.
+
+Expanded unit testing to cover more real datasets, older UniDec and MetaUniDec files, and workflows that run without the GUI.
+
+### v.9.0.2
 
 **Major Changes to File Names.** UniDec files previously had issues with very long path lengths because they duplicated the file name in the folder and the file. Now, we switched to standard file names for all files. For example, the configuration file is now just conf.dat rather than [filename]_conf.dat. This should help with path length issues. MetaUniDec and UniChrom have now switch to [filename]_unidecfiles folders for all of their files, retiring the old UniDec_Files folder. In theory, this should be backwards compatible and continue to use the format that a file was created in, but going forward, it will create new files in the new format. Another advantage of this is that it allows copying files to new data more easily. Along with this, the rawdata.txt has now been converted to a rawdata.npz file, which is a compressed numpy file. This should help with speed and file size. It also allowed us to stamp each with metadata on the original file so that it doesn't get confused. Let me know what issues you find with this. 
 
@@ -470,7 +375,7 @@ Initial draft of an MCP system for AI interacting with UniDec. Currently only wo
 
 Fixes to IsoDec mzML workflow.
 
-v.9.0.1
+### v.9.0.1
 
 Updated UniDecImporter to 1.0.4 to add in BPC support. Added this to UniChrom as an option.
 
@@ -487,7 +392,7 @@ Fixes to Thermo centroiding loading. Fixed in UniDecImporter 1.0.3 version.
 Fixes small additional bugs that were discovered along the way. Removed default.hdf5 creation upon launch.
 
 
-v.9.0.0
+### v.9.0.0
 
 Split IsoDec, IsoGen, and UniDecImporter into separate Python packages. This allows more targeted development on each of those and simplifies testing and releases. I am working on automating more of the docs and releases on each to improve consistency and catch any issues. Hopefullly this will help. Let me know what bugs pop up.
 
@@ -517,19 +422,19 @@ CD-MS modes will now use truncated file names. Too many people were hitting path
 
 Removed interactive html plot to simplify.
 
-v.8.3.0
+### v.8.3.0
 
 Fixed bug where datanorm wasn't being loaded into UniDecCD.
 
 Updated to IsoDec 2.0.1 and refactored isotope calculation tools to use IsoGen's mass/intensity distribution API.
 
-v.8.2.1
+### v.8.2.1
 
 Added new harmonic and satellite suppression parameters, copied nearly exactly from 2015.
 
 Renamed other harmonic and satellite suppression parameters to be more descriptive.
 
-v.8.2.0
+### v.8.2.0
 
 Added in new experimental charge restraint features.
 
@@ -541,7 +446,7 @@ Fixed bug where .d or .raw in file names could cause text files to fail to impor
 
 Added text about unblocking to the readme.
 
-v.8.1.3
+### v.8.1.3
 
 Removed Integration Range box from MetaUniDec and UniChrom. It actually didn't do anything.
 
@@ -551,7 +456,7 @@ Fixed bug with SplitGL charge peak shape on UCD.
 
 Fixed zipping and building bugs. Wasn't actually signed properly before.
 
-v.8.1.2
+### v.8.1.2
 
 Added a Toggle for peak labelling in the experimental menu. Made peak labelling more robust and immediately appear and disappear.
 As noted in the Hidden Features page of the wiki, this can be activated by Space + Middle Click or Alt + Right Click.
@@ -567,7 +472,7 @@ assume that the threshold is a multiple of the 90% percentile intensity value ra
 
 Fixed Fill Down on Import Wizard when values were filled.
 
-v.8.1.1
+### v.8.1.1
 
 Added code signing to help with security warnings on Windows.
 
@@ -580,7 +485,7 @@ Fixed two major bugs for UniDecCD when using not normalized data.
 
 Added export to Meta and UniChrom for peak apex values, including mass, intensity, dscore, and var1 apex location.
 
-v.8.1.0
+### v.8.1.0
 
 Removed Isotope Mode from UniDec. I am working on merging IsoDec with UniDec, but it isn't quite ready for this release. Stay tuned.
 Drop back to a prior version if you need isotope mode in UniDec. It was delaying the bug fixes too long, so I wanted to get this version out.
@@ -617,13 +522,13 @@ new defaults are 4.05 rather than 2.05 to catch these additional isotopes while 
 
 Bug fixes throughout. 
 
-v.8.0.3
+### v.8.0.3
 
 New build cleanup and refactoring. Bug fixes. Updated contact information.
 
 Fixed bug with IsoDec GUI centroiding cycling. 
 
-v.8.0.2
+### v.8.0.2
 
 Added menu option to export conf.dat text file from UniChrom and MetaUniDec.
 
@@ -637,7 +542,7 @@ FT-based isotopic distribution calculation methods have also been added.
 
 All IsoGen methods are written in C, but accessible in python in **isogenc.py**.
 
-v.8.0.1
+### v.8.0.1
 
 Improved CD-MS defaults.
 
@@ -651,7 +556,7 @@ Fixed bug with dialog windows failing to return properly.
 
 Fixed a weird mzML bug.
 
-v.8.0.0
+### v.8.0.0
 
 Added **IsoDec** for isotopic deconvolution. This is a new window that allows you to deconvolve isotopic distributions. It is built using a neural net engine but has a similar interface to conventional UniDec.
 
@@ -665,13 +570,13 @@ Various other under the hood changes to accomodate new code, and some bug fixes.
 
 Fixed label for DAR mode in UPP help files. 
 
-v. 7.0.3
+### v. 7.0.3
 
 Added check box in UPP to allow all PNG images rather than SVG images, which can improve file sizes.
 
 Added "Config Data Subbuff" to UPP to allow background subtraction with a curved background in the spreadsheet format. Added "Config Data Binevery", "Config Data Lintype", and "Config Data Smoothing" to provide access to other data processing parameters in the spreadsheet format.
 
-v.7.0.2
+### v.7.0.2
 
 Improvements to UPP outputs. Fixed issue with reports getting overwritten if the same file is used in multiple rows with UPP. 
 
@@ -691,7 +596,7 @@ Fixed bug with KD fitting on DataCollector. Fixed bug with UltraMeta.
 
 Fixed bugs with UCD Thermo imports and with Thermo header information for resolution.
 
-v.7.0.1
+### v.7.0.1
 
 Continued development and tweaks to UniChromCD. Bug fixes and GUI improvements. Added multiplex spectrum cropping. New HT sequences.
 
@@ -699,7 +604,7 @@ Switched default font to Arial after years of fighting Illustrator on Deja Vu Sa
 
 Bug fixes for file opening on Agilent and mzML.
 
-v.7.0.0
+### v.7.0.0
 
 Added new module for time domain CD-MS data analysis, UniChromCD. This includes some cool new plotting and analysis features. Most importantly, it also includes our new method for Hadamard Transform analysis of CD-MS spectra. You can use the tools for regular LC-CD-MS or go crazy with HT-LC-CD-MS. More info coming soon on this front...:)
 
@@ -715,7 +620,7 @@ Removed or made optional some dependencies to streamline installation. Removed s
 
 Fixed deep bug with integration transforms. Improvements and refactoring to support UniChromCD. Fixed execution bug on servers. Fixed other bugs.
 
-v.6.0.5
+### v.6.0.5
 
 Merged into v.7
 
@@ -723,7 +628,7 @@ Minor fixes to update compatibility for Python 3.11 and 3.12.
 
 Fixed common crash bug when isotope mode is on. Added warnings for if isotope mode is on.
 
-v.6.0.4
+### v.6.0.4
 
 Added "Notes" option to UPP to add notes to the bottom of the report. Added peak and data normalization options to UPP spreadsheet inputs. See help file. 
 
@@ -737,7 +642,7 @@ Added del_columns custom field in batch.py for those that want to edit the repor
 
 Fixed bug with CDCReader path in ImportWizard. Fixed weird bug with compressed mzML files. Fixed bug with save figure as and color bars.
 
-v.6.0.3
+### v.6.0.3
 
 Added global peak output to UPP. Updated documentation and help for UPP to show how to write your own workflows.
 
@@ -754,7 +659,7 @@ parameter on older config files for UCD. Just change zpsfun to zpsfn on the conf
 
 Fixed bug with PDF saving not working.
 
-v.6.0.2
+### v.6.0.2
 
 **Added a new Drug-to-Antibody Ratio (DAR) calculation mode for UPP.** See help file for the new keywords. 
 
@@ -769,7 +674,7 @@ Other improvements to UPP:
 
 Fixed bug with HTML float sorting as text. Fixed major bugs with file imports.
 
-v.6.0.1
+### v.6.0.1
 
 **Added Noise Removal Tool** to UniDec and UniDecCD. This allows you to select specific noise regions (common in UHMR data) and set them to 0. Try Tools > Select Noise Peaks and the checking "Remove Noise Peaks" in the Advanced Data Processing Parameters.
 
@@ -786,7 +691,7 @@ UPP Changes:
 
 Fixed major bugs with 2D zooming and plotting. 
 
-v.6.0.0
+### v.6.0.0
 
 Major changes to code structure to enable PyPI distribution. Changed to more conventional Python package structure with unidec top directory. Renamed unidec_modules to modules, unidec_src to src, and unidec_bin to bin. Renamed some top level windows and moved all to main folder. For example, unidectools.py has been moved from modules to the top level and renamed as tools.py, and unidec.py has been renamed as engine.py. The good news is that you can now do `pip install unidec` and `python -m unidec.Launcher` to run UniDec from the command line.
 
@@ -809,7 +714,7 @@ Removed the ability to manually integrate peaks. Now, only auto integration is a
 
 Various bug fixes including fixing EPS export and bugs on Export2D. Fixed import of tab delimited files. Resized manual file menu. Improved window stretching in oligomer and mass tools. Broken plot peaks on UniDecCD. Bug on selecting alternative matches not propagating. Updated background color to blue on alternative matches to avoid confusion with RYG scheme. Fixed labeling bug with isolated match names. 
 
-v.5.2.1
+### v.5.2.1
 
 UniDec and UniChrom now try to read the polarity from the data and set the adduct appropriately. Check that this is working!
 
@@ -825,7 +730,7 @@ Fixes to reading in Agilent Files. May no longer need adminstrator access but no
 
 Fixes with reading some config files. Fixes with npz file reading.
 
-v.5.2.0
+### v.5.2.0
 
 Major speed up to Plot Peaks command that simulates the isolated charge state distributions! This function is now built into the same C code used by UniDec, and is called by the UniDec.exe <file>_conf.dat -conv. It produces a binary file output that is read in and plotted. 
 
@@ -849,13 +754,13 @@ Added Docker container and updated for command line usage of unidec.py.
 
 Fixed bug with the Peak Width Tools in UCD. Fixed labeling issue on UniChrom. Added UCD as command launch item.
 
-v.5.1.1
+### v.5.1.1
 
 Added Smashing (Ctrl+Double Right Click) to UCD.
 
 Fixed deep bugs with HDF5 in C code by going back to 1.12.0. Reverted C code back to without _s functions for Mac and Linux compatibility. Fixed bugs with report generator.
 
-v.5.1.0
+### v.5.1.0
 
 Added Intensity Threshold to MetaUniDec. Updated code throughout to allow more tolerance for empty data sets below threshold. Streamlined some print commands.
 
@@ -873,7 +778,7 @@ Speeding up a few things in Meta.
 
 Fixed bug with multiple file dialog. Fixed bug with biopolymer calculator. Fixed bug with peak list. Fixed bug where it was crashing for people in certain regions (update to wxpython).
 
-v.5.0.5
+### v.5.0.5
 
 **Upgraded build** using the Intel oneAPI and Visual Studio 2022. Giving about a 2x speed boost!
 
@@ -885,7 +790,7 @@ Fixed bug with manual assignments.
 
 Fixed CDMS example data showing up in other windows.
 
-v.5.0.4
+### v.5.0.4
 
 Added Mass Limits to Mass Defect Tools.
 
@@ -902,7 +807,7 @@ Adding experimental High Throughput Screen features in MetaUniDec.
 
 Added ability to open npz files, which are much faster than txt and should help in custom scripts.
 
-v.5.0.3
+### v.5.0.3
 
 Added m/z vs. mass plot for UniDecCD using a button in the Additional Plotting Parameters. Thanks to Sean Cleary for inspiration here.
 
@@ -918,7 +823,7 @@ Added new features to Extract 2D window.
 
 Finally figured out how to fix the bug for wxPython 4.1, but it involves modifying the source code. Contact me if you are interested in running it yourself. 4.1 will be reflected in the build.
 
-v.5.0.2
+### v.5.0.2
 
 Added Batch Processing (via Tools menu or drag and drop) to UniDecCD.
 
@@ -926,7 +831,7 @@ Fixed bugs with STORI calibration in UCD.
 
 Added export of text file for composite spectrum.
 
-v.5.0.1
+### v.5.0.1
 
 **Added Beta Support for STORI Folders** in UCD. Select the directory of CSV files under Tools. It will concatenate these and convert them into an npz file that you can open directly.
 
@@ -938,7 +843,7 @@ Added ability to export m/z values for peaks as _mzpeakdata.dat. Added headers t
 
 Fixed bugs with UltraMeta.
 
-v.5.0.0
+### v.5.0.0
 
 **Added UCD: UniDec for Charge Detection-MS**. This major new window extends UniDec to CD-MS data. It builds on the existing UniDec GUI but uses a new deconvolution engine. The engine is written in Python and has GPU-acceleration available for anyone with CUDA 11.2 installed. 
 
@@ -952,7 +857,7 @@ Added ability to open CSV files exported from Thermo Freestyle.
 
 Cleaned up and refactored some code to fit UCD. Bug fixes.
 
-v.4.4.1
+### v.4.4.1
 
 Added ability to open UniDec GUI from UniChrom selection and ability to right click a spectrum and add it to selection on UniChrom. 
 
@@ -970,7 +875,7 @@ Fixed bug with FPOP. Fixed bug with charge extraction in C code. Fixed bug with 
 
 Added a command line warning when data might be approaching the memory limit.
 
-v.4.4.0
+### v.4.4.0
 
 **Added Scroll Bar to Controls!** People have been asking for this for a while, and I could never figure out how to get it to work. Finally, I managed to find the answer and added it with some buttons on the bottom to help expand and collapse key parts.
 
@@ -1001,7 +906,7 @@ Bug fixes to data import functions.
 
 Fixed bugs with figure saving and isolating peaks in UniChrom.
 
-v.4.3.0
+### v.4.3.0
 
 **Added UniChrom2: UniDec for LC/MS data**. UniChrom is built on top of the MetaUniDec engine and uses HDF5 files and many of the same core tools. The primary additions are the ability to parse chromatography data into HDF5, visualize and interact with LC/MS data, and manually select and quickly deconvolve parts of the chromatogram.
 
@@ -1025,7 +930,7 @@ Switched default native charge range to +/- 1000 from +/- 100 to work better wit
 
 Other bug fixes and minor changes.
 
-v.4.2.2
+### v.4.2.2
 
 **Added Open Recent Files** menu item.
 
@@ -1045,7 +950,7 @@ Added experimental report generator for the Native MS Guided Structural Biology 
 
 Fixed bug with fits being plotted when process data is clicked. Fixed a number of additional bugs. Hopefully didn't create too many more...
 
-v.4.2.1
+### v.4.2.1
 
 **Added a Full button** to reset the m/z range to the full value.
 
@@ -1061,7 +966,7 @@ Fixed issue where markers were clipped on the edges of plots. This introduces so
 
 Updates to add fitting to the Mass Defect Extractor.
 
-v.4.2.0
+### v.4.2.0
 
 **Added Smart Transform**. From the beginning, UniDec has asked users to decide how it should perform the nonlinear transform from m/z to mass (Integration or Interpolation). Now, the Smart Transform decides for the user based on the density of the data. Where the data is sparse relative to the mass sampling, it will use interpolation to fill in the gaps. Where data is dense relative to the mass sampling, it will use integration to ensure that all the data in-between is accounted for. Smart Transform is located under the Additional Deconvolution Parameters tab and has now been made the default. In some preliminary testing, the Smart Transform showed more robust peak areas that were less sensitive to the mass sampling. The peak heights may change some, but the peak areas should be a lot more reliable (remember Ctrl+I to integrate). Note: you may not notice much difference, but using the Smart Transform should avoid some glitches that are hard to spot. Let me know how it goes!
 
@@ -1083,7 +988,7 @@ Fixed bug in Load and Save State with non-text files.
 
 Fixed IM-MS plotting bugs.
 
-v.4.1.2
+### v.4.1.2
 
 **Added button in UniDec to turn off data normalization.** Note: the beta values will be automatically scaled to match this. 
 
@@ -1093,7 +998,7 @@ Added several experimental subtract and divide features. Tweaks to linear regres
 
 Bug fixes and compatibility updates.
 
-v.4.1.1
+### v.4.1.1
 
 Added right click feature to color peaks by their scores.
 
@@ -1105,7 +1010,7 @@ Added experimental FPOP feature to print and copy average degree of oxidation.
 
 Various syntax optimizations to address deprecation warnings and library updates.
 
-v.4.1.0
+### v.4.1.0
 
 Introduced **UniScore**. This will automatically score the quality of your peaks and the overall deconvolution. Various experimental features were also added with this to visualize and filter the scores. Some updates to the scoring algorithm from Version 4.0.2 to improve it.
 
@@ -1125,7 +1030,7 @@ Added **Calculator for getting masses from Protein/Peptide or RNA sequences**. T
 
 Fixed bug to now allow protein-protein oligomerization KD values to be measured with the Data Collector. Find out more on the [UniDec Wiki Page](https://github.com/michaelmarty/UniDec/wiki/Fitting-KDs-with-Data-Collector).
 
-v.4.0.2
+### v.4.0.2
 
 Switched UniDec to load processed data if it already exists.
 
@@ -1139,7 +1044,7 @@ Many Bug Fixes: Sped up quick control responses by only doing auto peak width wh
 
 Experimental features for peak scoring. More to come in future releases. 
 
-v.4.0.1
+### v.4.0.1
 
 Added experimental support for **Agilent .D** files. Please test it and let me know how it works. You may need to run UniDec as an administrator first to get it to register all the DLLs correctly.
 
@@ -1165,7 +1070,7 @@ When adding data to HDF5 files, having CID_n or SID_n in the file name will impo
 
 Fixed several bugs/issues to make everything run more smoothly.
 
-v.4.0
+### v.4.0
 
 Added **Quick Controls** to the main panel. This should allow you to turn on and off features quickly without
 those pesky numbers. The advanced controls are still available as before. 
@@ -1193,7 +1098,7 @@ Changes to the Gaussian blur functions for charge and mass, which are activated 
 
 Removed cross validation feature because I'm pretty sure no one was using it.
 
-v.3.2
+### v.3.2
 
 Added a logo to the start screen.
 
@@ -1203,7 +1108,7 @@ Build update to Python 3.7 and latest libraries.
 
 Bug fixes.
 
-v.3.1.1
+### v.3.1.1
 
 Expanded isotope mode to either output monoisotopic masses or average masses. 
 
@@ -1211,7 +1116,7 @@ Added an experimental feature to plot average charge state for peaks in UniDec.
 
 Bug fixes.
 
-v.3.1.0
+### v.3.1.0
 
 Added new parameter for Point Width Smooth. 
 
@@ -1223,7 +1128,7 @@ Added custom presets. You can drop any _conf.dat file in the Presets folder and 
 
 Note: Several background changes to the algorithm (MS-only) have allowed the use of more general settings, such as a peak width of 0 (v.2.7.3) and a point smooth width of 1, which adds an additional smooth of +/- 1 data point. We hope that these defaults and changes to the layout will allow new users to more easily access the software. Power users will still have access to these parameters in the advanced settings windows. 
 
-v.3.0.2
+### v.3.0.2
 
 Modified the FFT window tool on MetaUniDec to be the dual FFT of each spectum rather than the sum. Indiviual spectra FFT windows are still available by right clicking the spectra in the list on the left. 
 
@@ -1231,7 +1136,7 @@ Added button for Negative Ion Mode in Additional Deconvolution Parameters. This 
 
 Bug fixes to MetaUniDec and UltraMeta.
 
-v.3.0.1
+### v.3.0.1
 
 Added averagine isotope distribution calculator for peaks in Experimental. Thanks to Jim Prell for developing the Fourier isotope distribution calculation function.
 
@@ -1239,52 +1144,52 @@ Fixed bug with FWHM calculation.
 
 Added in peak centroid for intensity within FWHM when FWHM is calculated.
 
-v.3.0.0
+### v.3.0.0
 
 **Updated everything to Python 3.6.**
 
 Improvements to Mass Defect window, including new extractor.
 
-v.2.7.3
+### v.2.7.3
 
 Added experimental features for charge state smoothing when Charge or Mass Smooth Width is greater than 1. 
 Added experimental feature to allow for zero peak width.
 Added Kendrick Mass Defect shortcut with Ctrl+K. Switched previous Ctrl+K shortcut (plot peaks) to Ctrl+J.
 
-v.2.7.2
+### v.2.7.2
 
 Adding registerInterfaces command in when multiplierz fails for Thermo file direct reads.
 For this to work, UniDec may need to be run as an administrator. 
 
-v.2.7.1
+### v.2.7.1
 
 Fixed Bug in Waters Import Wizard and UltraMeta Mass Defect plots.
 
-v.2.7.0
+### v.2.7.0
 
 Added 2D plots in Mass Defect tools for MetaUniDec.
 
-v.2.6.8
+### v.2.6.8
 
 Fixed bug with matching spectra in Oligomer and Mass Tools.
 
-v.2.6.7
+### v.2.6.7
 
 *Space+Middle Click* on any line plot will now automatically add peak annotation. Simply Space+Middle Click again to turn it off.
 For those on a laptop, Alt+Left Click will also toggle between labelling and not. 
 
-v.2.6.6
+### v.2.6.6
 
 *Shift+Middle Click* on any plot will now spawn a window to specify the y range manually.
 *Alt+Middle Click* on any plot will now spawn a window to specify the x range manually.
 Fixed legend in UltraMeta. 
 
-v.2.6.5
+### v.2.6.5
 
 Added *Ctrl+ Middle Click* on any plot window to bring up a dialog to change the rcParams from matplotlib (https://matplotlib.org/users/customizing.html).
 Added -peaks flag in UniDec.exe to get peaks for each individual spectrum in an HDF5 file.
 
-v. 2.6.4
+### v. 2.6.4
 
 A few bug fixes.
 Added file name as metadata from Import Wizard.
@@ -1292,23 +1197,23 @@ Added automatic monomer dimer assign for the Wysocki Group.
 Added annotated m/z and mass animations for MetaUniDec.
 Added ability to save figures automatically from animation.
 
-v. 2.6.3
+### v. 2.6.3
 
 Added new Marker Selector to Peak List right click menu.
 Fixed color selection bug.
 
-v. 2.6.2
+### v. 2.6.2
 
 Cool new plots on the Mass Defect Tools.
 
-v. 2.6.1
+### v. 2.6.1
 
 Added limits to the number of plots MetaUniDec will plot before it will plot only a representative number.
 This significantly speeds up plots for very large data sets.
 
 Sped up raw and mzML file imports.
 
-v. 2.6.0
+### v. 2.6.0
 
 HDF5 Import Wizard Built for MetaUniDec. Waters can be easily imported directly through the HDF5 Import Wizard.
 
@@ -1320,19 +1225,19 @@ Added UltraMeta and HDF5 Import Wizard to Launcher.
 
 Added threading and fixed bugs in UltraMeta.
 
-v. 2.5.0
+### v. 2.5.0
 
 Fits for FFT Window. Also, Moved FFT Window in UniDec to Analysis Menu from Experimental. 
 
-v. 2.4.0
+### v. 2.4.0
 
 Update to Ultrameta Data Collector to specify the location of the peaks explicitly.
 
-v. 2.3.0
+### v. 2.3.0
 
 Compatibility upgrades to support the most recent version of many of the major packages. Upgrade to wxpython 4.0, matplotlib 2.1, and scipy 1.0.
 
-v. 2.2.0
+### v. 2.2.0
 
 Added **help documentation to MetaUniDec**. These should be useful for learning how MetaUniDec and its tools work.
 
@@ -1350,17 +1255,17 @@ Adjusted how baselines are calculated. UniDec has parameters added under Experim
 Added a **repack tool** to fix a known problem with HDF5 files. If you were to use Data Processing or UniDec Parameters that made the HDF5 very large, changing the parameters to values that would usually make the HDF5 small would not result in a shrinking of the HDF5 file. The Repack Directory tool will recursively repack all HDF5 files in a directory to their current size.
 
 
-v. 2.1.1
+### v. 2.1.1
 
 Added fitting to exponential decay, line, or sigmoid in MetaUniDec and UltraMeta.
 
-v. 2.1.0
+### v. 2.1.0
 
 **Added support for native opening of Thermo Raw files** using multiplierz (https://github.com/BlaisProteomics/multiplierz).
 You should now be able to open RAW files directly as you would a text file and to parse the chromatograms with MetaUniDec. 
 Other file types from other vendors should be possible if you send me an example file to test.
 
-v. 2.0.0
+### v. 2.0.0
 
 **MetaUniDec** added with a number of tools for batch processing. This is a whole new program dedicated to expand the UniDec core to high-throughput dataset processing and visualization. It is twice as fast as conventional batch processing with UniDec and combines the dataset into a single HDF5 file.
 
@@ -1370,15 +1275,15 @@ v. 2.0.0
 
 Numerous behinds the scenes changes to simplify code and make compatible with MetaUniDec. Other bug fixes and improvements.
 
-v. 1.4.0
+### v. 1.4.0
 
 Added common masses table and features to Oligomer and Mass Tools.
 
-v. 1.3.1 
+### v. 1.3.1
 
 Experimental peak fitting in mass defect window.
 
-v. 1.3.0
+### v. 1.3.0
 
 Added automatic baseline feature in crude form. 
 
@@ -1386,25 +1291,25 @@ Updated preset configs and added a Nanodisc preset.
 
 Removed zip save file creation from batch processing. Let me know if you would like this brought back, but it seems to be just creating unnecessary files.
 
-v. 1.2.5
+### v. 1.2.5
 
 Fixed glitch with speedy flag. Removed it entirely from Python code. Linflag will now import and overwrite the speedy option in UniDec.exe if present in config file.
 
-v. 1.2.4
+### v. 1.2.4
 
 Updated builds for MacOS and Linux. Updated commandline printout.
 
-v. 1.2.3
+### v. 1.2.3
 
 Improvements to automatic peak width detection for nonlinear data.
 
-v. 1.2.2
+### v. 1.2.2
 
 Tweaks to the resolution settings to adjust for different monitor size. Slightly increased default figure size.
 
 Minor fixes and improvements.
 
-v. 1.2.1
+### v. 1.2.1
 
 **Added Undo/Redo buttons and keyboard shortcuts to Experimental Menu.**
 
@@ -1412,7 +1317,7 @@ New extraction modes on DataCollector (50% and 10% Thresholded Center of Mass).
 
 Fixed major bug in Load State, potential bug in PDF report, and other random bugs.
 
-v. 1.2.0
+### v. 1.2.0
 
 Largely behind the scenes changes. Added HDF5 integration for C and Python but haven't committed to this as a save file yet.
 
@@ -1420,7 +1325,7 @@ Merged C code for UniDecIM.exe into UniDec.exe, so there is a single executable 
 
 A number of other bug fixes, updates, and subtle improvements.
 
-v. 1.1.0
+### v. 1.1.0
 
 **Added Linear and Power Law calibrations for T-Wave IM-MS.** These are highly untested so proceed with caution. Please let me know how they work.
 
@@ -1435,18 +1340,18 @@ Dr. Tim Allison updated CDCReader.exe, which converts Waters Raw IMMS files into
 
 **This version requires an updated binary of UniDecIM.exe to utilize the new calibrations. I am still working on the IP for this, so contact me if you need this binary.**
 
-v. 1.0.13
+### v. 1.0.13
 
 Added **log and square root intensity scales** under the advanced menu. Note, these don't save with the file but carry over from the session.
 Added DPI control for figure outputs in save figure dialog.
 Improved GUI to better save user input.
 Added an advanced menu item to **open the current save directory** in the file explore of the OS.
 
-v. 1.0.12
+### v. 1.0.12
 
 Added drag and drop in the data collector utility. Can drop either text files to add them to the list or a JSON save file to load it.
 
-v. 1.0.11
+### v. 1.0.11
 
 Thanks to Tim for bug fixes on CDCReader.exe (the binary that converts Water's IMMS files to text files).
 
@@ -1454,56 +1359,56 @@ Updates to UniDecIM.exe to change how the twaveflag is determined and handled. W
 
 Updated contact email for MTM.
 
-v. 1.0.10
+### v. 1.0.10
 
 Added preset defaults for the **Exactive EMR** under "High-resolution Native". The previous high-resolution preset is now "Isotopic Resolution". 
 
-v. 1.0.9
+### v. 1.0.9
 
 Small change in C code so that the peaks are now multiples of the mass bin size. Will need the updated [binary](http://unidec.chem.ox.ac.uk/).
 
 Cleaned up single click mass calculations on the raw data plot so that a zoom out is not registered as a click. Control + click will register a click without zooming out.
 
-v. 1.0.8
+### v. 1.0.8
 
 **Fixed Waters IM-MS conversion errors!** 
 Thanks to Tim Allison for teaming up to track down the source of these problems.
 It should now work for any IM-MS file, but it will require 64-bit in everything.
 
-v. 1.0.7
+### v. 1.0.7
 
 Added a **mass tolerance on matching**. Now, matches that fail to come within a certain tolerance will be ignored. 
 
-v. 1.0.6
+### v. 1.0.6
 
 Added an experimental window for grid deconvolution.
 This is close to the original implementation of UniDec back when it was a Nanodisc-only script in Mathematica (see Marty, et. al. JASMS 2014).
 It has come a long way, but it is still pretty crude.
 
-v. 1.0.5
+### v. 1.0.5
 
 Added directory name to file names window.
 Added smarter labeling of plots in data collector.
 Added ability to specify Variable 1 units in data collector and add this as an axis label.
 Added support for viridis and other new color maps in matplotlib 1.5.0.
 
-v. 1.0.4
+### v. 1.0.4
 
 Fixed bugs in parallel processing for Data Collector Utility and Import Wizard.
 
-v. 1.0.3
+### v. 1.0.3
 
 Added Waters .raw file open and .raw to .txt batch conversion to drag and drop.
 
-v. 1.0.2
+### v. 1.0.2
 
 Bug fix on KD fit parallel processing.
 
-v. 1.0.1
+### v. 1.0.1
 
 Added **drag and drop** on the main window. Drag a single file into the plotting area to open it. Drag multiple files to run them in batch mode.
 
-v. 1.0
+### v. 1.0
 
 Total rewrite of the program to separate the GUI and engine. 
 The engine allows scripting of UniDec in Python without the GUI.
@@ -1555,8 +1460,6 @@ natsort: https://github.com/SethMMorton/natsort/blob/master/LICENSE
 pymzml: https://github.com/pymzml/pymzML/blob/master/LICENSE.txt
 
 networkx: https://networkx.github.io/documentation/networkx-1.10/reference/legal.html
-
-pypubsub: https://pypubsub.readthedocs.io/en/v4.0.3/about.html#license
 
 License-Zoombox and Zoomspan:
 

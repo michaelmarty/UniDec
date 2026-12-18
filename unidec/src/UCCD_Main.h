@@ -47,7 +47,7 @@ void make_kernel3D_UCCD(float *peak, const int size[3], const float *mzext,
                         float mzsig, float zsig, int psfun, int zpsfun);
 
 /*
- * config.dtsig is the chromatographic peak width in scans. config.mzsig and
+ * config.chromsig is the chromatographic peak width in scans. config.mzsig and
  * config.csig are the m/z and charge peak widths, respectively. Zero disables
  * broadening on the corresponding axis. Iterative charge-state smoothing
  * remains controlled by config.zsig.

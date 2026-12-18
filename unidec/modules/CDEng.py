@@ -236,6 +236,7 @@ class UniDecCD(engine.UniDec):
         # Sets a few default config parameters
         self.config.cdms_defaults()
         self.config.cdmsflag = 1
+        self.config.agent_mode = "cdms"
         self.exemode = True
         self.massaxis = None
         self.invinjtime = None
@@ -321,7 +322,7 @@ class UniDecCD(engine.UniDec):
         self.make_kernel()
         nz, nm = self.observed.shape
         mzwidth = max(self.config.mzsig, 0)
-        zwidth = max(self.config.csig, 0)
+        zwidth = max(self.config.zsig, 0)
         ml = np.searchsorted(self.mz, self.mz - mzwidth, side="left")
         mr = np.searchsorted(self.mz, self.mz + mzwidth, side="right")
         zl = np.searchsorted(self.ztab, self.ztab - zwidth, side="left")
@@ -508,8 +509,8 @@ class UniDecCD(engine.UniDec):
         mz = self.darray[:, 0]
         # Get the min and max m/z value
         # self.darray is the mz from the transposed array
-        self.config.minmz = np.amin(mz)
-        self.config.maxmz = np.amax(mz)
+        self.config.minmz = float(np.amin(mz))
+        self.config.maxmz = float(np.amax(mz))
 
         # Create the npz file of the extracted values if it doens't exist
         if not os.path.isfile(self.config.cdrawextracts) or refresh or getattr(self, "_rewrite_raw_cache", False):
@@ -643,7 +644,9 @@ class UniDecCD(engine.UniDec):
 
         # Filter m/z
         print("Filtering m/z range:", self.config.minmz, self.config.maxmz, "Start Length:", len(self.farray))
-        self.filter_mz(mzrange=np.abs([self.config.minmz, self.config.maxmz]))
+        lower = -np.inf if self.config.minmz is None else abs(self.config.minmz)
+        upper = np.inf if self.config.maxmz is None else abs(self.config.maxmz)
+        self.filter_mz(mzrange=(lower, upper))
 
         # Filter Centroids
         print("Filtering centroids:", self.config.CDres, "Start Length:", len(self.farray))
@@ -709,8 +712,8 @@ class UniDecCD(engine.UniDec):
         else:
             slope = self.config.CDslope
 
-        # If slope is negative (old dev settings) or subtype is 0, multiply the slope by the noise ratio.
-        if slope < 0 or self.config.subtype == 0:
+        # If slope is negative (old dev settings) or CDcalmode is 0, multiply the slope by the noise ratio.
+        if slope < 0 or self.config.CDcalmode == 0:
             slope = np.abs(slope) * self.noise
         # The int_range is the zrange * the slope
         int_range = np.array(zrange) * slope
@@ -753,9 +756,9 @@ class UniDecCD(engine.UniDec):
         return self.importer.get_scan_range()
 
     def simp_convert(self, y):
-        if self.config.CDslope > 0 and self.config.subtype == 1:
+        if self.config.CDslope > 0 and self.config.CDcalmode == 1:
             y = y / self.config.CDslope
-        elif self.config.CDslope < 0 or self.config.subtype == 0:
+        elif self.config.CDslope < 0 or self.config.CDcalmode == 0:
             y = y / (np.abs(self.config.CDslope) * self.noise)
         return y
 
@@ -765,9 +768,9 @@ class UniDecCD(engine.UniDec):
         else:
             slope = self.config.CDslope
 
-        if slope > 0 and self.config.subtype == 1:
+        if slope > 0 and self.config.CDcalmode == 1:
             self.zarray = self.farray[:, 1] / slope
-        elif slope < 0 or self.config.subtype == 0:
+        elif slope < 0 or self.config.CDcalmode == 0:
             self.zarray = self.farray[:, 1] / (np.abs(slope) * self.noise)
 
     def set_up_hist_axes(self, x=None, y=None, mzbins=1, zbins=1, mzrange=None, zrange=None):
@@ -783,9 +786,9 @@ class UniDecCD(engine.UniDec):
             return [], []
 
         if mzrange is None:
-            mzrange = np.array([self.config.minmz, self.config.maxmz])
-            if np.any(mzrange < 0):
-                mzrange = np.abs(mzrange)
+            bounds = self.config.minmz, self.config.maxmz
+            if all(bound is not None for bound in bounds) and any(bound < 0 for bound in bounds):
+                mzrange = np.abs(bounds)
             else:
                 mzrange = [np.floor(np.amin(x)), np.amax(x)]
         if zrange is None:
@@ -848,9 +851,9 @@ class UniDecCD(engine.UniDec):
     def hist_data_prep(self, harray=None):
         if harray is None:
             harray = self.harray
-        if self.config.smooth > 0 or self.config.smoothdt > 0:
-            print("Histogram Smoothing:", self.config.smooth, self.config.smoothdt)
-            harray = IM_functions.smooth_2d(harray, self.config.smoothdt, self.config.smooth)
+        if self.config.smooth > 0 or self.config.smoothz > 0:
+            print("Histogram Smoothing:", self.config.smooth, self.config.smoothz)
+            harray = IM_functions.smooth_2d(harray, self.config.smoothz, self.config.smooth)
 
         if self.config.intthresh > 0:
             print("Histogram Intensity Threshold:", self.config.intthresh)
@@ -859,9 +862,11 @@ class UniDecCD(engine.UniDec):
             print("Histogram Data Reduction:", self.config.reductionpercent)
             harray = self.hist_datareduction(harray, self.config.reductionpercent)
 
-        if self.config.subbuff > 0 or self.config.subbufdt > 0:
-            print("Histogram Background Subtraction:", self.config.subbuff, self.config.subbufdt)
-            harray = IM_functions.subtract_complex_2d(harray.transpose(), self.config).transpose()
+        if self.config.subbuff > 0 or self.config.subbufz > 0:
+            print("Histogram Background Subtraction:", self.config.subbuff, self.config.subbufz)
+            harray = IM_functions.subtract_complex_2d(
+                harray.transpose(), self.config, y_width=self.config.subbufz
+            ).transpose()
 
         harray = self.hist_filter_smash(harray)
         return harray
@@ -1087,9 +1092,9 @@ class UniDecCD(engine.UniDec):
         else:
             mzsig = self.config.mzsig
         if zsig is not None:
-            self.config.csig = zsig
+            self.config.zsig = zsig
         else:
-            zsig = self.config.csig
+            zsig = self.config.zsig
 
         X, Y = np.meshgrid(self.mz, self.ztab, indexing='xy')
         self.kernel = np.zeros_like(X)
@@ -1183,7 +1188,7 @@ class UniDecCD(engine.UniDec):
             else:
                 lowerints[i] = I[i, row]
 
-        floor = self.config.zzsig
+        floor = self.config.cdzsig
         if floor > 0:
             I = np.clip(np.exp(
                 np.mean(np.asarray([np.log(upperints + floor), np.log(lowerints + floor), np.log(I + floor)]), axis=0))
@@ -1264,7 +1269,7 @@ class UniDecCD(engine.UniDec):
             else:
                 setup = False
 
-            if self.config.zzsig != 0:
+            if self.config.cdzsig != 0:
                 if self.config.CDzbins == 1:  # Zdist smoothing currently only defined for unit charge bins
                     I = self.filter_zdist(I, setup)
                 else:
@@ -1273,7 +1278,7 @@ class UniDecCD(engine.UniDec):
                 I = self.filter_mdist(I, setup)
 
             # Classic Richardson-Lucy Algorithm here. Most the magic happens in this one line...
-            if self.config.mzsig != 0 or self.config.csig != 0:
+            if self.config.mzsig != 0 or self.config.zsig != 0:
                 newI = I * cconv2D_preB(safedivide(D, cconv2D_preB(I, ftk)), ftck)
                 # newI = I * safedivide(D, cconv2D_preB(I, ftk))
 
@@ -1342,14 +1347,14 @@ class UniDecCD(engine.UniDec):
             print("ERROR: Empty Histogram Array on Run")
             return 0
 
-        print("Running Deconvolution", self.config.mzsig, self.config.csig)
+        print("Running Deconvolution", self.config.mzsig, self.config.zsig)
         starttime = time.perf_counter()
         if self.exemode:
             # Run the deconvolution core by calling on C external
             self.decon_external_call()
         else:
             # Make kernels for convolutions based on peak shapes
-            self.make_kernel(self.config.mzsig, self.config.csig)
+            self.make_kernel(self.config.mzsig, self.config.zsig)
             # Run deconvolution
             self.decon_core()
         print("Deconvolution Time:", time.perf_counter() - starttime)
@@ -1362,7 +1367,7 @@ class UniDecCD(engine.UniDec):
         self.config.cdmsflag = 1
         self.export_config()
         # Check for this
-        if self.config.CDzbins != 1 and self.config.zzsig != 0:
+        if self.config.CDzbins != 1 and self.config.cdzsig != 0:
             print("ERROR: Charge smoothing is only define for when charges are binned to unit charge")
             self.harray = [[]]
             return
@@ -1394,7 +1399,7 @@ class UniDecCD(engine.UniDec):
 
     def decon_external_call_sequential(self, harray):
         # Check for this
-        if self.config.CDzbins != 1 and self.config.zzsig != 0:
+        if self.config.CDzbins != 1 and self.config.cdzsig != 0:
             print("ERROR: Charge smoothing is only define for when charges are binned to unit charge")
             return
         # Output input data
@@ -1417,7 +1422,7 @@ class UniDecCD(engine.UniDec):
     def decon_external_call_all(self, hstack, chromaxis=None):
         """Run the external UniDec deconvolution on a chromatography stack."""
         self._clear_scores()
-        if self.config.CDzbins != 1 and self.config.zzsig != 0:
+        if self.config.CDzbins != 1 and self.config.cdzsig != 0:
             print("ERROR: Charge smoothing is only define for when charges are binned to unit charge")
             return
 
@@ -1484,35 +1489,24 @@ class UniDecCD(engine.UniDec):
         mztab = (mass + ztab * self.config.adductmass) / ztab
         extracts = []
         windows = [-window, window]
-        for i, z in enumerate(ztab):
+        for z, mz in zip(ztab, mztab):
             self.farray = deepcopy(self.darray)
-            self.filter_mz(mzrange=windows + mztab[i])
-            # ext = self.filter_centroid_all(1)
-            int_range = [self.noise * noise_mult, 100000000000000]
-            ext = self.filter_int(int_range)
+            self.filter_mz(mzrange=windows + mz)
+            self.filter_int([self.noise * noise_mult, 100000000000000])
             if not ud.isempty(self.farray):
                 median = np.median(self.farray[:, 1])
                 stddev = np.std(self.farray[:, 1]) * sdmult
-                # stddev = median * medrange
                 int_range = np.array([-stddev, stddev]) + median
-                ext = self.filter_int(int_range)
+                signals = self.filter_int(int_range)[:, 1]
+                extracts.append(np.column_stack((np.ones_like(signals) * z, signals)))
+                print("Filtering mz: ", mz, len(signals))
+        if not extracts:
+            print("No Intensity Found", extracts)
+            return [], []
 
-                ext = ext[:, 1]
-                ext = np.transpose([np.ones_like(ext) * z, ext])
-                if i == 0:
-                    extracts = ext
-                else:
-                    try:
-                        extracts = np.concatenate((extracts, ext), axis=0)
-                    except:
-                        print("Error in extraction. Likely no data extracted.", z, len(ext))
-                pass
-                print("Filtering mz: ", mztab[i], len(ext))
-        snextracts = deepcopy(extracts)
-        try:
-            snextracts[:, 1] = snextracts[:, 1] / self.noise
-        except:
-            print("No Intensity Found", snextracts)
+        extracts = np.concatenate(extracts, axis=0)
+        snextracts = extracts.copy()
+        snextracts[:, 1] = snextracts[:, 1] / self.noise
         return extracts, snextracts
 
     def get_fit(self, extracts):
@@ -1560,12 +1554,12 @@ class UniDecCD(engine.UniDec):
 
     def sim_dist(self):
         self.config.mzsig = 1000
-        self.config.csig = 0.2
+        self.config.zsig = 0.2
         self.config.rawflag = 1
         mzmean = self.mz[round(len(self.mz) / 2)]
         zmean = self.ztab[round(len(self.ztab) / 2)]
         mzsig = self.config.mzsig
-        zsig = self.config.csig
+        zsig = self.config.zsig
         X, Y = np.meshgrid(self.mz, self.ztab, indexing='ij')
         self.harray = fitting.psfit(X, mzsig, mzmean, psfun=self.config.psfun)
         self.harray *= fitting.psfit(Y, zsig, zmean, psfun=self.config.psfunz)
@@ -1587,7 +1581,7 @@ if __name__ == '__main__':
     # eng.plot_add()
     # maxtup = np.unravel_index(np.argmax(eng.harray, axis=None), eng.harray.shape)
     # print(maxtup)
-    # eng.make_kernel(eng.config.mzsig, eng.config.csig)
+    # eng.make_kernel(eng.config.mzsig, eng.config.zsig)
     # eng.harray = np.roll(eng.ckernel, maxtup, axis=(0, 1))
     # eng.plot_hist()
     # exit()

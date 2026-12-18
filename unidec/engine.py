@@ -17,8 +17,6 @@ import unidec.modules.MassSpecBuilder as MSBuild
 from unidec.modules.unidec_enginebase import UniDecEngine
 from unidec.modules.plotting import plot1d
 
-# import modules.DoubleDec as dd
-
 __author__ = 'Michael.Marty'
 
 
@@ -373,15 +371,11 @@ class UniDec(UniDecEngine):
         tstart = time.perf_counter()
         self.export_config()
 
-        try:
-            float(self.config.minmz)
-        except ValueError:
-            self.config.minmz = np.amin(self.data.rawdata[:, 0])
+        if self.config.minmz is None:
+            self.config.minmz = float(np.amin(self.data.rawdata[:, 0]))
 
-        try:
-            float(self.config.maxmz)
-        except ValueError:
-            self.config.maxmz = np.amax(self.data.rawdata[:, 0])
+        if self.config.maxmz is None:
+            self.config.maxmz = float(np.amax(self.data.rawdata[:, 0]))
         if self.check_badness() == 1:
             print("Badness found, aborting data prep")
             return 1
@@ -411,12 +405,6 @@ class UniDec(UniDecEngine):
         tend = time.perf_counter()
         if "silent" not in kwargs or not kwargs["silent"]:
             print("Data Prep Time: %.2gs" % (tend - tstart))
-        # self.get_spectrum_peaks()
-
-
-
-        pass
-
 
 
     def run_unidec(self, silent=False, efficiency=False):
@@ -427,6 +415,7 @@ class UniDec(UniDecEngine):
         The run exports configuration and clears previous peak and fit data.
         Use ``silent=True`` to suppress routine output and ``efficiency=True``
         to skip importing large outputs such as the fit and charge grids.
+        When R-squared is unavailable, ``config.error`` is NaN.
 
         Returns
         -------
@@ -441,6 +430,7 @@ class UniDec(UniDecEngine):
         """
         self.last_run_diagnostic = None
         self.last_run_stderr = ""
+        self.config.error = float("nan")
         # Check to make sure everything is in order
         if self.config.procflag == 0:
             print("Need to process data first. Processing...")
@@ -499,6 +489,7 @@ class UniDec(UniDecEngine):
         :param everything: If True, it will import all files, even the large ones.
         :return: None
         """
+        self.config.error = float("nan")
         if everything:
             self.data.data2 = np.loadtxt(self.config.infname)
 
@@ -534,21 +525,24 @@ class UniDec(UniDecEngine):
                 self.data.baseline = np.array([])
                 pass
 
+        runstats = ()
         try:
-            runstats = np.genfromtxt(self.config.errorfile, dtype='str')
-        except Exception:
-            runstats = []
-            pass
-        # Calculate Error
-        try:
+            runstats = np.genfromtxt(self.config.errorfile, dtype="str", ndmin=2)
+            if runstats.size == 0 or runstats[0, 0] != "error":
+                raise ValueError("missing sum of squared errors")
             sse = float(runstats[0, 2])
-        except Exception as e:
-            print("Error in error import", e)
-            print(runstats)
-            sse = 1
-
-        mean = np.mean(self.data.data2[:, 1])
-        self.config.error = 1 - sse / np.sum((self.data.data2[:, 1] - mean) ** 2)
+            if not np.isfinite(sse) or sse < 0:
+                raise ValueError(f"invalid sum of squared errors ({runstats[0, 2]})")
+            intensity = self.data.data2[:, 1].astype(float, copy=False)
+            sstot = float(np.sum((intensity - np.mean(intensity)) ** 2))
+            if not np.isfinite(sstot) or sstot <= 0:
+                raise ValueError("processed intensity variance must be finite and positive")
+            rsquared = 1 - sse / sstot
+            if not np.isfinite(rsquared):
+                raise ValueError("non-finite R-squared")
+            self.config.error = rsquared
+        except (OSError, ValueError, IndexError) as error:
+            print(f"Warning: UniDec fit error is unavailable ({error}).")
         if not efficiency:
             # Import Grid
             try:
@@ -561,7 +555,7 @@ class UniDec(UniDecEngine):
                 self.data.mzgrid = []
 
         for r in runstats:
-            if r[0] == "avgscore":
+            if len(r) >= 3 and r[0] == "avgscore":
                 self.config.avgscore = float(r[2])
 
     def pick_peaks(self, calc_dscore=True):
@@ -677,39 +671,6 @@ class UniDec(UniDecEngine):
         self.pick_peaks()
         self.autointegrate()
         self.export_params(silent=silent)
-
-    def estimate_FDR(self):
-        print("Starting FDR Estimate")
-        dscores = []
-        maxit = 50
-        maxdscores = 300
-        i = 0
-        while i < maxit and len(dscores) < maxdscores:
-            self.process_data(scramble="True", silent=False)
-            self.run_unidec(silent=False)
-            self.pick_peaks()
-            self.dscore()
-            for p in self.pks.peaks:
-                dscores.append(p.dscore)
-            i += 1
-            print(i)
-
-        self.autorun()
-
-        print("Number of False Scores:", len(dscores))
-        sd = np.sort(dscores)
-        length = len(sd)
-        fdrs = [0, 0.01, 0.05]
-        cutoffs = []
-
-        for fdr in fdrs:
-            f = int(length * (1 - fdr)) + 1
-            if f >= length:
-                f = length - 1
-            cutoffs.append(sd[f])
-            print("FDR (%):", fdr * 100, "DScore Cut Off (%):", sd[f] * 100)
-
-        self.fdrs = np.transpose([fdrs, cutoffs])
 
     def autocorrelation(self, massdat=None):
         """
@@ -983,9 +944,9 @@ class UniDec(UniDecEngine):
 
             cint = np.sum(newgrid, axis=0)
             if self.config.peaknorm == 1:
-                cint = cint / np.amax(cint) * 100.
+                cint = ud.safedivide1(cint, np.amax(cint)) * 100.
             elif self.config.peaknorm == 2:
-                cint = cint / np.sum(cint) * 100.
+                cint = ud.safedivide1(cint, np.sum(cint)) * 100.
 
             cpeaks = np.transpose([self.data.ztab, cint])
             np.savetxt(self.config.output_file("chargepeaks.txt"), cpeaks)
@@ -1060,8 +1021,6 @@ class UniDec(UniDecEngine):
 
         # Copy data file from unidecfiles to directory above it
         file_name = os.path.join(dirnew, basename + extension + "txt")
-        # if not os.path.isfile(file_name):
-        #    file_name = self.config.outfname + extension + "dat"
         filename2 = basename + ".txt"
         load_path = os.path.join(self.config.dirname, filename2)
         print("Data file:", file_name, load_path)
@@ -1447,7 +1406,7 @@ class UniDec(UniDecEngine):
         np.savetxt(os.path.join(testdir, fname), data)
 
         self.open_file(fname, testdir, **kwargs)
-        self.config.maxmz, self.config.minmz = "", ""
+        self.config.maxmz, self.config.minmz = None, None
         self.data.ztab = ztab
         pass
 
@@ -1486,8 +1445,8 @@ class UniDec(UniDecEngine):
         # _unidecfiles directory; refresh=True keeps the current config and reprocesses the new data.
         kwargs.setdefault("refresh", True)
         self.open_file(fname, testdir, **kwargs)
-        self.config.minmz, self.config.maxmz = np.amin(data[:, 0]), np.amax(data[:, 0])
-        # self.config.default_isotopic_res()
+        self.config.minmz = float(np.amin(data[:, 0]))
+        self.config.maxmz = float(np.amax(data[:, 0]))
 
     def get_spectrum_peaks(self, threshold=0.05, window=None):
         if window is None:

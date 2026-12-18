@@ -136,14 +136,10 @@ class UniDecIM(UniDecMS):
         start = time.perf_counter()
         self.export_config()
 
-        try:
-            float(self.config.minmz)
-        except ValueError:
-            self.config.minmz = np.amin(self.data.rawdata[:, 0])
-        try:
-            float(self.config.maxmz)
-        except ValueError:
-            self.config.maxmz = np.amax(self.data.rawdata[:, 0])
+        if self.config.minmz is None:
+            self.config.minmz = float(np.amin(self.data.rawdata[:, 0]))
+        if self.config.maxmz is None:
+            self.config.maxmz = float(np.amax(self.data.rawdata[:, 0]))
         try:
             float(self.config.mindt)
         except ValueError:

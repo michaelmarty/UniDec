@@ -62,7 +62,7 @@ void SetupInputs(const Config config, Input *inp, const int verbose){
 	//...............................................................
 
 	// Check inputs
-	if (verbose ==1 ) {printf("Checking inputs: %f %d\n", inp->dataMZ[0], config.lengthmz);}
+	if (verbose ==1 ) {UD_PRINTF("Checking inputs: %f %d\n", inp->dataMZ[0], config.lengthmz);}
 
 	CalcMasses(&config, inp);
 
@@ -70,17 +70,17 @@ void SetupInputs(const Config config, Input *inp, const int verbose){
 	inp->barr = calloc(config.lengthmz * config.numz, sizeof(char));
 	//Tells the algorithm to ignore data that are equal to zero
 	ignorezeros(inp->barr, inp->dataInt, config.lengthmz, config.numz);
-	if (verbose == 1) { printf("Ignored Zeros. Length: %d\n", config.lengthmz);  }
+	if (verbose == 1) { UD_PRINTF("Ignored Zeros. Length: %d\n", config.lengthmz);  }
 
 	//Sets limits based on mass range and any test masses
 	SetLimits(config, inp);
-	if (verbose == 1) { printf("Set limits\n"); }
+	if (verbose == 1) { UD_PRINTF("Set limits\n"); }
 
 	//Manual Assignments
 	if (config.manualflag == 1)
 	{
 		ManualAssign(inp->dataMZ, inp->barr, inp->nztab, config);
-		if (verbose == 1) { printf("Setup Manual Assign\n"); }
+		if (verbose == 1) { UD_PRINTF("Setup Manual Assign\n"); }
 	}
 }
 
@@ -89,12 +89,12 @@ DeconSetup SetupDeconvolution(const Config config, const Input inp, Decon *decon
 {
 	if (config.variablepw != 0) {
 		if (inp.fwhmlist == NULL) {
-			fprintf(stderr, "Variable peak width requires one FWHM value per m/z point.\n");
+			UD_EPRINTF("Variable peak width requires one FWHM value per m/z point.\n");
 			return SETUP_INVALID;
 		}
 		for (int i = 0; i < config.lengthmz; i++) {
 			if (!isfinite(inp.fwhmlist[i]) || inp.fwhmlist[i] <= 0) {
-				fprintf(stderr, "Invalid FWHM value at index %d: %g.\n", i, inp.fwhmlist[i]);
+				UD_EPRINTF("Invalid FWHM value at index %d: %g.\n", i, inp.fwhmlist[i]);
 				return SETUP_INVALID;
 			}
 		}
@@ -150,12 +150,12 @@ DeconSetup SetupDeconvolution(const Config config, const Input inp, Decon *decon
 		(needs_grid_scratch && intra->smoothing_scratch == NULL) ||
 		(config.psig >= 1 && intra->smoothing_sums == NULL) ||
 		(config.zsig >= 0 && config.msig >= 0 && intra->numclose > 1 && intra->log_blur == NULL)) {
-		fprintf(stderr, "Error allocating iteration scratch arrays.\n");
-		exit(11);
+		UD_EPRINTF("Error allocating iteration scratch arrays.\n");
+		UD_EXIT(11);
 	}
 
 	if (config.baselineflag == 1) {
-		printf("Auto Baseline Mode On: %d\n", config.aggressiveflag);
+		UD_PRINTF("Auto Baseline Mode On: %d\n", config.aggressiveflag);
 		decon->baseline = calloc(config.lengthmz, sizeof(float));
 		decon->noise = calloc(config.lengthmz, sizeof(float));
 	}
@@ -215,7 +215,7 @@ DeconSetup SetupDeconvolution(const Config config, const Input inp, Decon *decon
 		}
 		else
 		{
-			printf("Ignoring baseline subtraction because peak width is 0\n");
+			UD_PRINTF("Ignoring baseline subtraction because peak width is 0\n");
 		}
 	}
 
@@ -246,13 +246,13 @@ int CheckConvergence(const Config *config, Decon * decon, IntraDecon *intra, int
 	}
 	if (tot != 0) { decon->conv = (diff / tot); }
 	else {
-		if (decon->conv == 12345678) { printf("m/z vs. charge grid is zero. Iteration: %d\n", iterations); return 1; }
+		if (decon->conv == 12345678) { UD_PRINTF("m/z vs. charge grid is zero. Iteration: %d\n", iterations); return 1; }
 	}
 
 	//printf("Iteration: %d Convergence: %f\n", iterations, decon.conv);
 	if (decon->conv < 0.000001) {
 		if (intra->off == 1 && config->numit > 0) {
-			if (silent == 0) { printf("Converged in %d iterations.\n", iterations); }
+			if (silent == 0) { UD_PRINTF("Converged in %d iterations.\n", iterations); }
 			return 1;
 		}
 		intra->off = 1;
@@ -334,20 +334,25 @@ void SetupOutputs(const Config config, Decon * decon, const IntraDecon intra, co
 	//Calculate the fit data and error.
 	decon->fitdat = calloc(config.lengthmz, sizeof(float));
 	float fitdatnorm = 1;
-	decon->error = errfunspeedy(config, *decon, inp.dataInt, &decon->rsquared, &fitdatnorm);
+	if (config.netflag == 1) {
+		decon->error = NetFitError(&config, decon, inp.dataInt, &decon->rsquared);
+	}
+	else {
+		decon->error = errfunspeedy(config, *decon, inp.dataInt, &decon->rsquared, &fitdatnorm);
+	}
 
 	//Fix issues with fitdat and consecutive zero data points
 	//TODO: It might be possible to build this in to convolve_simp so that this isn't necessary but it would require a 1D barr.
 	if (config.intthresh != -1)
 	{
-		int i;
-		#pragma omp parallel for private(i)
-		for (i = 0; i < config.lengthmz-1; i++)
+		#pragma omp parallel for
+		for (int i = 0; i < config.lengthmz; i++)
 		{
-			if (inp.dataInt[i] == 0 && inp.dataInt[i + 1] == 0)
+			if (inp.dataInt[i] == 0 &&
+				((i > 0 && inp.dataInt[i - 1] == 0) ||
+				 (i + 1 < config.lengthmz && inp.dataInt[i + 1] == 0)))
 			{
 				decon->fitdat[i] = 0;
-				decon->fitdat[i + 1] = 0;
 			}
 		}
 	}
@@ -356,16 +361,17 @@ void SetupOutputs(const Config config, Decon * decon, const IntraDecon intra, co
 	// Charge scaling (orbimode)
 	if (config.orbimode == 1)
 	{
-		printf("Rescaling charge states and normalizing ");
+		UD_PRINTF("Rescaling charge states and normalizing ");
 		charge_scaling(decon->blur, inp.nztab, config.lengthmz, config.numz);
 		//simp_norm(config.lengthmz * config.numz, decon.blur);
-		printf("Done\n");
+		UD_PRINTF("Done\n");
 	}
 
 	//newblur is repurposed as the convolution of blur by the mz peaks shape
 	float newblurmax = blurmax;
 	if ((config.rawflag == 0 || config.rawflag == 2)) {
-		if (config.mzsig != 0) {
+		// The net's matrix is already in observed (peak-broadened) units.
+		if (config.mzsig != 0 && config.netflag != 1) {
 			newblurmax = Reconvolve(config, decon, intra.barr);
 		}
 		else
@@ -410,17 +416,16 @@ void SetupOutputs(const Config config, Decon * decon, const IntraDecon intra, co
 				}
 			}
 		}
-		if (silent == 0){printf("Massmin: %f  ", massmin); printf("Massmax: %f  ", massmax);}
+		if (silent == 0){UD_PRINTF("Massmin: %f  ", massmin); UD_PRINTF("Massmax: %f  ", massmax);}
 	}
 	else { massmax = config.massub; massmin = config.masslb; }
 
 	//Checks to make sure the mass axis is good and makes a dummy axis if not
 	decon->mlen = (int)((massmax - massmin) / config.massbins);
-	// Fast Profile/Centroid retain the summed mass spectrum but intentionally
-	// omit the large per-charge mass grid.
-	const int keep_mass_grid = config.rawflag == 0 || config.rawflag == 1;
+	// Fast output retains the summed mass spectrum and omits the per-charge grid.
+	const int keep_mass_grid = !config.meta_fast && (config.rawflag == 0 || config.rawflag == 1);
 	if (decon->mlen < 1) {
-		printf("ERROR: No masses detected. Length: %d\n", decon->mlen);
+		UD_PRINTF("ERROR: No masses detected. Length: %d\n", decon->mlen);
 		massmax = config.massub;
 		massmin = config.masslb;
 		decon->mlen = (int)((massmax - massmin) / config.massbins);
@@ -447,7 +452,7 @@ void SetupOutputs(const Config config, Decon * decon, const IntraDecon intra, co
 		if (keep_mass_grid) {
 			decon->massgrid = calloc((size_t)decon->mlen * config.numz, sizeof(float));
 		}
-		if (silent == 0) { printf("Mass axis length: %d\n", decon->mlen); }
+		if (silent == 0) { UD_PRINTF("Mass axis length: %d\n", decon->mlen); }
 
 
 		//Create the mass axis
@@ -467,8 +472,8 @@ void SetupOutputs(const Config config, Decon * decon, const IntraDecon intra, co
 			SmartTransform(config, decon, &inp);
 		}
 		else {
-			printf("Invalid poolflag %d\n", config.poolflag);
-			exit(1987);
+			UD_PRINTF("Invalid poolflag %d\n", config.poolflag);
+			UD_EXIT(1987);
 		}
 
 		//.....................................
@@ -483,7 +488,7 @@ void SetupOutputs(const Config config, Decon * decon, const IntraDecon intra, co
 
 		// Run DoubleDec if it's checked
 		if (config.doubledec && blurmax > 0) { // Use Python to confirm kernel file is selected
-			printf("Running DoubleDec now\n");
+			UD_PRINTF("Running DoubleDec now\n");
 			DoubleDecon(&config, decon);
 		}
 	}
@@ -507,7 +512,7 @@ Decon MainDeconvolution(const Config config, const Input inp, const int silent)
 		return(decon);
 	}
 	if (setup == SETUP_EMPTY && silent == 0) {
-		printf("No m/z-charge points remain after smoothing setup and intensity filtering. Writing blank outputs.\n");
+		UD_PRINTF("No m/z-charge points remain after smoothing setup and intensity filtering. Writing blank outputs.\n");
 	}
 
 	//Run the iteration
@@ -516,10 +521,16 @@ Decon MainDeconvolution(const Config config, const Input inp, const int silent)
 	// 	check_ratios(config, inp, barr, intra->numclose, closeind, decon.blur);
 	// }
 
-	if (silent == 0) { printf("Iterating..."); }
+	// UniDecNet replaces the iterative fit. It uses the input mask (zeros, mass limits and manual assignments), as in
+	// training, not the one SetUpBlur and KillB pruned for the iterations; the outputs then read the same mask.
+	if (config.netflag == 1 && setup == SETUP_READY) {
+		memcpy(intra.barr, inp.barr, (size_t)intra.ln * sizeof(char));
+		NetDeconvolution(&config, &inp, &decon, intra.barr, silent);
+	}
+	else if (silent == 0) { UD_PRINTF("Iterating..."); }
 
 	// The initialized zero grids still need fit and mass outputs.
-	const int max_iterations = setup == SETUP_EMPTY ? 0 : abs(config.numit);
+	const int max_iterations = setup == SETUP_EMPTY || config.netflag == 1 ? 0 : abs(config.numit);
 	const int final_convergence_start = 9 * max_iterations / 10;
 	IterationTimings timings = {0};
 	IterationTimings *timing_ptr = silent == 0 ? &timings : NULL;
@@ -540,7 +551,7 @@ Decon MainDeconvolution(const Config config, const Input inp, const int silent)
 	if (timing_ptr != NULL) {
 		const double timed_total = timings.softmax + timings.point_smoothing + timings.suppression +
 			timings.blur + timings.richardson_lucy + timings.convergence;
-		printf("\nIteration Stage Times (s): Softmax %.6f  PointSmooth %.6f  Suppression %.6f  "
+		UD_PRINTF("\nIteration Stage Times (s): Softmax %.6f  PointSmooth %.6f  Suppression %.6f  "
 			"Blur %.6f  RichardsonLucy %.6f  Convergence %.6f  Total %.6f\n",
 			timings.softmax, timings.point_smoothing, timings.suppression, timings.blur,
 			timings.richardson_lucy, timings.convergence, timed_total);
@@ -549,7 +560,7 @@ Decon MainDeconvolution(const Config config, const Input inp, const int silent)
 	SetupOutputs(config, &decon, intra, inp, silent);
 
 	// Print out time
-	if (silent == 0) { printf("Deconvolution Time: %f\n", (float)(clock() - starttime) / CLOCKS_PER_SEC); }
+	if (silent == 0) { UD_PRINTF("Deconvolution Time: %f\n", (float)(clock() - starttime) / CLOCKS_PER_SEC); }
 
 	//Free Memory
 	FreeIntraDecon(intra);
@@ -565,7 +576,13 @@ int run_unidec_core(Config config, Input inp, Decon *decon, const int verbose) {
 	//Run the main Deconvolution
 	*decon = MainDeconvolution(config, inp, config.silent);
 
-	if (verbose == 1) { printf("Decon Done\n"); }
+	// SetupInputs() allocated mtab and barr in this function's copy of inp,
+	// which the caller never sees. Decon keeps no pointer to them, so free
+	// them here; otherwise every call leaks both arrays.
+	free(inp.mtab);
+	free(inp.barr);
+
+	if (verbose == 1) { UD_PRINTF("Decon Done\n"); }
 	return 0;
 }
 
@@ -574,9 +591,9 @@ int run_unidec(int argc, char *argv[], Config config) {
 	//Initialize
 	clock_t starttime;
 	starttime = clock();
-	const int owns_hdf5_file = config.filetype == 1 && config.metamode == -2;
+	const int owns_hdf5_file = config.filetype == 1 && config.active_index == -2;
 	if (owns_hdf5_file) {
-		config.file_id = H5Fopen(argv[1], H5F_ACC_RDWR, H5P_DEFAULT);
+		config.file_id = mh5openfile(argv[1]);
 		if (config.file_id < 0) { return 2; }
 	}
 
@@ -590,7 +607,7 @@ int run_unidec(int argc, char *argv[], Config config) {
 	Input inp = InitInputs();
 	ReadInputs(&config, &inp);
 
-	if (verbose == 1) { printf("Read Inputs\n"); }
+	if (verbose == 1) { UD_PRINTF("Read Inputs\n"); }
 
 	// Setup the Deconvolution
 	Decon decon=InitDecon();
@@ -600,7 +617,7 @@ int run_unidec(int argc, char *argv[], Config config) {
 
 	//Write Everything
 	WriteDecon(config, &decon, &inp);
-	if (verbose == 1) { printf("Write Done\n"); }
+	if (verbose == 1) { UD_PRINTF("Write Done\n"); }
 
 	clock_t end = clock();
 	float totaltime = (float)(end - starttime) / CLOCKS_PER_SEC;
@@ -609,11 +626,11 @@ int run_unidec(int argc, char *argv[], Config config) {
 	//Free memory
 	FreeInputs(inp);
 	FreeDecon(decon);
-	if (owns_hdf5_file) { H5Fclose(config.file_id); }
+	if (owns_hdf5_file) { mh5closefile(config.file_id); }
 
 	//printf("Error in the Fit: %f\n", decon.error);
 
 	//Final Check that iterations worked and a reporter of the time consumed
-	if (config.silent == 0) { printf("Finished with %d iterations in %f seconds!\n\n", decon.iterations, totaltime); }
+	if (config.silent == 0) { UD_PRINTF("Finished with %d iterations in %f seconds!\n\n", decon.iterations, totaltime); }
 	return 0;
 }

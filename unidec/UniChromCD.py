@@ -3,7 +3,6 @@ import multiprocessing
 import unidec.modules.HTEng as HTEng
 from unidec.modules.ChromEng import plot_intensity
 from unidec.modules.gui_elements import ChromCDWindow
-from pubsub import pub
 import wx
 import unidec.tools as ud
 import numpy as np
@@ -36,8 +35,6 @@ class UniChromCDApp(UniDecCDApp):
         self.view = ChromCDWindow.CDMainwindow(self, "UniChrom for CD-MS Data", self.eng.config)
         self.comparedata = None
 
-        # pub.subscribe(self.on_select_mzz_region, 'mzlimits')
-        pub.subscribe(self.on_smash, 'smash')
 
         self.eng.config.recentfile = self.eng.config.recentfileCD
         self.recent_files = self.read_recent()

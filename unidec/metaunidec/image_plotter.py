@@ -1,7 +1,6 @@
 import time
 import os
 import numpy as np
-from pubsub import pub
 import wx
 from scipy.spatial.distance import cosine
 from unidec.modules import unidecstructure
@@ -75,7 +74,7 @@ class ImagingWindow(wx.Frame):
         self.Bind(self.plot1.EVT_MZLIMITS, self.extract, self.plot1)
 
         self.plot2 = PlottingWindow.Plot2d(panel, integrate=1)
-        pub.subscribe(self.sum_region, 'integrate')
+        self.plot2.integrate_callback = self.sum_region
 
         self.plot3 = PlottingWindow.Plot1d(panel, smash=2)
         self.Bind(self.plot3.EVT_MZLIMITS, self.extract2, self.plot3)
@@ -84,7 +83,7 @@ class ImagingWindow(wx.Frame):
         self.Bind(self.plot4.EVT_MZLIMITS, self.extract3, self.plot4)
 
         self.plot5 = PlottingWindow.Plot2d(panel, integrate=1)
-        pub.subscribe(self.sum_region, 'integrate')
+        self.plot5.integrate_callback = self.sum_region
 
         self.plot6 = PlottingWindow.Plot1d(panel, smash=2)
         self.Bind(self.plot6.EVT_MZLIMITS, self.extract4, self.plot6)

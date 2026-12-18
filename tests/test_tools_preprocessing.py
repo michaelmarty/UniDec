@@ -122,7 +122,7 @@ class TestThresholdCropAndPipeline(unittest.TestCase):
     @staticmethod
     def _config(**overrides):
         values = dict(
-            minmz="", maxmz="", subbuff=0, smooth=0, mzbins=0,
+            minmz=None, maxmz=None, subbuff=0, smooth=0, mzbins=0,
             intthresh=0, subtype=0, detectoreffva=0, linflag=0,
             reductionpercent=0, smashflag=0, smashlist=[], datanorm=0,
         )

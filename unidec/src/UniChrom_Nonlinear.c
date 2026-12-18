@@ -91,9 +91,7 @@ static int read_processed_UC(const Config config, UCRaggedData *data)
         if (config.UCtype == 1) {
             char group[1024];
             snprintf(group, sizeof(group), "/ms_dataset/%d", scan);
-            const float legacy_time = float_attr(config.file_id, group, "timemid", NAN);
-            data->chrom_axis[scan] = float_attr(
-                config.file_id, group, "retention_time", legacy_time);
+            data->chrom_axis[scan] = float_attr(config.file_id, group, "retention_time", NAN);
             if (!isfinite(data->chrom_axis[scan]) ||
                 (scan > 0 && data->chrom_axis[scan] <= data->chrom_axis[scan - 1])) {
                 fprintf(stderr, "UniChrom retention times must be finite and strictly increasing (spectrum %d)\n",
@@ -238,7 +236,7 @@ static int build_direct_operator_UC(const UCRaggedData *data,
     memset(op, 0, sizeof(*op));
     op->length = data->point_count;
     const float mz_width = fabsf(config.mzsig);
-    const double padding_value = config.UCtype == 1 ? 0 : ceil(3.0 * config.dtsig);
+    const double padding_value = config.UCtype == 1 ? 0 : ceil(3.0 * config.chromsig);
     if (padding_value > (INT_MAX - data->scan_count) / 2.0) { return 0; }
     const int padding = (int)padding_value;
     const int padded_count = data->scan_count + 2 * padding;
@@ -258,14 +256,14 @@ static int build_direct_operator_UC(const UCRaggedData *data,
             for (int source = 0; source < data->scan_count; source++) {
                 float weight = mzpeakshape(data->chrom_axis[source],
                                            data->chrom_axis[target],
-                                           config.dtsig, config.psfun);
+                                           config.chromsig, config.psfun);
                 if (!zero_padding && data->scan_count > 1) {
                     weight += mzpeakshape(2 * left_edge - data->chrom_axis[source],
                                           data->chrom_axis[target],
-                                          config.dtsig, config.psfun);
+                                          config.chromsig, config.psfun);
                     weight += mzpeakshape(2 * right_edge - data->chrom_axis[source],
                                           data->chrom_axis[target],
-                                          config.dtsig, config.psfun);
+                                          config.chromsig, config.psfun);
                 }
                 time_weights[index2D(data->scan_count, target, source)] = weight;
             }
@@ -280,7 +278,7 @@ static int build_direct_operator_UC(const UCRaggedData *data,
                 int delta = target_extended - extended;
                 if (delta < 0) { delta += padded_count; }
                 time_weights[index2D(data->scan_count, target, source)] +=
-                    periodic_scan_peak_UC(padded_count, delta, config.dtsig, config.psfun);
+                    periodic_scan_peak_UC(padded_count, delta, config.chromsig, config.psfun);
             }
         }
     }
@@ -462,12 +460,13 @@ static int write_outputs_UC(const Config config, const UCRaggedData *data,
         if (data->mz[first + count - 1] > mz_max) { mz_max = data->mz[first + count - 1]; }
         if (count > 1) {
             const float step = (data->mz[first + count - 1] - data->mz[first]) /
-                               (float)count;
+                               (float)(count - 1);
             if (step > 0 && step < mz_step) { mz_step = step; }
         }
     }
     if (!isfinite(mz_step)) { mz_step = mz_max > mz_min ? mz_max - mz_min : 1; }
-    const double mz_bins = ((double)mz_max - mz_min) / mz_step;
+    /* Match the linear merger's rounding at the last m/z point. */
+    const double mz_bins = nextafterf((mz_max - mz_min) / mz_step, INFINITY);
     if (!isfinite(mz_bins) || mz_bins > INT_MAX - 1 ||
         (int64_t)data->scan_count * (1 + (int)mz_bins) > INT_MAX) {
         fprintf(stderr, "Nonlinear UniChrom merged m/z grid is too large\n");
@@ -543,7 +542,7 @@ static int write_outputs_UC(const Config config, const UCRaggedData *data,
             write_attr_int(config.file_id, group, "length_mz", 0);
             write_attr_int(config.file_id, group, "length_mass", mass_count);
             write_attr_float(config.file_id, group, "mzsig", config.mzsig);
-            write_attr_float(config.file_id, group, "dtsig", config.dtsig);
+            write_attr_float(config.file_id, group, "chromsig", config.chromsig);
             continue;
         }
         memset(merged_cube, 0, (size_t)mz_count * charge_count * sizeof(float));
@@ -571,7 +570,7 @@ static int write_outputs_UC(const Config config, const UCRaggedData *data,
         write_attr_int(config.file_id, group, "length_mz", point_count);
         write_attr_int(config.file_id, group, "length_mass", mass_count);
         write_attr_float(config.file_id, group, "mzsig", config.mzsig);
-        write_attr_float(config.file_id, group, "dtsig", config.dtsig);
+        write_attr_float(config.file_id, group, "chromsig", config.chromsig);
     }
     for (int scan = 0; scan < data->scan_count; scan++) {
         for (int mz = 0; mz < mz_count; mz++) {
@@ -616,13 +615,13 @@ int run_chromatogram_nonlinear(int argc, char *argv[], Config config)
     const int scan_count = int_attr(config.file_id, "/ms_dataset", "num", 0);
     if (scan_count < 1 || config.numz < 1 || config.massbins <= 0 ||
         (int64_t)scan_count * scan_count > INT_MAX ||
-        !(config.dtsig > 0) || !isfinite(config.dtsig)) {
-        fprintf(stderr, "Invalid nonlinear UniChrom dimensions, dtsig, or mass bin size\n");
+        !(config.chromsig > 0) || !isfinite(config.chromsig)) {
+        fprintf(stderr, "Invalid nonlinear UniChrom dimensions, chromsig, or mass bin size\n");
         goto cleanup;
     }
     printf("UniChrom: processing %d nonlinear spectra\n", scan_count);
     for (int scan = 0; scan < scan_count; scan++) {
-        config.metamode = scan;
+        config.active_index = scan;
         config.silent = 1;
         process_data(argc, argv, config);
     }

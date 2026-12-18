@@ -1,11 +1,13 @@
+from operator import index
+
 import wx
 import os
 from unidec.metaunidec.gui_elements.list_ctrls import ListCtrlPanel
 from unidec.metaunidec.gui_elements.ud_cont_meta import main_controls
 from unidec.metaunidec.gui_elements.ud_menu_meta import meta_menu
 from unidec.modules.gui_elements import peaklistsort, mainwindow_base
+from unidec.modules.gui_elements.parameter_controls import NumericParameterCtrl, add_choice_control
 import wx.lib.scrolledpanel as scrolled
-from pubsub import pub
 from unidec.modules.plotting import PlottingWindow
 
 
@@ -29,7 +31,6 @@ class ChromWindow(mainwindow_base.MainwindowBase):
         self.CreateStatusBar(7)
         self.SetStatusWidths([-1, -4, -2, -4, -5, -5, -3])
         del statusbar_log_silencer
-        pub.subscribe(self.on_motion, 'newxy')
 
 
         self.menu = meta_menu(self, self.config, self.pres, type="Chrom")
@@ -49,11 +50,11 @@ class ChromWindow(mainwindow_base.MainwindowBase):
         label.SetFont(labelfont)
         self.ctlsizer.Add(label, 0)
 
-        self.ctlchromatogram = wx.RadioBox(
-            self.panel, label="Chromatogram Type", choices=["TIC", "BPC"],
-            majorDimension=2, style=wx.RA_SPECIFY_COLS
+        self.window_controls = []
+        self.ctlchromatogram = add_choice_control(
+            self.window_controls, self.panel, "chromatogram_type", "Chromatogram Type", show_tooltip=False,
+            selection_type=index, majorDimension=2, style=wx.RA_SPECIFY_COLS
         )
-        self.ctlchromatogram.SetSelection(self.config.chromatogram_type)
         self.Bind(wx.EVT_RADIOBOX, self.pres.on_chromatogram_type, self.ctlchromatogram)
         self.ctlsizer.Add(self.ctlchromatogram, 0, wx.EXPAND)
 
@@ -66,7 +67,7 @@ class ChromWindow(mainwindow_base.MainwindowBase):
         self.Bind(wx.EVT_BUTTON, self.pres.on_chrom_peaks, self.cpeaksbutton)
         tsizer0.Add(self.cpeaksbutton)
 
-        self.ctlcpeaks_param1 = wx.TextCtrl(self.panel, value=str(self.config.chrom_peak_width), size=(50, 20))
+        self.ctlcpeaks_param1 = NumericParameterCtrl(self.panel, "chrom_peak_width", (50, 20), parser=float)
         tsizer0.Add(self.ctlcpeaks_param1, 0, wx.ALIGN_CENTER_VERTICAL)
         tsizer0.Add(wx.StaticText(self.panel, label="min"), 0, wx.ALIGN_CENTER_VERTICAL)
 
@@ -77,7 +78,7 @@ class ChromWindow(mainwindow_base.MainwindowBase):
         self.Bind(wx.EVT_BUTTON, self.pres.on_timepart, self.timepartbutton)
         tsizer1.Add(self.timepartbutton)
 
-        self.ctlmin = wx.TextCtrl(self.panel, value=str(self.config.time_window), size=(50, 20))
+        self.ctlmin = NumericParameterCtrl(self.panel, "time_window", (50, 20), parser=float)
         tsizer1.Add(self.ctlmin, 0, wx.ALIGN_CENTER_VERTICAL)
         tsizer1.Add(wx.StaticText(self.panel, label="min"), 0, wx.ALIGN_CENTER_VERTICAL)
 
@@ -89,7 +90,7 @@ class ChromWindow(mainwindow_base.MainwindowBase):
         self.Bind(wx.EVT_BUTTON, self.pres.on_scanpart, self.scanpartbutton)
         tsizer1b.Add(self.scanpartbutton)
 
-        self.ctlscan = wx.TextCtrl(self.panel, value=str(self.config.scan_window), size=(50, 20))
+        self.ctlscan = NumericParameterCtrl(self.panel, "scan_window", (50, 20), parser=float)
         tsizer1b.Add(self.ctlscan, 0, wx.ALIGN_CENTER_VERTICAL)
         # tsizer1b.Add(wx.StaticText(self.panel, label="scans"), 0, wx.ALIGN_CENTER_VERTICAL)
 
@@ -100,11 +101,11 @@ class ChromWindow(mainwindow_base.MainwindowBase):
         self.Bind(wx.EVT_BUTTON, self.pres.on_sliding_window, self.swbutton)
         tsizer2.Add(self.swbutton)
 
-        self.ctlswwin = wx.TextCtrl(self.panel, value=str(self.config.sw_time_window), size=(50, 20))
+        self.ctlswwin = NumericParameterCtrl(self.panel, "sw_time_window", (50, 20), parser=float)
         tsizer2.Add(self.ctlswwin, 0, wx.ALIGN_CENTER_VERTICAL)
         tsizer2.Add(wx.StaticText(self.panel, label="Offset (#):"), 0, wx.ALIGN_CENTER_VERTICAL)
 
-        self.ctlswoffset = wx.TextCtrl(self.panel, value=str(int(self.config.sw_scan_offset)), size=(50, 20))
+        self.ctlswoffset = NumericParameterCtrl(self.panel, "sw_scan_offset", (50, 20), display_type=int, parser=float)
         tsizer2.Add(self.ctlswoffset, 0, wx.ALIGN_CENTER_VERTICAL)
         # tsizer2.Add(wx.StaticText(self.panel, label="min"), 0, wx.ALIGN_CENTER_VERTICAL)
 
@@ -112,13 +113,20 @@ class ChromWindow(mainwindow_base.MainwindowBase):
 
         tsizer2 = wx.BoxSizer(wx.HORIZONTAL)
         tsizer2.Add(wx.StaticText(self.panel, label="Time Start:"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.ctltmin = wx.TextCtrl(self.panel, value=str(self.config.time_start), size=(50, 20))
+        self.ctltmin = NumericParameterCtrl(self.panel, "time_start", (50, 20))
         tsizer2.Add(self.ctltmin, 0, wx.ALIGN_CENTER_VERTICAL)
         tsizer2.Add(wx.StaticText(self.panel, label="End:"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.ctltmax = wx.TextCtrl(self.panel, value=str(self.config.time_end), size=(50, 20))
+        self.ctltmax = NumericParameterCtrl(self.panel, "time_end", (50, 20))
         tsizer2.Add(self.ctltmax, 0, wx.ALIGN_CENTER_VERTICAL)
         # tsizer2.Add(wx.StaticText(self.panel, label="min. Offset:"), 0, wx.ALIGN_CENTER_VERTICAL)
         self.ctlsizer.Add(tsizer2)
+
+        self.window_controls.extend((
+            self.ctlmin, self.ctlcpeaks_param1, self.ctlswwin, self.ctlswoffset,
+            self.ctlscan, self.ctltmin, self.ctltmax,
+        ))
+        for control in self.window_controls:
+            control.load(self.config)
 
         self.clear_button = wx.Button(self.panel, label="Clear All Spectra")
         self.Bind(wx.EVT_BUTTON, self.pres.on_clear_spectra, self.clear_button)
@@ -151,7 +159,6 @@ class ChromWindow(mainwindow_base.MainwindowBase):
 
         # Bind Plotc to the EVT_SCANS_SELECTED event
         self.Bind(self.plotc.EVT_SCANS_SELECTED, self.pres.on_selection_event, self.plotc)
-        #pub.subscribe(self.pres.on_selection, 'scans_selected')
 
         sizerplot.Add(self.plotc, (0, 0), span=(1, 1), flag=wx.EXPAND)
         sizerplot.Add(self.plot1, (0, 1), span=(1, 1), flag=wx.EXPAND)
@@ -162,6 +169,8 @@ class ChromWindow(mainwindow_base.MainwindowBase):
         sizerplot.Add(self.plot5, (3, 1), span=(1, 1), flag=wx.EXPAND)
 
         self.plots = [self.plotc, self.plot7, self.plot1, self.plot2, self.plotm, self.plot3, self.plot5]
+        self.bind_plot_cursor()
+        self.plot1.mzlimits_callback = self.pres.on_get_mzlimits
         self.plotnames = ["Chrom_TIC", "ChromFigure_XIC", "ChromFigure_mz", "ChromFigure_mass", "Chrom_mz_selected",
                           "Chrom2Dmz", "Chrom2Dmass"]
 
@@ -227,12 +236,12 @@ class ChromWindow(mainwindow_base.MainwindowBase):
 
     def export_gui_to_config(self):
         self.controls.export_gui_to_config()
-        self.config.chromatogram_type = self.ctlchromatogram.GetSelection()
+        self.ctlchromatogram.save(self.config)
         self.pres.export_vars()
 
     def import_config_to_gui(self):
         self.controls.import_config_to_gui()
-        self.ctlchromatogram.SetSelection(self.config.chromatogram_type)
+        self.ctlchromatogram.load(self.config)
 
     def on_motion(self, xpos, ypos):
         try:

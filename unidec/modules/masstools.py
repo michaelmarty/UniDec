@@ -10,6 +10,7 @@ from unidec.modules.isolated_packages import FileDialogs
 from unidec.modules.isolated_packages import biopolymer_calculator, spreadsheet
 from unidec.modules import matchtools
 import unidec.tools as ud
+from unidec.modules.gui_elements.list_controls import EditableListCtrl, delete_rows, selected_rows
 
 '''
 Module for window defining the oligomers, the expected masses, and for matching peaks to the defined oligomers.
@@ -19,7 +20,7 @@ white_text = wx.Colour(250, 250, 250)
 black_text = wx.Colour(0, 0, 0)
 
 
-class MassListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMixin):
+class MassListCtrl(EditableListCtrl):
     def __init__(self, parent, panel, pos=wx.DefaultPosition, size=wx.DefaultSize, style=wx.LC_REPORT,
                  coltitle="Mass (Da)"):
         """
@@ -32,9 +33,7 @@ class MassListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEdit
         :return: None
         """
         id_value = wx.NewIdRef()
-        wx.ListCtrl.__init__(self, panel, id_value, pos, size, style)
-        listmix.ListCtrlAutoWidthMixin.__init__(self)
-        listmix.TextEditMixin.__init__(self)
+        super().__init__(panel, id_value, pos, size, style)
         self.InsertColumn(0, coltitle)
         self.SetColumnWidth(0, width=190)  # , wx.LIST_AUTOSIZE)
 
@@ -94,19 +93,7 @@ class MassListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEdit
             menu.Destroy()
 
     def on_masslist_delete(self, event):
-        """
-        Delete the selected item.
-        :param event: Unused event.
-        :return: None
-        """
-        item = self.GetFirstSelected()
-        num = self.GetSelectedItemCount()
-        selection = [item]
-        for i in range(1, num):
-            item = self.GetNextSelected(item)
-            selection.append(item)
-        for i in range(0, num):
-            self.DeleteItem(selection[num - i - 1])
+        delete_rows(self, selected_rows(self))
 
     def on_biopolymer(self, e=0):
         bp = biopolymer_calculator.BiopolymerFrame(self)
@@ -124,7 +111,7 @@ class MassListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEdit
         bp.Destroy()
 
 
-class OligomerListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMixin):
+class OligomerListCtrl(EditableListCtrl):
     def __init__(self, parent, panel, pos=wx.DefaultPosition, size=wx.DefaultSize, style=0):
         """
         Create a 5 column list ctrl.
@@ -136,9 +123,7 @@ class OligomerListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.Text
         :return: None
         """
         id_value = wx.NewIdRef()
-        wx.ListCtrl.__init__(self, panel, id_value, pos, size, style)
-        listmix.ListCtrlAutoWidthMixin.__init__(self)
-        listmix.TextEditMixin.__init__(self)
+        super().__init__(panel, id_value, pos, size, style)
         self.parent = parent
 
         self.InsertColumn(0, "Base Offset (Da)")
@@ -257,19 +242,7 @@ class OligomerListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.Text
             print('Added', o[4], 'to common mass table')
 
     def on_oligo_delete(self, event):
-        """
-        Delete the selected item.
-        :param event: Unused event
-        :return: None
-        """
-        item = self.GetFirstSelected()
-        num = self.GetSelectedItemCount()
-        selection = [item]
-        for i in range(1, num):
-            item = self.GetNextSelected(item)
-            selection.append(item)
-        for i in range(0, num):
-            self.DeleteItem(selection[num - i - 1])
+        delete_rows(self, selected_rows(self))
 
     def on_biopolymer(self, e=0):
         bp = biopolymer_calculator.BiopolymerFrame(self)
@@ -474,19 +447,7 @@ class CommonMasses(wx.ListCtrl,  # listmix.ListCtrlAutoWidthMixin,
         self.itemDataMap = self.data
 
     def on_delete(self, event):
-        """
-        Delete the selected item.
-        :param event: Unused event.
-        :return: None
-        """
-        item = self.GetFirstSelected()
-        num = self.GetSelectedItemCount()
-        selection = [item]
-        for i in range(1, num):
-            item = self.GetNextSelected(item)
-            selection.append(item)
-        for i in range(0, num):
-            self.DeleteItem(selection[num - i - 1])
+        delete_rows(self, selected_rows(self))
 
     def populate(self, data1, data2, data3):
         """

@@ -23,14 +23,14 @@ const char *output_suffix(const char *outfile, const char *suffix) {
 //Print a float array
 void floatPrint(const float *array, const int length) {
     for (int i = 0; i < length; i++) {
-        printf("%f\n", array[i]);
+        UD_PRINTF("%f\n", array[i]);
     }
 }
 
 //Print an int array
 void IntPrint(const int *array, const int length) {
     for (int i = 0; i < length; i++) {
-        printf("%d\n", array[i]);
+        UD_PRINTF("%d\n", array[i]);
     }
 }
 
@@ -293,7 +293,7 @@ void NormSum(float *data, const int length) {
 
 void Normalize(const int length, float *data, const float norm)
 {
-    if (norm == 0) { printf("Tried to Normalize by Zero! Aborting!\n"); exit(50); }
+    if (norm == 0) { UD_PRINTF("Tried to Normalize by Zero! Aborting!\n"); UD_EXIT(50); }
     #pragma omp parallel for schedule(auto)
     for (int i = 0; i<length; i++)
     {
@@ -501,8 +501,8 @@ float calcmass(const float mz, const int z, const float adductmass) {
 //Function for defining m/z peak shape. Other peak shape functions could be easily added here.
 float mzpeakshape(const float x, const float y, const float sig, const int psfun) {
     if (sig == 0) {
-        printf("Error: mzpeakshape sigma is 0\n");
-        exit(103);
+        UD_PRINTF("Error: mzpeakshape sigma is 0\n");
+        UD_EXIT(103);
     }
     float result;
     if (psfun == 0) {
@@ -516,8 +516,8 @@ float mzpeakshape(const float x, const float y, const float sig, const int psfun
             result = (sig / 2.f) * (sig / 2.f) / (powf((x - y), 2.f) + powf((sig / 2), 2.f));
         }
     } else {
-        printf("Invalid Peak Function");
-        exit(14);
+        UD_PRINTF("Invalid Peak Function");
+        UD_EXIT(14);
     }
     return result;
 }
@@ -615,7 +615,7 @@ int nearint(const int *array, const int point, const int numdat)
     {
         if (array[i] == point) { temp = i; }
     }
-    if (temp == -1) { printf("Problem finding integer in list\n"); }
+    if (temp == -1) { UD_PRINTF("Problem finding integer in list\n"); }
     return temp;
 }
 

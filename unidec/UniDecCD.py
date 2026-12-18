@@ -5,7 +5,6 @@ import numpy as np
 from unidec import engine
 
 from unidec.GUniDec import UniDecApp
-from pubsub import pub
 import unidec.tools as ud
 from unidec.modules import CDEng
 from unidec.modules.gui_elements import CDWindow
@@ -44,8 +43,6 @@ class UniDecCDApp(UniDecApp):
         self.eng = CDEng.UniDecCD()
         self.view = CDWindow.CDMainwindow(self, "UCD: UniDec for Charge Detection-Mass Spectrometry", self.eng.config)
 
-        pub.subscribe(self.on_get_mzlimits, 'mzlimits')
-        pub.subscribe(self.on_smash, 'smash')
 
         self.eng.config.recentfile = self.eng.config.recentfileCD
         self.recent_files = self.read_recent()
@@ -74,24 +71,6 @@ class UniDecCDApp(UniDecApp):
             self.on_open_file(None, None, path=path)
             # self.plot_native_mz()
 
-    def on_open(self, e=None):
-        """
-        Open dialog for file opening
-        :param e: unused space for event
-        :return: None
-        """
-        dlg = wx.FileDialog(self.view, "Choose a data file in x y list, mzML, or Thermo Raw format", '', "", "*.*")
-        if dlg.ShowModal() == wx.ID_OK:
-            self.view.SetStatusText("Opening", number=5)
-            filename = dlg.GetFilename()
-            print("Opening: ", filename)
-            if os.path.splitext(filename)[1] == ".zip":
-                print("Can't open zip, try Load State.")
-                return
-            dirname = dlg.GetDirectory()
-            self.on_open_file(filename, dirname)
-        dlg.Destroy()
-
     def on_open_file(self, filename, directory, path=None, refresh=False):
         """
         Opens a file. Run self.eng.open_file.
@@ -110,7 +89,7 @@ class UniDecCDApp(UniDecApp):
         :param directory: Directory containing file
         :return: None
         """
-        # tstart =time.perf_counter()
+        self.export_config()
 
         # Clear other plots and panels
         self.view.peakpanel.clear_list()
@@ -128,8 +107,9 @@ class UniDecCDApp(UniDecApp):
         # self.view.SetStatusText("R\u00B2 ", number=3)
         # Update view with data limits
         if self.eng.config.batchflag != 1:
-            self.view.controls.ctlminmz.SetValue(str(np.amin(self.eng.config.minmz)))
-            self.view.controls.ctlmaxmz.SetValue(str(np.amax(self.eng.config.maxmz)))
+            lower, upper = self.eng.config.minmz, self.eng.config.maxmz
+            self.view.controls.ctlminmz.SetValue("" if lower is None else str(lower))
+            self.view.controls.ctlmaxmz.SetValue("" if upper is None else str(upper))
 
         # Load Config to GUI
         self.import_config()
@@ -288,9 +268,8 @@ class UniDecCDApp(UniDecApp):
         if not ud.isempty(self.eng.data.data2):
             self.export_config(None)
             dlg = peakwidthtools.PeakTools2d(self.view)
-            dlg.initialize_interface(self.eng.data.mzgrid, self.eng.data.data2, self.eng.config)
+            dlg.initialize_interface(self.eng.data.mzgrid, self.eng.data.data2, self.eng.config, width_field="zsig")
             dlg.ShowModal()
-            self.eng.config.csig = self.eng.config.dtsig
             self.import_config(None)
         else:
             print("Need to process data first")
@@ -411,27 +390,8 @@ class UniDecCDApp(UniDecApp):
     def on_exe_mode(self, exemode=True):
         self.eng.exe_mode(exemode)
 
-    def remake_mainwindow(self, tabbed=None):
-        window_class = type(self.view)
-        window_title = self.view.GetTitle()
-        iconfile = self.view.icon_path
-        # evt=EventManager()
-        # print evt.GetStats()
-        wx.GetApp().Yield()
-        self.view.on_exit()
-        self.view = []
-        self.view = window_class(self, window_title, self.eng.config, iconfile=iconfile, tabbed=tabbed)
-        self.view.Show()
-        self.view.import_config_to_gui()
-
-    def on_gen_html_report(self, e=None):
-        """
-        Generates an HTML report of the current data and parameters.
-        :param e: unused event
-        :return: None
-        """
-        self.eng.gen_html_report(plots=self.view.plots)
-        pass
+    # CD reports use the view's flat plot list.
+    on_gen_html_report = UniDecPres.on_gen_html_report
 
 
 if __name__ == "__main__":

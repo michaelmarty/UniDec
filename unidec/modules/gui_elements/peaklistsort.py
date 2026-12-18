@@ -3,6 +3,7 @@ import wx.lib.mixins.listctrl as listmix
 import numpy as np
 from copy import deepcopy
 from unidec.modules import miscwindows
+from unidec.modules.gui_elements.list_controls import MarkerDialog
 from unidec import tools as ud
 
 luminance_cutoff = 135
@@ -772,46 +773,11 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
 
 # TODO: Add in a column label drop down or some other way to select which information of self.pks is displayed
 
-class SelectMarker(wx.Dialog):
-    def __init__(self, *args, **kwargs):
-        """
-        Create a dialog for setting some obscure additional parameters.
-        :param args: Passed to wx.Dialog
-        :param kwargs: Passed to wx.Dialog
-        :return: None
-        """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
-        self.SetSize((285, 125))
-        self.SetTitle("Pick the Peak Marker")
-
+class SelectMarker(MarkerDialog):
     def initialize_interface(self, pks, index):
-        """
-        :return: None
-        """
         self.pks = pks
         self.index = index
-
-        pnl = wx.Panel(self)
-        vbox = wx.BoxSizer(wx.VERTICAL)
-
-        sb = wx.StaticBox(pnl, label='Marker Type')
-        sbs = wx.StaticBoxSizer(sb, orient=wx.VERTICAL)
-
-        hbox5 = wx.BoxSizer(wx.HORIZONTAL)
-
-        for i, m in enumerate(self.pks.textmarkers):
-            button = wx.Button(sb, i, m, size=(35, 35))
-            hbox5.Add(button, 0)
-            button.Bind(wx.EVT_BUTTON, self.on_close)
-
-        sbs.Add(hbox5, 0)
-        self.Bind(wx.EVT_CLOSE, self.on_close_cancel)
-
-        pnl.SetSizer(sbs)
-
-        vbox.Add(pnl, proportion=1, flag=wx.ALL | wx.EXPAND, border=5)
-        self.SetSizer(vbox)
-        self.ShowModal()
+        self.show_markers(pks.textmarkers)
 
     def on_close(self, e):
         """
@@ -826,7 +792,3 @@ class SelectMarker(wx.Dialog):
         self.pks.peaks[self.index].textmarker = textmarker
         self.Destroy()
         self.EndModal(wx.ID_OK)
-
-    def on_close_cancel(self, e):
-        self.Destroy()
-        self.EndModal(wx.ID_CANCEL)

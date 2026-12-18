@@ -56,7 +56,7 @@ void adjust_ratios(const Config config, char * barr, const int numclose,
     const float minratio = config.minratio;
     if (minratio <= 0) { return; }
 
-    #pragma omp parallel for schedule(auto)
+    // Later cells use the adjusted values of earlier neighbors.
     for (int i = 0; i < lengthmz * numz; i++) {
         if (barr[i] == 1) {
             const float peak = blur[i];
@@ -70,7 +70,7 @@ void adjust_ratios(const Config config, char * barr, const int numclose,
             for (int k = 0; k < numclose; k++) {
                 const int newindex = closeind[index2D(numclose, i, k)];
                 if (newindex != -1 && newindex != i) {
-                    const float temp = blur[closeind[index2D(numclose, i, k)]];
+                    const float temp = blur[newindex];
                     if (temp >= lowerbound && temp <= upperbound) {
                         goodfound = 1;
                         break;
@@ -282,59 +282,66 @@ void blur_it_hybrid2(const IntraDecon *intra, const int lengthmz, const int numz
 
 
 
-void blur_baseline(float *baseline, const int lengthmz, const float *dataMZ, const float mzsig, int mult,
+void blur_baseline(float *baseline, const int lengthmz, const float *dataMZ, const float mzsig, const int mult,
                    const int filterwidth) {
-    const int mulin = mult;
-    float *temp = NULL;
-    temp = (float *) calloc(lengthmz, sizeof(float));
-    memcpy(temp, baseline, sizeof(float) * lengthmz);
+    if (lengthmz <= 1) { return; }
+    const size_t size = (size_t) lengthmz * sizeof(float);
+    float *temp = malloc(size);
     if (temp == NULL || baseline == NULL || dataMZ == NULL) {
-        fprintf(stderr, "Error allocating memory for temp in blur_baseline.\n");
-        exit(11);
+        UD_EPRINTF("Error allocating memory for temp in blur_baseline.\n");
+        UD_EXIT(11);
     }
+    memcpy(temp, baseline, size);
 
-    #pragma omp parallel for schedule(auto)
-    for (int i = 0; i < lengthmz; i++) {
-        float mzdiff = 0;
-        if (i > 0) {
-            mzdiff = dataMZ[i] - dataMZ[i - 1];
-        } else {
-            mzdiff = dataMZ[i + 1] - dataMZ[i];
-        }
-        if (mulin == 0 && mzdiff > 0) {
-            //mult = lengthmz / 500;
-            mult = (int) (2 * mzsig / mzdiff);
-        }
-        if (mult < 1) { mult = 1; }
+    const long long period = 2LL * lengthmz;
+    #pragma omp parallel
+    {
+        int stride = mult < 0 ? 1 : mult;
+        #pragma omp for schedule(static)
+        for (int i = 0; i < lengthmz; i++) {
+            if (mult == 0) {
+                int pos = i > 0 ? i : 1;
+                float mzdiff = dataMZ[pos] - dataMZ[pos - 1];
+                // Seed each chunk with the stride that the serial scan would carry in.
+                if (stride == 0) {
+                    while (pos > 1 && !(mzdiff > 0)) {
+                        --pos;
+                        mzdiff = dataMZ[pos] - dataMZ[pos - 1];
+                    }
+                    stride = 1;
+                }
+                if (mzdiff > 0) {
+                    const float steps = 2 * mzsig / mzdiff;
+                    stride = steps >= (float) INT_MAX ? INT_MAX : steps > 1 ? (int) steps : 1;
+                }
+            }
 
-        float val = 0;
-        const int window = filterwidth;
-        for (int j = -window; j < window; j++) {
-            const int k = i + j * (mult);
-            float newval = 0;
-            if (k >= 0 && k < lengthmz) {
-                newval = temp[k];
+            float val = 0;
+            for (int j = -filterwidth; j < filterwidth; j++) {
+                long long k = i + j * (long long) stride;
+                if (k < 0) { k = -k; }
+                if (k >= lengthmz) {
+                    k %= period;
+                    if (k > lengthmz) { k = period - k; }
+                    if (k == lengthmz) { --k; }
+                }
+                val += temp[k];
             }
-            if (k < 0) {
-                newval = temp[-k];
-            }
-            if (k >= lengthmz) {
-                newval = temp[2 * lengthmz - k];
-            }
-            //if(newval>0){
-            val += newval;
-            //}
+            baseline[i] = val / ((float) filterwidth * 2 + 1);
         }
-        baseline[i] = val / ((float) window * 2 + 1);
     }
     free(temp);
 }
 
 
 void midblur_baseline(float *baseline, const int lengthmz, const float *dataMZ, const float mzsig, int mult) {
+    if (lengthmz <= 1) {
+        return;
+    }
     if (mult == 0) {
         mult = lengthmz / 400;
     }
+    const long long period = 2LL * (lengthmz - 1);
     float *temp = NULL;
     temp = (float *) calloc(lengthmz, sizeof(float));
     if (temp) {
@@ -348,18 +355,14 @@ void midblur_baseline(float *baseline, const int lengthmz, const float *dataMZ, 
             if (med) {
                 int index = 0;
                 for (int j = -window; j < window; j++) {
-                    int k = i + j * mult;
-                    float newval = 0;
-                    if (k >= 0 && k < lengthmz) {
-                        newval = temp[k];
+                    long long k = i + j * (long long) mult;
+                    if (k < 0 || k >= lengthmz) {
+                        // Short spectra can cross both ends of the array in one step.
+                        k %= period;
+                        if (k < 0) { k += period; }
+                        if (k >= lengthmz) { k = period - k; }
                     }
-                    if (k < 0) {
-                        newval = temp[-k];
-                    }
-                    if (k >= lengthmz) {
-                        newval = temp[2 * lengthmz - k];
-                    }
-                    med[index] = newval;
+                    med[index] = temp[k];
                     index++;
                 }
                 qsort(med, len, sizeof(float), compare_function);
@@ -636,8 +639,8 @@ void softmax_peakwidth(const Config config, const Decon decon, float *blur, cons
     float *localsums = (float *) calloc(lengthmz, sizeof(float));
     float *convdeltas = (float *) calloc(lengthmz, sizeof(float));
     if (exps == NULL || deltas == NULL || localsums == NULL || convdeltas == NULL) {
-        fprintf(stderr, "Error allocating memory for softmax_peakwidth.\n");
-        exit(11);
+        UD_EPRINTF("Error allocating memory for softmax_peakwidth.\n");
+        UD_EXIT(11);
     }
 
     sum_deltas(lengthmz, numz, blur, barr, deltas);
@@ -769,15 +772,15 @@ void apply_suppressions(float *blur, float *scratch, const int lengthmz, const i
     const int use_top_x = top_x > 0.0f && top_x < 1.0f;
 
     if (satellite_n > 0 && !use_satellite) {
-        printf("Invalid value for n in suppression_satelite: %d. Must be between 1 and %d.\n",
+        UD_PRINTF("Invalid value for n in suppression_satelite: %d. Must be between 1 and %d.\n",
                satellite_n, numz / 2 - 1);
     }
     if (top_n > 0 && !use_top_n) {
-        printf("Invalid value for n in highest_n_chargestates: %d. Must be between 1 and %d.\n",
+        UD_PRINTF("Invalid value for n in highest_n_chargestates: %d. Must be between 1 and %d.\n",
                top_n, numz - 1);
     }
     if (top_x > 0.0f && !use_top_x) {
-        printf("Invalid value for zcutoff in clip_minor_chargestates: %f. Must be between 0 and 1.\n", top_x);
+        UD_PRINTF("Invalid value for zcutoff in clip_minor_chargestates: %f. Must be between 0 and 1.\n", top_x);
     }
     if (!use_satellite && !use_harmonic && !use_top_n && !use_top_x) { return; }
 
@@ -845,7 +848,7 @@ void suppression_harmonic(float *blur, float *scratch, const int lengthmz, const
 void suppression_satelite(float *blur, float *scratch, const int lengthmz, const int numz, const int n) {
     // remove charge states +/- n from local maxes
     if (n<=0 || n>= numz/2) {
-        printf("Invalid value for n in suppression_satelite: %d. Must be between 1 and %d.\n", n, numz/2 - 1);
+        UD_PRINTF("Invalid value for n in suppression_satelite: %d. Must be between 1 and %d.\n", n, numz/2 - 1);
         return;
     }
 
@@ -879,7 +882,7 @@ void suppression_satelite(float *blur, float *scratch, const int lengthmz, const
 void highest_n_chargestates(float *blur, float *scratch, const int lengthmz, const int numz, const int n,
                             const float zcutpercent) {
     if (n <= 0 || n >= numz) {
-        printf("Invalid value for n in highest_n_chargestates: %d. Must be between 1 and %d.\n", n, numz - 1);
+        UD_PRINTF("Invalid value for n in highest_n_chargestates: %d. Must be between 1 and %d.\n", n, numz - 1);
         return;
     }
     // printf("Keeping only the highest %d charge states. Smashing with %f percent.\n", n, zcutpercent);
@@ -914,7 +917,7 @@ void highest_n_chargestates(float *blur, float *scratch, const int lengthmz, con
 
 void clip_minor_chargestates(float *blur, const int lengthmz, const int numz, const float zcutoff, const float zcutpercent) {
     if (zcutoff <= 0.0f || zcutoff >= 1.0f) {
-        printf("Invalid value for zcutoff in clip_minor_chargestates: %f. Must be between 0 and 1.\n", zcutoff);
+        UD_PRINTF("Invalid value for zcutoff in clip_minor_chargestates: %f. Must be between 0 and 1.\n", zcutoff);
         return;
     }
     // printf("Clipping charge states below %f. Smashing with %f percent.\n", zcutoff, zcutpercent);
@@ -1024,8 +1027,8 @@ static float getfitdatspeedy(float *fitdat, const float *blur, const int lengthm
     float *deltas = NULL;
     deltas = (float *) calloc(lengthmz, sizeof(float));
     if (deltas == NULL) {
-        fprintf(stderr, "Error allocating memory for deltas in getfitdatspeedy.\n");
-        exit(11);
+        UD_EPRINTF("Error allocating memory for deltas in getfitdatspeedy.\n");
+        UD_EXIT(11);
     }
 
     #pragma omp parallel for schedule(auto)
@@ -1233,8 +1236,6 @@ void MakeSparseBlur(const int numclose, char *barr, const int *closezind,
     for (int i = 0; i < lengthmz; i++) {
         for (int j = 0; j < numz; j++) {
             if (barr[index2D(numz, i, j)] == 1) {
-                int num = 0;
-
                 //Reset the threshold if it is zero
                 float mzsig = config.mzsig;
                 if (mzsig == 0) {
@@ -1268,7 +1269,6 @@ void MakeSparseBlur(const int numclose, char *barr, const int *closezind,
                                 closearray[index3D(numz, numclose, i, j, k)] = closeval[k] * mzpeakshape(
                                                                                    point, closepoint, mzsig,
                                                                                    config.psfun);
-                                num += 1;
                             } else {
                                 closeind[index3D(numz, numclose, i, j, k)] = -1;
                                 closearray[index3D(numz, numclose, i, j, k)] = 0;
@@ -1277,7 +1277,6 @@ void MakeSparseBlur(const int numclose, char *barr, const int *closezind,
                         }
                     }
                 }
-                if (num < 2 && config.manualflag == 0) { barr[index2D(numz, i, j)] = 0; }
                 // printf("%d %d \n", i, j);}
             } else {
                 for (int k = 0; k < numclose; k++) {
@@ -1285,6 +1284,28 @@ void MakeSparseBlur(const int numclose, char *barr, const int *closezind,
                     closearray[index3D(numz, numclose, i, j, k)] = 0;
                 }
             }
+        }
+    }
+
+    // Apply pruning in the original grid order after the parallel neighbor search.
+    if (config.manualflag == 0) {
+        const int grid_length = lengthmz * numz;
+        for (int cell = 0; cell < grid_length; cell++) {
+            if (barr[cell] != 1) { continue; }
+
+            const int row = index2D(numclose, cell, 0);
+            int neighbors = 0;
+            for (int k = 0; k < numclose; k++) {
+                const int neighbor = closeind[row + k];
+                if (neighbor == -1) { continue; }
+                if (barr[neighbor] == 1) {
+                    neighbors++;
+                } else {
+                    closeind[row + k] = -1;
+                    closearray[row + k] = 0;
+                }
+            }
+            if (neighbors < 2) { barr[cell] = 0; }
         }
     }
 }
@@ -1330,7 +1351,7 @@ static void MakePeakShape1D(const Config config, Decon *decon, const float *data
         decon->mzdist[indexmod(config.lengthmz, 0, n)] = mzpeakshape(0, (float) n * binsize, mzsig, config.psfun);
         if (makereverse == 1) { decon->rmzdist[indexmod(config.lengthmz, 0, n)] = mzpeakshape((float) n * binsize, 0, mzsig, config.psfun); }
     }
-    if (silent == 0) { printf("\nNotice: Assuming linearized data. \n\n"); }
+    if (silent == 0) { UD_PRINTF("\nNotice: Assuming linearized data. \n\n"); }
 }
 
 
@@ -1374,8 +1395,8 @@ int SetUpPeakShape(Config config, Input inp, Decon *decon, const int silent, con
     decon->starttab = (int *) calloc(config.lengthmz, sizeof(int));
     decon->endtab = (int *) calloc(config.lengthmz, sizeof(int));
     if (decon->starttab == NULL || decon->endtab == NULL) {
-        fprintf(stderr, "Error allocating memory for starttab or endtab in SetUpPeakShape.\n");
-        exit(11);
+        UD_EPRINTF("Error allocating memory for starttab or endtab in SetUpPeakShape.\n");
+        UD_EXIT(11);
     }
 
     int maxlength;
@@ -1388,15 +1409,15 @@ int SetUpPeakShape(Config config, Input inp, Decon *decon, const int silent, con
         int pslen = config.lengthmz;
         if (config.speedyflag == 0) { pslen = config.lengthmz * maxlength; }
         if (verbose == 1) {
-            printf("Maxlength: %d \t Total Size: %zu GB\n", maxlength, pslen * sizeof(float) / 1000000000);
+            UD_PRINTF("Maxlength: %d \t Total Size: %zu GB\n", maxlength, pslen * sizeof(float) / 1000000000);
         }
         decon->mzdist = (float *) calloc(pslen, sizeof(float));
         if (decon->mzdist == NULL) {
-            fprintf(stderr, "Error allocating memory for mzdist in SetUpPeakShape.\n");
-            exit(11);
+            UD_EPRINTF("Error allocating memory for mzdist in SetUpPeakShape.\n");
+            UD_EXIT(11);
         }
         if (pslen * sizeof(float) / 1000000000 > 4) {
-            printf("Danger: Your data may crash the memory. Consider setting the Peak FWHM to 0.\n");
+            UD_PRINTF("Danger: Your data may crash the memory. Consider setting the Peak FWHM to 0.\n");
         }
         int makereverse = 0;
         if (config.mzsig < 0 || config.beta < 0) {
@@ -1404,20 +1425,20 @@ int SetUpPeakShape(Config config, Input inp, Decon *decon, const int silent, con
             decon->rmzdist = (float *) calloc(pslen, sizeof(float));
         } else { decon->rmzdist = (float *) calloc(0, sizeof(float)); }
         if (decon->rmzdist == NULL) {
-            fprintf(stderr, "Error allocating memory for rmzdist in SetUpPeakShape.\n");
-            exit(11);
+            UD_EPRINTF("Error allocating memory for rmzdist in SetUpPeakShape.\n");
+            UD_EXIT(11);
         }
         //Calculates the distance between mz values as a 2D or 3D matrix
 
         if (config.speedyflag == 0) {
-            if (verbose == 1) { printf("Making Peak Shape 2D\n"); }
+            if (verbose == 1) { UD_PRINTF("Making Peak Shape 2D\n"); }
             MakePeakShape2D(config, decon, &inp, makereverse);
         } else {
-            if (verbose == 1) { printf("Making Peak Shape 1D\n"); }
+            if (verbose == 1) { UD_PRINTF("Making Peak Shape 1D\n"); }
             //Calculates peak shape as a 1D list centered at the first element for circular convolutions
             MakePeakShape1D(config, decon, inp.dataMZ, makereverse, silent);
         }
-        if (silent == 0) { printf("mzdist set: %f\t maxlength: %d\n", decon->mzdist[0], maxlength); }
+        if (silent == 0) { UD_PRINTF("mzdist set: %f\t maxlength: %d\n", decon->mzdist[0], maxlength); }
     } else {
         decon->mzdist = (float *) calloc(0, sizeof(float));
         maxlength = 0;
@@ -1505,7 +1526,7 @@ int PrepareBlur(Config config, Input inp, IntraDecon *intra, const int silent) {
 		}
 	}
 
-	if (silent == 0) { printf("Charges blurred: %d  Masses blurred: %d\n", intra->zlength, intra->mlength); }
+	if (silent == 0) { UD_PRINTF("Charges blurred: %d  Masses blurred: %d\n", intra->zlength, intra->mlength); }
 	return 1;
 }
 
@@ -1513,12 +1534,12 @@ void SetUpBlur(Config config, Input inp, IntraDecon *intra, const int silent) {
 	for (int i = 0; i < intra->ln; i++) {
 		if (intra->barr[i] == 1) {
 			if (PrepareBlur(config, inp, intra, silent)) { return; }
-			fprintf(stderr, "Unable to prepare UniDec blur neighborhood\n");
-			exit(11);
+			UD_EPRINTF("Unable to prepare UniDec blur neighborhood\n");
+			UD_EXIT(11);
 		}
 	}
-	printf("ERROR: No points are allowed. Setup is bad\n");
-	exit(10);
+	UD_PRINTF("ERROR: No points are allowed. Setup is bad\n");
+	UD_EXIT(10);
 }
 
 
@@ -1721,8 +1742,8 @@ void SmartTransform(const Config config, Decon *decon, const Input *inp) {
     const int num_blocks = (decon->mlen + block_size - 1) / block_size;
     int *nearest_indices = malloc((size_t)num_blocks * 3 * config.numz * sizeof(int));
     if (nearest_indices == NULL) {
-        fprintf(stderr, "Error allocating SmartTransform index cache.\n");
-        exit(11);
+        UD_EPRINTF("Error allocating SmartTransform index cache.\n");
+        UD_EXIT(11);
     }
 
     #pragma omp parallel for schedule(static)
@@ -1901,8 +1922,8 @@ int integrate_dd(const float *kernel_x, const float *kernel_y, const int kernell
     *kernel_x_new = (float *) calloc(truelen, sizeof(float));
     *kernel_y_new = (float *) calloc(truelen, sizeof(float));
     if (*kernel_x_new == NULL || *kernel_y_new == NULL) {
-        fprintf(stderr, "Error allocating memory for kernel_x_new or kernel_y_new in integrate_dd.\n");
-        exit(11);
+        UD_EPRINTF("Error allocating memory for kernel_x_new or kernel_y_new in integrate_dd.\n");
+        UD_EXIT(11);
     }
 
     if (*kernel_x_new && *kernel_y_new) {
@@ -2144,8 +2165,8 @@ void dd_deconv2(float *kernel_y, const float *data_y, const int length, float *o
 
 void DoubleDecon(const Config *config, Decon *decon) {
     if (decon->massaxis == NULL || decon->massaxisval == NULL) {
-        fprintf(stderr, "Error: Config or Decon struct is NULL in DoubleDecon.\n");
-        exit(1);
+        UD_EPRINTF("Error: Config or Decon struct is NULL in DoubleDecon.\n");
+        UD_EXIT(1);
     }
 
     // Get larger length
@@ -2162,8 +2183,8 @@ void DoubleDecon(const Config *config, Decon *decon) {
     float *kernel_x_init = calloc(true_length, sizeof(float));
     float *kernel_y_init = calloc(true_length, sizeof(float));
     if (kernel_x_init == NULL || kernel_y_init == NULL) {
-        fprintf(stderr, "Error allocating memory for kernel_x_init or kernel_y_init in DoubleDecon.\n");
-        exit(1);
+        UD_EPRINTF("Error allocating memory for kernel_x_init or kernel_y_init in DoubleDecon.\n");
+        UD_EXIT(1);
     }
 
     readfile(config->kernel, kernel_length, kernel_x_init, kernel_y_init);
@@ -2187,8 +2208,8 @@ void DoubleDecon(const Config *config, Decon *decon) {
     float *data_x = calloc(true_length, sizeof(float));
     float *data_y = calloc(true_length, sizeof(float));
     if (data_x == NULL || data_y == NULL) {
-        fprintf(stderr, "Error allocating memory for data_x or data_y in DoubleDecon.\n");
-        exit(1);
+        UD_EPRINTF("Error allocating memory for data_x or data_y in DoubleDecon.\n");
+        UD_EXIT(1);
     }
 
     for (int i = 0; i < data_length; i++) {
@@ -2205,16 +2226,16 @@ void DoubleDecon(const Config *config, Decon *decon) {
     // printf("true length is %d\n", kernel_length2);
     if (kernel_length > 1 && data_length > 1 &&
         (data_x[1] - data_x[0]) > (kernel_x_init[1] - kernel_x_init[0])) {
-        printf("Integrating\n");
+        UD_PRINTF("Integrating\n");
         kernel_length2 = integrate_dd(kernel_x_init, kernel_y_init, kernel_length, data_x,
                                        true_length, &kernel_x, &kernel_y);
     } else if (kernel_length > 1 && data_length > 1 &&
                (data_x[1] - data_x[0]) < (kernel_x_init[1] - kernel_x_init[0])) {
-        printf("Interpolating\n");
+        UD_PRINTF("Interpolating\n");
         kernel_length2 = interpolate_dd(kernel_x_init, kernel_y_init, kernel_length, data_x,
                                         true_length, &kernel_x, &kernel_y);
     } else {
-        printf("Sampling is OK\n");
+        UD_PRINTF("Sampling is OK\n");
         kernel_x = kernel_x_init;
         kernel_y = kernel_y_init;
     }
@@ -2256,8 +2277,8 @@ void DoubleDecon(const Config *config, Decon *decon) {
     // Prepare kernel
     float *real_kernel_y = calloc(true_length, sizeof(float));
     if (real_kernel_y == NULL) {
-        fprintf(stderr, "Error allocating memory for real_kernel_y in DoubleDecon.\n");
-        exit(1);
+        UD_EPRINTF("Error allocating memory for real_kernel_y in DoubleDecon.\n");
+        UD_EXIT(1);
     }
 
     const int part1_length = true_length - max_kernel_i;
@@ -2271,8 +2292,8 @@ void DoubleDecon(const Config *config, Decon *decon) {
     // Run Richardson-Lucy deconvolution
     float *doubledec = calloc(true_length, sizeof(float));
     if (doubledec == NULL) {
-        fprintf(stderr, "Error allocating memory for doubledec in DoubleDecon.\n");
-        exit(1);
+        UD_EPRINTF("Error allocating memory for doubledec in DoubleDecon.\n");
+        UD_EXIT(1);
     }
     dd_deconv2(real_kernel_y, data_y, true_length, doubledec);
 
@@ -2289,8 +2310,8 @@ void DoubleDecon(const Config *config, Decon *decon) {
         decon->massaxis = (float *) calloc(write_length, sizeof(float));
         decon->massaxisval = (float *) calloc(write_length, sizeof(float));
         if (decon->massaxis == NULL || decon->massaxisval == NULL) {
-            fprintf(stderr, "Error: Config or Decon struct is NULL in DoubleDecon.\n");
-            exit(1);
+            UD_EPRINTF("Error: Config or Decon struct is NULL in DoubleDecon.\n");
+            UD_EXIT(1);
         }
     }
 

@@ -10,7 +10,7 @@
 
 
 
-Config ImportConfig(int argc, char * argv[], Config config)
+Config ImportConfig(int argc, char * argv[], Config config, int *collection)
 {
 	//Check for config file.
 	if (argc >= 2)
@@ -18,10 +18,9 @@ Config ImportConfig(int argc, char * argv[], Config config)
 		if (strstr(argv[1], ".hdf5")) {
 			hid_t file_id;
 			config.filetype = 1;
-			/* UniChrom is opt-in for HDF5 files.  A missing dtsig attribute
-			 * must not inherit the nonzero ion-mobility default. */
-			config.dtsig = 0;
 			file_id = H5Fopen(argv[1], H5F_ACC_RDWR, H5P_DEFAULT);
+			if (file_id < 0) { exit(2); }
+			*collection = H5Lexists(file_id, "/ms_dataset", H5P_DEFAULT) > 0;
 			config = mh5LoadConfig(config, file_id);
 			//printf("Using HDF5 mode\n");
 			H5Fclose(file_id);
@@ -57,19 +56,25 @@ int main(int argc, char *argv[])
 		}
 	}
 
+	int collection = 0;
 	Config config;
 	SetDefaultConfig(&config);
 
-	config=ImportConfig(argc, argv, config);
+	config=ImportConfig(argc, argv, config, &collection);
 
 	if (argc > 2)
 	{
 		if (strcmp(argv[2], "-conv") == 0) { conv_main(argc, argv, config); return 0; }
 	}
 
-	if (config.metamode != -2)
+	if (config.netflag == 1 && (collection || config.imflag == 1 || config.cdmsflag != 0)) {
+		fprintf(stderr, "netflag 1 supports single MS spectra only.\n");
+		return 60;
+	}
+
+	if (collection)
 	{
-		if (config.dtsig > 0) {
+		if (config.chromsig > 0 && isfinite(config.chromsig)) {
 			const char* command = argc > 2 ? argv[2] : NULL;
 			if (command != NULL &&
 				(strcmp(command, "-proc") == 0 || strcmp(command, "-extract") == 0 ||
@@ -105,7 +110,7 @@ int main(int argc, char *argv[])
 				fprintf(stderr, "UniChrom charge extraction requires charge-resolved outputs, which are not yet available.\n");
 				return 12;
 			}
-			printf("UniChrom Run: %d\n", config.metamode);
+			printf("UniChrom Run\n");
 			result = run_chromatogram(argc, argv, config);
 			if (result == 0 && command != NULL &&
 				(strcmp(command, "-all") == 0 || strcmp(command, "-newgrids") == 0)) {
@@ -113,7 +118,7 @@ int main(int argc, char *argv[])
 				result = run_metaunidec(argc, argv, config);
 			}
 		} else {
-			printf("MetaUniDec Run: %d\n", config.metamode);
+			printf("MetaUniDec Run\n");
 			result = run_metaunidec(argc, argv, config);
 		}
 		return result;

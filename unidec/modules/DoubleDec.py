@@ -177,12 +177,6 @@ class DoubleDec:
         plt.imshow(self.extracts)
         plt.show()
 
-    def waplot(self):
-        plt.plot(self.nm1, self.m2array)
-        plt.plot(self.nm2, self.m1array)
-        plt.show()
-
-
 if __name__ == "__main__":
     directory = "D:\\Data\\rhodopsin"
 

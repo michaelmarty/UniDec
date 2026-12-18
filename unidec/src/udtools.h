@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
+#include "udcompat.h"
 
 
 
@@ -70,15 +71,15 @@ float LinearInterpolatePosition(const float x1, const float x2, const float x);
 float CubicInterpolate(const float y0, const float y1, const float y2, const float y3, const float mu);
 
 
-inline int index2D(const int ncols, const int r, const int c) {
+static inline int index2D(const int ncols, const int r, const int c) {
     return r * ncols + c;
 }
 
-inline int indexmod(const int length, const int r, const int c) {
+static inline int indexmod(const int length, const int r, const int c) {
     return mod((c - r), length);
 }
 
-inline int index3D(const int ncols, const int nrows, const int r, const int c, const int d) {
+static inline int index3D(const int ncols, const int nrows, const int r, const int c, const int d) {
     return r * ncols * nrows + c * nrows + d;
 }
 
@@ -87,7 +88,7 @@ static int index4D(const int *size, const int r, const int c, const int d, const
     return r*size[1] * size[2] * size[3] + c*size[2] * size[3] + d*size[3] + f;
 }
 
-inline int fixk(int k, const int lengthmz) {
+static inline int fixk(int k, const int lengthmz) {
     k = abs(k);
     if (k >= lengthmz) { k = 2 * lengthmz - k - 2; }
     //if (k < 0) { k = 0; }

@@ -180,7 +180,7 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
                 float tempccs = 0;
                 if (config.twaveflag == 0) {
                     tempccs = calcCCS(masstab[index2D(size[2], i, k)], ztab[k], dtext[j], ccsconst, config.hmass,
-                                      config.to, ccsconsttype);
+                                      config.tnaught, ccsconsttype);
                 } else if (config.twaveflag == 1) {
                     tempccs = calcCCSTwaveLog(masstab[index2D(size[2], i, k)], ztab[k], dtext[j], config.tcal1,
                                               config.tcal2, config.hmass, config.edc);
@@ -275,7 +275,7 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
                             if (config.twaveflag ==
                                 0) {
                                 point2 =
-                                        calcDt(point, ztab[k] + closezind[n], ccspt, ccsconst, config.hmass, config.to,
+                                        calcDt(point, ztab[k] + closezind[n], ccspt, ccsconst, config.hmass, config.tnaught,
                                                ccsconsttype);
                             } else if (config.twaveflag ==
                                        1) {
@@ -472,7 +472,7 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
 
                     if (config.twaveflag ==
                         0) {
-                        tempdt = calcDt(tempmass, ztab[k], tempccs, ccsconst, config.hmass, config.to, ccsconsttype);
+                        tempdt = calcDt(tempmass, ztab[k], tempccs, ccsconst, config.hmass, config.tnaught, ccsconsttype);
                     } else if (config.twaveflag ==
                                1) {
                         tempdt =

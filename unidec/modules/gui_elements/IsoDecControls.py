@@ -1,8 +1,24 @@
+from operator import index
+
 import wx
 import wx.lib.agw.foldpanelbar as fpb
+from unidec.modules.gui_elements.fold_panels import add_section_content, caption_style
 import unidec.tools as ud
 import time
 import wx.lib.scrolledpanel as scrolled
+from unidec.modules.gui_elements.parameter_controls import (
+    ColormapControls, NumericParameterCtrl, add_checkbox_control, add_choice_control, add_numeric_control,
+    apply_adduct_polarity, save_parameter_controls,
+)
+from unidec.modules.isodec_config import IsoDecConfig
+from unidec.modules.unidec_parameters import PEAK_THRESHOLD_SPEC
+
+
+_ISODEC_SPECS = {spec.attribute: spec for spec in IsoDecConfig.parameters}
+
+
+def _flag_is_one(value):
+    return bool(value == 1)
 
 
 class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
@@ -14,6 +30,8 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
         self.pres = pres
         self.backgroundchoices = self.config.backgroundchoices
         self.update_flag = True
+        self.controls = []
+        self.isodec_controls = []
 
         # ..........................
         #
@@ -34,41 +52,23 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
         size1 = wx.Size(75, -1)
         self.foldpanels = fpb.FoldPanelBar(self.scrolledpanel, -1, size=(250, 800), agwStyle=fpb.FPB_VERTICAL)
         self.foldpanels.Freeze()
-        style1 = fpb.CaptionBarStyle()
-        style1b = fpb.CaptionBarStyle()
-        style1c = fpb.CaptionBarStyle()
-        style2 = fpb.CaptionBarStyle()
-        style2b = fpb.CaptionBarStyle()
-        style3 = fpb.CaptionBarStyle()
-        style3b = fpb.CaptionBarStyle()
-
         bright = 150
         bright2 = 200
-        style1.SetFirstColour(wx.Colour(bright, bright, 255))
-        style1b.SetFirstColour(wx.Colour(bright2, bright2, 255))
-        style1c.SetFirstColour(wx.Colour(bright2, 255, bright2))
-        style2.SetFirstColour(wx.Colour(255, 255, bright))
-        style2b.SetFirstColour(wx.Colour(255, 255, bright2))
-        style3.SetFirstColour(wx.Colour(255, bright, bright))
-        style3b.SetFirstColour(wx.Colour(255, bright2, bright2))
-
-        bright3 = 255
-        bright4 = 255
-        style1.SetSecondColour(wx.Colour(bright3, bright3, 255))
-        style1b.SetSecondColour(wx.Colour(bright4, bright4, 255))
-        style1c.SetSecondColour(wx.Colour(bright4, 255, bright4))
-        style2.SetSecondColour(wx.Colour(255, 255, bright3))
-        style2b.SetSecondColour(wx.Colour(255, 255, bright4))
-        style3.SetSecondColour(wx.Colour(255, bright3, bright3))
-        style3b.SetSecondColour(wx.Colour(255, bright4, bright4))
+        style1 = caption_style((bright, bright, 255))
+        style1b = caption_style((bright2, bright2, 255))
+        style1c = caption_style((bright2, 255, bright2))
+        style2 = caption_style((255, 255, bright))
+        style2b = caption_style((255, 255, bright2))
+        style3 = caption_style((255, bright, bright))
+        style3b = caption_style((255, bright2, bright2))
 
         # Panel to set the data prep controls
         foldpanel1 = self.foldpanels.AddFoldPanel(caption="Data Processing", collapsed=False, cbstyle=style1)
         panel1 = wx.Panel(foldpanel1, -1)
         sizercontrol1 = wx.GridBagSizer(wx.VERTICAL)
 
-        self.ctlminmz = wx.TextCtrl(panel1, value="", size=wx.Size(50, -1))
-        self.ctlmaxmz = wx.TextCtrl(panel1, value="", size=wx.Size(60, -1))
+        self.ctlminmz = NumericParameterCtrl(panel1, "minmz", wx.Size(50, -1))
+        self.ctlmaxmz = NumericParameterCtrl(panel1, "maxmz", wx.Size(60, -1))
         mzrange = wx.BoxSizer(wx.HORIZONTAL)
         mzrange.Add(wx.StaticText(panel1, label="m/z: "), 0, wx.ALIGN_CENTER_VERTICAL)
         mzrange.Add(self.ctlminmz)
@@ -81,8 +81,6 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
         i = 0
         sizercontrol1.Add(mzrange, (i, 0), span=(1, 5))
         i += 1
-        self.ctlminmz.SetToolTip(wx.ToolTip("Set minimum m/z of data"))
-        self.ctlmaxmz.SetToolTip(wx.ToolTip("Set maximum m/z of data"))
         self.fullbutton.SetToolTip(wx.ToolTip("Set m/z range to full data range"))
 
         # self.ctlbackcheck = wx.CheckBox(panel1, label="Use Background Subtraction", style=wx.CHK_3STATE)
@@ -91,7 +89,7 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
         # i += 1
         # self.ctlbackcheck.SetToolTip(wx.ToolTip("Select to use background subtraction"))
 
-        self.ctlcentroided = wx.CheckBox(panel1, label="Data is Centroided")
+        self.ctlcentroided = add_checkbox_control(self.controls, panel1, "centroided", "Data is Centroided")
         sizercontrol1.Add(self.ctlcentroided, (i, 0), span=(1, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
         self.ctlcentroided.SetToolTip(wx.ToolTip("Select if data is already centroided"))
@@ -105,8 +103,7 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
 
         panel1.SetSizer(sizercontrol1)
         sizercontrol1.Fit(panel1)
-        self.foldpanels.AddFoldPanelWindow(foldpanel1, panel1, fpb.FPB_ALIGN_WIDTH)
-        self.foldpanels.AddFoldPanelWindow(foldpanel1, wx.StaticText(foldpanel1, -1, " "), fpb.FPB_ALIGN_WIDTH)
+        add_section_content(self.foldpanels, foldpanel1, panel1)
 
         # Panel for Additional Data Processing Parameters
         foldpanel1b = self.foldpanels.AddFoldPanel(caption="Additional Data Processing Parameters", collapsed=True,
@@ -116,34 +113,34 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
         i = 0
 
 
-        self.ctlbuff = wx.TextCtrl(panel1b, value="", size=size1)
+        self.ctlbuff = add_numeric_control(
+            self.isodec_controls, panel1b, _ISODEC_SPECS["background_subtraction"], size1,
+            tooltip="Background subtraction parameters. Width of smoothed background"
+        )
         gbox1b.Add(wx.StaticText(panel1b, label="Background Subtraction: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         gbox1b.Add(self.ctlbuff, (i, 1))
         i += 1
-        self.ctlbuff.SetToolTip(wx.ToolTip(
-            "Background subtraction parameters. Width of smoothed background"))
 
-        self.ctlintthresh = wx.TextCtrl(panel1b, value="", size=size1)
+        self.ctlintthresh = add_numeric_control(
+            self.controls, panel1b, "intthresh", size1,
+            tooltip="Set intensity threshold. Data points below threshold are excluded from deconvolution."
+        )
         gbox1b.Add(self.ctlintthresh, (i, 1), span=(1, 1))
         gbox1b.Add(wx.StaticText(panel1b, label="Intensity Threshold: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
         self.ctlintthresh.SetToolTip(
             wx.ToolTip("Set intensity threshold. Data points below threshold are excluded from deconvolution."))
 
-        self.ctldatareductionpercent = wx.TextCtrl(panel1b, value="", size=size1)
+        self.ctldatareductionpercent = add_numeric_control(self.controls, panel1b, "reductionpercent", size1)
         gbox1b.Add(self.ctldatareductionpercent, (i, 1), span=(1, 1))
         gbox1b.Add(wx.StaticText(panel1b, label="Data Reduction (%): "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
-        self.ctldatareductionpercent.SetToolTip(wx.ToolTip("Reduces the amount of data by removing everything"
-                                                           " below a threshold.\nSets the threshold to fit the "
-                                                           "percentage of data to remove."))
 
-        self.ctldatanorm = wx.CheckBox(panel1b, label="Normalize Data")
+        self.ctldatanorm = add_checkbox_control(self.controls, panel1b, "datanorm", "Normalize Data")
         self.ctldatanorm.SetValue(True)
         gbox1b.Add(self.ctldatanorm, (i, 0), span=(1, 2))
         i += 1
         gbox1b.Add(wx.StaticText(panel1b, label=" "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
-        self.ctldatanorm.SetToolTip(wx.ToolTip("Normalize Data and Results"))
 
         panel1b.SetSizer(gbox1b)
         gbox1b.Fit(panel1b)
@@ -156,12 +153,11 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
         panel2 = wx.Panel(foldpanel2, -1)
         sizercontrol2 = wx.GridBagSizer(wx.VERTICAL)
 
-        self.ctlmassbins = wx.TextCtrl(panel2, value="", size=size1)
+        self.ctlmassbins = add_numeric_control(self.controls, panel2, "massbins", size1)
         sizercontrol2.Add(self.ctlmassbins, (i, 1), span=(1, 2))
         sizercontrol2.Add(wx.StaticText(panel2, label="Mass Bin Size (Da): "), (i, 0),
                           flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
-        self.ctlmassbins.SetToolTip(wx.ToolTip("Sets the resolution of the zero-charge mass spectrum"))
 
         self.rununidec = wx.Button(panel2, -1, "Run IsoDec")
         self.parent.Bind(wx.EVT_BUTTON, self.pres.on_unidec_button, self.rununidec)
@@ -172,13 +168,17 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
         sizercontrol2.Add(wx.StaticText(panel2, label="Export type(s): "), (i, 0))
         i += 1
 
-        self.ctlexportmsalign = wx.CheckBox(panel2, label=".msalign")
+        self.ctlexportmsalign = add_checkbox_control(
+            self.isodec_controls, panel2, _ISODEC_SPECS["write_msalign"], ".msalign", load_type=_flag_is_one
+        )
         sizercontrol2.Add(self.ctlexportmsalign, (i, 0), span=(1, 1))
         self.ctlexportmsalign.SetToolTip(wx.ToolTip("Export the results to msalign format\n"
                                                     "Will be saved in unidecfilesfolder\n"
                                                     "To open, select Advanced > Open Saved File Directory"))
 
-        self.ctlexporttsv = wx.CheckBox(panel2, label=".tsv")
+        self.ctlexporttsv = add_checkbox_control(
+            self.isodec_controls, panel2, _ISODEC_SPECS["write_tsv"], ".tsv", load_type=_flag_is_one
+        )
         sizercontrol2.Add(self.ctlexporttsv, (i, 1), span=(1, 1))
         i += 1
         self.ctlexporttsv.SetToolTip(wx.ToolTip("Export the results to TSV format\n"
@@ -188,14 +188,20 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
         sizercontrol2.Add(wx.StaticText(panel2, label="Additional Export Options:"), (i,0))
         i+=1
 
-        self.ctlreportmultiplemonos = wx.CheckBox(panel2, label="Report Multiple Monoisotopic Masses?")
+        self.ctlreportmultiplemonos = add_checkbox_control(
+            self.isodec_controls, panel2, _ISODEC_SPECS["report_multiple_monoisos"],
+            "Report Multiple Monoisotopic Masses?", load_type=_flag_is_one
+        )
         sizercontrol2.Add(self.ctlreportmultiplemonos, (i,0), span=(1,2))
 
         self.ctlreportmultiplemonos.SetToolTip(wx.ToolTip("If checked, all monoisotopics passing filtering\n"
                                                           "criteria will be written to selected output types."))
         i+=1
 
-        self.ctlwrite_noprec_scans = wx.CheckBox(panel2, label="Write Scans without Precursors?")
+        self.ctlwrite_noprec_scans = add_checkbox_control(
+            self.isodec_controls, panel2, _ISODEC_SPECS["write_scans_without_precs"],
+            "Write Scans without Precursors?", load_type=_flag_is_one
+        )
         sizercontrol2.Add(self.ctlwrite_noprec_scans, (i,0), span=(1,2))
         self.ctlwrite_noprec_scans.SetToolTip(wx.ToolTip("If checked, scans without precursors\n"
                                                          "will be written to MsAlign.\n"
@@ -204,8 +210,7 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
 
         panel2.SetSizer(sizercontrol2)
         sizercontrol2.Fit(panel2)
-        self.foldpanels.AddFoldPanelWindow(foldpanel2, panel2, fpb.FPB_ALIGN_WIDTH)
-        self.foldpanels.AddFoldPanelWindow(foldpanel2, wx.StaticText(foldpanel2, -1, " "), fpb.FPB_ALIGN_WIDTH)
+        add_section_content(self.foldpanels, foldpanel2, panel2)
 
         # Panel for Additional Restraints
         foldpanel2b = self.foldpanels.AddFoldPanel(caption="Additional Deconvolution Parameters", collapsed=True,
@@ -216,46 +221,57 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
         i = 0
 
         # Ctrl for css_thresh
-        self.ctlccsthresh = wx.TextCtrl(panel2b, value="", size=size1)
+        self.ctlccsthresh = add_numeric_control(
+            self.isodec_controls, panel2b, _ISODEC_SPECS["css_thresh"], size1,
+            tooltip="Cosine score threshold for deconvolution"
+        )
         gbox2b.Add(self.ctlccsthresh, (i, 1))
         gbox2b.Add(wx.StaticText(panel2b, label="Cosine Score Threshold: "), (i, 0),
                    flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
-        self.ctlccsthresh.SetToolTip(wx.ToolTip("Cosine score threshold for deconvolution"))
 
         # Ctrl for matchtol
-        self.ctlmatchtol = wx.TextCtrl(panel2b, value="", size=size1)
+        self.ctlmatchtol = add_numeric_control(
+            self.isodec_controls, panel2b, _ISODEC_SPECS["matchtol"], size1,
+            tooltip="Match tolerance for deconvolution in ppm"
+        )
         gbox2b.Add(self.ctlmatchtol, (i, 1))
         gbox2b.Add(wx.StaticText(panel2b, label="Match Tolerance (ppm): "), (i, 0),
                    flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
-        self.ctlmatchtol.SetToolTip(wx.ToolTip("Match tolerance for deconvolution in ppm"))
 
-        self.ctlnumit = wx.TextCtrl(panel2b, value='', size=size1)
+        self.ctlnumit = add_numeric_control(
+            self.isodec_controls, panel2b, _ISODEC_SPECS["knockdown_rounds"], size1,
+            tooltip="Number of knockdown rounds used in deconvolution",
+            display_type=int
+        )
         gbox2b.Add(wx.StaticText(panel2b, label='Knockdown Rounds: '), (i, 0),
                    flag=wx.ALIGN_CENTER_VERTICAL)
         gbox2b.Add(self.ctlnumit, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
-        self.ctlnumit.SetToolTip(wx.ToolTip("Number of knockdown rounds used in deconvolution"))
 
         # Ctrl for maxshift
-        self.ctlmaxshift = wx.TextCtrl(panel2b, value="", size=size1)
+        self.ctlmaxshift = add_numeric_control(
+            self.isodec_controls, panel2b, _ISODEC_SPECS["maxshift"], size1,
+            tooltip="Maximum monoisotopic shift for deconvolution",
+            display_type=int
+        )
         gbox2b.Add(self.ctlmaxshift, (i, 1))
         gbox2b.Add(wx.StaticText(panel2b, label="Max Monoisotopic Shift (#): "), (i, 0),
                    flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
-        self.ctlmaxshift.SetToolTip(wx.ToolTip("Maximum monoisotopic shift for deconvolution"))
 
-        self.ctladductmass = wx.TextCtrl(panel2b, value='', size=size1)
+        self.ctladductmass = add_numeric_control(self.isodec_controls, panel2b, "adductmass", size1)
         gbox2b.Add(self.ctladductmass, (i, 1), span=(1, 1))
         gbox2b.Add(wx.StaticText(panel2b, label="Adduct Mass (Da): "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
-        self.ctladductmass.SetToolTip(wx.ToolTip("Mass of charge carrying adduct;\ntypically the mass of a proton"))
 
         self.ctlnegmode = wx.CheckBox(panel2b, label="Negative Mode")
         gbox2b.Add(self.ctlnegmode, (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         self.parent.Bind(wx.EVT_CHECKBOX, self.export_gui_to_config, self.ctlnegmode)
-        self.ctlavgpeakmasses = wx.CheckBox(panel2b, label="Average Mass")
+        self.ctlavgpeakmasses = add_checkbox_control(
+            self.isodec_controls, panel2b, _ISODEC_SPECS["avgpeakmasses"], "Average Mass", load_type=index
+        )
         gbox2b.Add(self.ctlavgpeakmasses, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         self.parent.Bind(wx.EVT_CHECKBOX, self.export_gui_to_config, self.ctlavgpeakmasses)
 
@@ -281,7 +297,10 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
         i += 1
 
         # Ctrl for data encoding threshold
-        self.ctlencodingthresh = wx.TextCtrl(panel2b, value="", size=size1)
+        self.ctlencodingthresh = add_numeric_control(
+            self.isodec_controls, panel2b, _ISODEC_SPECS["datathreshold"], size1,
+            tooltip="Data encoding threshold for deconvolution. Relative intensities below this will not be encoded."
+        )
         gbox2b.Add(self.ctlencodingthresh, (i, 1))
         gbox2b.Add(wx.StaticText(panel2b, label="Data Encoding Threshold: "), (i, 0),
                    flag=wx.ALIGN_CENTER_VERTICAL)
@@ -290,8 +309,14 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
                                                      "Relative intensities below this will not be encoded."))
 
         # Ctrl for mzwindow around peaks
-        self.ctlmzwindowlb = wx.TextCtrl(panel2b, value="", size=size1)
-        self.ctlmzwindowub = wx.TextCtrl(panel2b, value="", size=size1)
+        self.ctlmzwindowlb = add_numeric_control(
+            self.controls, panel2b, "integratelb", size1,
+            tooltip="Lower m/z for range below peak to be encoded for prediction."
+        )
+        self.ctlmzwindowub = add_numeric_control(
+            self.controls, panel2b, "integrateub", size1,
+            tooltip="Upper m/z for range above peak to be encoded for prediction."
+        )
 
         gbox2b.Add(self.ctlmzwindowlb, (i, 1))
         gbox2b.Add(wx.StaticText(panel2b, label="m/z Window Lower (Th): "), (i, 0),
@@ -301,11 +326,16 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
         gbox2b.Add(wx.StaticText(panel2b, label="m/z Window Upper (Th): "), (i, 0),
                    flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
-        self.ctlmzwindowlb.SetToolTip(wx.ToolTip("Lower m/z for range below peak to be encoded for prediction."))
-        self.ctlmzwindowub.SetToolTip(wx.ToolTip("Upper m/z for range above peak to be encoded for prediction."))
 
-        self.ctlwindow = wx.TextCtrl(panel2b, value="", size=size1)
-        self.ctlthresh = wx.TextCtrl(panel2b, value="", size=size1)
+        self.ctlwindow = add_numeric_control(
+            self.isodec_controls, panel2b, _ISODEC_SPECS["peakwindow"], size1,
+            tooltip="Peak detection window. Peak must be maximum in a +/- number of data points. Integer.",
+            display_type=int, parser=int
+        )
+        self.ctlthresh = add_numeric_control(
+            self.isodec_controls, panel2b, _ISODEC_SPECS["peakthresh"], size1,
+            tooltip=PEAK_THRESHOLD_SPEC.tooltip
+        )
         gbox2b.Add(self.ctlwindow, (i, 1))
         gbox2b.Add(wx.StaticText(panel2b, label="Peak Detection Window (#): "), (i, 0),
                    flag=wx.ALIGN_CENTER_VERTICAL)
@@ -315,24 +345,23 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
                    flag=wx.ALIGN_CENTER_VERTICAL)
         self.ctlwindow.SetToolTip(
             wx.ToolTip("Peak detection window. Peak must be maximum in a +/- number of data points. Integer."))
-        self.ctlthresh.SetToolTip(wx.ToolTip(
-            "Peak detection threshold. Peak's intensity must be great than threshold times maximum mass intensity."))
 
         i += 1
         # Check box for Minus 1 as Zero
-        self.ctlminusone = wx.CheckBox(panel2b, label="-1 as 0")
+        self.ctlminusone = add_checkbox_control(
+            self.isodec_controls, panel2b, _ISODEC_SPECS["minusoneaszero"], "-1 as 0", load_type=index
+        )
         gbox2b.Add(self.ctlminusone, (i, 0), span=(1, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         self.ctlminusone.SetToolTip(wx.ToolTip("Set to treat the -1 isotope position as 0 in the matching score.\n Helps avoid unwanted shifts on small things"))
 
         # Check box for Verbose
-        self.ctlverbose = wx.CheckBox(panel2b, label="Verbose")
+        self.ctlverbose = add_checkbox_control(self.controls, panel2b, "verbose", "Verbose", load_type=index)
         gbox2b.Add(self.ctlverbose, (i, 1), span=(1, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         self.ctlverbose.SetToolTip(wx.ToolTip("Set to print verbose output during deconvolution.\n"))
 
         panel2b.SetSizer(gbox2b)
         gbox2b.Fit(panel2b)
-        self.foldpanels.AddFoldPanelWindow(foldpanel2b, panel2b, fpb.FPB_ALIGN_WIDTH)
-        self.foldpanels.AddFoldPanelWindow(foldpanel2b, wx.StaticText(foldpanel2b, -1, " "), fpb.FPB_ALIGN_WIDTH)
+        add_section_content(self.foldpanels, foldpanel2b, panel2b)
 
         # Panel for Peak Selection and Plotting
         foldpanel3 = self.foldpanels.AddFoldPanel(caption="Peak Selection and Plotting", collapsed=False,
@@ -341,11 +370,8 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
 
         sizercontrol3 = wx.GridBagSizer(wx.VERTICAL)
 
-        self.ctlnorm = wx.RadioBox(panel3, label="Peak Normalization", choices=["None", "Max", "Total"])
+        self.ctlnorm = add_choice_control(self.controls, panel3, "peaknorm", "Peak Normalization")
         sizercontrol3.Add(self.ctlnorm, (0, 0), span=(1, 2), flag=wx.EXPAND)
-        self.ctlnorm.SetToolTip(wx.ToolTip(
-            "Sets normalization of mass data.\nMaximum will normalize so that the maximum value is %100."
-            "\nTotal will normalize so that the sum of all peaks is %100"))
 
         self.plotbutton2 = wx.Button(panel3, -1, "Plot Peaks")
         self.parent.Bind(wx.EVT_BUTTON, self.pres.on_plot_peaks, self.plotbutton2)
@@ -360,8 +386,7 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
 
         panel3.SetSizer(sizercontrol3)
         sizercontrol3.Fit(panel3)
-        self.foldpanels.AddFoldPanelWindow(foldpanel3, panel3, fpb.FPB_ALIGN_WIDTH)
-        self.foldpanels.AddFoldPanelWindow(foldpanel3, wx.StaticText(foldpanel3, -1, " "), fpb.FPB_ALIGN_WIDTH)
+        add_section_content(self.foldpanels, foldpanel3, panel3)
 
         # Plotting Parameters
         foldpanel3b = self.foldpanels.AddFoldPanel(caption="Additional Plotting Parameters", collapsed=True,
@@ -374,15 +399,14 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
         self.ctlpeakcm = wx.ComboBox(panel3b, wx.ID_ANY, style=wx.CB_READONLY)
         self.ctlpeakcm.Bind(wx.EVT_MOUSEWHEEL, self.on_mousewheel)
         self.ctlpeakcm.AppendItems(self.config.cmaps)
-        self.ctlpeakcm.SetToolTip(wx.ToolTip("Set the color function for the peaks"))
+        self.controls.append(ColormapControls(((self.ctlpeakcm, "peakcmap", "cmaps"),)))
 
         gbox3b.Add(self.ctlpeakcm, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         gbox3b.Add(wx.StaticText(panel3b, label='Peaks Color Map: '), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
-        self.ctlpublicationmode = wx.CheckBox(panel3b, label="Publication Mode")
+        self.ctlpublicationmode = add_checkbox_control(self.controls, panel3b, "publicationmode", "Publication Mode", load_type=index)
         gbox3b.Add(self.ctlpublicationmode, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
-        self.ctlpublicationmode.SetToolTip(wx.ToolTip("Set plots to look good for publication rather than utility"))
 
         self.replotbutton = wx.Button(panel3b, -1, "Replot")
         self.parent.Bind(wx.EVT_BUTTON, self.pres.on_replot, self.replotbutton)
@@ -391,8 +415,7 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
 
         panel3b.SetSizer(gbox3b)
         gbox3b.Fit(panel3b)
-        self.foldpanels.AddFoldPanelWindow(foldpanel3b, panel3b, fpb.FPB_ALIGN_WIDTH)
-        self.foldpanels.AddFoldPanelWindow(foldpanel3b, wx.StaticText(foldpanel3b, -1, " "), fpb.FPB_ALIGN_WIDTH)
+        add_section_content(self.foldpanels, foldpanel3b, panel3b)
 
         foldpanel4 = self.foldpanels.AddFoldPanel(caption="Sequence Matching", collapsed=False, cbstyle=style1c)
         panel4 = wx.Panel(foldpanel4, -1)
@@ -460,75 +483,23 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
         self.Freeze()
         self.update_flag = False
         if self.config.batchflag == 0:
-            self.ctlcentroided.SetValue(bool(self.config.centroided))
-            self.ctlmassbins.SetValue(str(self.config.massbins))
-            self.ctlnorm.SetSelection(int(self.config.peaknorm))
-            self.ctlbuff.SetValue(str(self.config.idconfig.background_subtraction))
-            self.ctlwindow.SetValue(str(int(self.config.idconfig.peakwindow)))
-            self.ctlthresh.SetValue(str(self.config.idconfig.peakthresh))
-            self.ctlintthresh.SetValue(str(self.config.intthresh))
-            self.ctladductmass.SetValue(str(self.config.adductmass))
-            self.ctlnumit.SetValue(str(int(self.config.idconfig.knockdown_rounds)))
-            self.ctldatareductionpercent.SetValue(str(self.config.reductionpercent))
-            self.ctldatanorm.SetValue(bool(self.config.datanorm))
-            self.ctlpublicationmode.SetValue(self.config.publicationmode)
-            self.ctlavgpeakmasses.SetValue(self.config.idconfig.avgpeakmasses)
+            for control in self.controls:
+                control.load(self.config)
+            for control in self.isodec_controls:
+                control.load(self.config.idconfig)
             self.ctltypelist.SetValue(str(self.ctltypelist.GetValue()))
-
-            # Decon params
-            self.ctlmatchtol.SetValue(str(self.config.idconfig.matchtol))
-            self.ctlmaxshift.SetValue(str(int(self.config.idconfig.maxshift)))
-            self.ctlencodingthresh.SetValue(str(self.config.idconfig.datathreshold))
-            self.ctlccsthresh.SetValue(str(self.config.idconfig.css_thresh))
-            self.ctlmzwindowlb.SetValue("" if self.config.integratelb is None else str(self.config.integratelb))
-            self.ctlmzwindowub.SetValue("" if self.config.integrateub is None else str(self.config.integrateub))
-            self.ctlminusone.SetValue(self.config.idconfig.minusoneaszero)
-            self.ctlverbose.SetValue(self.config.verbose)
 
             if self.config.idconfig.phaseres == 4:
                 self.ctlphaseres.SetSelection(0)
             else:
                 self.ctlphaseres.SetSelection(1)
-            # Relating msalign export to the config.idconfig.write_msalign parameter
-            if self.config.idconfig.write_msalign == 1:
-                self.ctlexportmsalign.SetValue(True)
-            else:
-                self.ctlexportmsalign.SetValue(False)
 
-            if self.config.idconfig.report_multiple_monoisos == 1:
-                self.ctlreportmultiplemonos.SetValue(True)
-            else:
-                self.ctlreportmultiplemonos.SetValue(False)
-
-            if self.config.idconfig.write_scans_without_precs == 1:
-                self.ctlwrite_noprec_scans.SetValue(True)
-            else:
-                self.ctlwrite_noprec_scans.SetValue(False)
-
-            # Relating tsv export to the config.idconfig.write_tsv
-            if self.config.idconfig.write_tsv == 1:
-                self.ctlexporttsv.SetValue(True)
-            else:
-                self.ctlexporttsv.SetValue(False)
-
-            if self.config.adductmass < 0:
-                self.ctlnegmode.SetValue(True)
-            else:
-                self.ctlnegmode.SetValue(False)
-
-            try:
-                self.ctlpeakcm.SetSelection(self.config.cmaps.index(self.config.peakcmap))
-            except ValueError:
-                print("Could not find the specified color map. Try upgrading to the latest version of matplotlib.")
-                import matplotlib
-                print("Current version:", matplotlib.__version__)
-                # Revert to the defaults
-                self.ctlpeakcm.SetSelection(self.config.cmaps.index("rainbow"))
+            self.ctlnegmode.SetValue(bool(self.config.idconfig.adductmass < 0))
 
         # If the batchflag is not 1, it will import the data range as well
         if self.config.batchflag != 1:
-            self.ctlminmz.SetValue(str(self.config.minmz))
-            self.ctlmaxmz.SetValue(str(self.config.maxmz))
+            self.ctlminmz.load(self.config)
+            self.ctlmaxmz.load(self.config)
 
         self.Thaw()
 
@@ -537,67 +508,17 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
         Exports parameters from the GUI to the config object.
         :return: None
         """
-        self.config.centroided = ud.string_to_int(self.ctlcentroided.GetValue())
-        self.config.minmz = ud.string_to_value(self.ctlminmz.GetValue())
-        self.config.maxmz = ud.string_to_value(self.ctlmaxmz.GetValue())
-        self.config.idconfig.background_subtraction = ud.string_to_value(self.ctlbuff.GetValue())
-        self.config.intthresh = ud.string_to_value(self.ctlintthresh.GetValue())
-        self.config.massbins = ud.string_to_value(self.ctlmassbins.GetValue())
-        self.config.peaknorm = self.ctlnorm.GetSelection()
-        self.config.idconfig.peakwindow = ud.string_to_int(self.ctlwindow.GetValue())
-        self.config.idconfig.peakthresh = ud.string_to_value(self.ctlthresh.GetValue())
-        self.config.adductmass = ud.string_to_value(self.ctladductmass.GetValue())
-        self.config.idconfig.knockdown_rounds = ud.string_to_int(self.ctlnumit.GetValue())
-        self.config.reductionpercent = ud.string_to_value(self.ctldatareductionpercent.GetValue())
-        # self.config.isotopemode = int(self.ctlisotopemode.GetSelection())
-        self.config.datanorm = int(self.ctldatanorm.GetValue())
-        self.config.publicationmode = int(self.ctlpublicationmode.GetValue())
-        # These flags are bound to the 2 export type checkboxes in the isodec gui
-        self.config.idconfig.write_msalign = int(self.ctlexportmsalign.GetValue())
-        self.config.idconfig.write_tsv = int(self.ctlexporttsv.GetValue())
-
-        #These flags are bound to the export multiple monoisos and write scans without precursors checkboxes
-        self.config.idconfig.report_multiple_monoisos = int(self.ctlreportmultiplemonos.GetValue())
-        self.config.idconfig.write_scans_without_precs = int(self.ctlwrite_noprec_scans.GetValue())
-        self.config.idconfig.minusoneaszero = int(self.ctlminusone.GetValue())
-        self.config.verbose = int(self.ctlverbose.GetValue())
-
-
-        self.config.idconfig.avgpeakmasses = int(self.ctlavgpeakmasses.GetValue())
-        # pull integratelb and integrateub from mzwindowlb and mzwindowub
-        self.config.integratelb = ud.string_to_optional_float(self.ctlmzwindowlb.GetValue())
-        self.config.integrateub = ud.string_to_optional_float(self.ctlmzwindowub.GetValue())
-        # matchtol goes to idconfig.matchtol
-        self.config.idconfig.matchtol = ud.string_to_value(self.ctlmatchtol.GetValue())
-        # Maxshift goes to idconfig.maxshift
-        self.config.idconfig.maxshift = ud.string_to_int(self.ctlmaxshift.GetValue())
-        # Encoding threshold goes to idconfig.datathreshold
-        self.config.idconfig.datathreshold = ud.string_to_value(self.ctlencodingthresh.GetValue())
-        # CSS threshold goes to idconfig.css_thresh
-        self.config.idconfig.css_thresh = ud.string_to_value(self.ctlccsthresh.GetValue())
+        save_parameter_controls(
+            (self.config, (*self.controls, self.ctlminmz, self.ctlmaxmz)),
+            (self.config.idconfig, self.isodec_controls),
+        )
         self.config.idconfig.analyte_type = self.ctltypelist.GetValue()
         if self.ctlphaseres.GetSelection() == 0:
             self.config.idconfig.phaseres = 4
         else:
             self.config.idconfig.phaseres = 8
 
-        try:
-            test = float(self.config.adductmass)
-        except:
-            self.config.adductmass = 0
-
-        if self.ctlnegmode.GetValue() == 1:
-            # print("Negative Ion Mode")
-            if self.config.adductmass > 0:
-                self.config.adductmass *= -1
-                self.ctladductmass.SetValue(str(self.config.adductmass))
-        else:
-            # print("Positive Ion Mode")\
-            if self.config.adductmass < 0:
-                self.config.adductmass *= -1
-                self.ctladductmass.SetValue(str(self.config.adductmass))
-
-        self.config.peakcmap = str(self.ctlpeakcm.GetStringSelection())
+        apply_adduct_polarity(self.config.idconfig, self.ctladductmass, self.ctlnegmode.GetValue())
 
     # .......................................................
     #

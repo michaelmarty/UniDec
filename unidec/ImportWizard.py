@@ -4,134 +4,44 @@ import wx
 
 from unidec.modules.waters_import_wizard import import_wizard_treectrl
 from unidec.modules.waters_import_wizard import import_wizard_grid, data_importer
+from unidec.modules.gui_elements.import_wizard import ImportWizardFrame
 from unidec.modules.isolated_packages import FileDialogs
 
 
-class ImportWizard(wx.Frame):
+class ImportWizard(ImportWizardFrame):
+    wizard_title = 'Data Conversion Wizard - By Tim Allison with mods from MTM'
+    mode_label = "Type of Drift Cell"
+    mode_choices = ['Linear', 'T-wave', 'MS Only (Scans)', 'MS Only (Times)']
+    mode_columns = 3
+    default_mode = 2
+    mode_tooltip = "Select type of drift cell in your ion mobility mass spectrometer"
+    description_size = (600, 300)
+    grid_class = import_wizard_grid.WizardGrid
+    tree_class = import_wizard_treectrl.TreeCtrlPanel
+
     def __init__(self, parent, dir=None):
-        wx.Frame.__init__(self, parent, size=(1000, 900))
-        self.desc = None
-        self.my_tree = None
-        self.tree = None
-        self.my_grid = None
-        self.folder_path = None
-        self.rb = None
-        self.file_set = None
+        super().__init__(parent, size=(1000, 900))
         self.setup_frame()
-        if dir is not None:
-            self.exedir = dir
-        else:
-            self.exedir = os.path.dirname(os.path.abspath(__file__))
+        self.exedir = dir if dir is not None else os.path.dirname(os.path.abspath(__file__))
 
     def setup_frame(self):
-        statusbar_log_silencer = wx.LogNull()
-        self.CreateStatusBar()
-        del statusbar_log_silencer
-        self.SetTitle('Data Conversion Wizard - By Tim Allison with mods from MTM')
+        super().setup_frame()
+        self.SetDropTarget(FileDropTarget(self))
+        self.SetFocus()
+        self.Centre()
 
-        panel = wx.Panel(self)
-
+    def setup_menu(self):
         menubar = wx.MenuBar()
         self.file_set = wx.Menu()
         self.file_set.Append(wx.ID_CLOSE, 'Close')
         menubar.Append(self.file_set, '&File')
         self.SetMenuBar(menubar)
-        self.Bind(wx.EVT_MENU, self.close, id=wx.ID_CLOSE)
 
-        # add box sizers
-        hb01 = wx.BoxSizer(wx.HORIZONTAL)
-        hb02 = wx.BoxSizer(wx.HORIZONTAL)
-        hb04 = wx.BoxSizer(wx.HORIZONTAL)
-        hb05 = wx.BoxSizer(wx.HORIZONTAL)
-        path_box = wx.StaticBox(panel, wx.ID_ANY, 'Path to Data Folder')
-        box = wx.StaticBoxSizer(path_box, wx.VERTICAL)
-        files_box = wx.StaticBox(panel, wx.ID_ANY, 'File(s) to Convert')
-        box2 = wx.StaticBoxSizer(files_box, wx.VERTICAL)
-
-        # Mode which to import
-        self.rb = wx.RadioBox(panel, wx.ID_ANY, "Type of Drift Cell",
-                              wx.DefaultPosition, wx.DefaultSize,
-                              ['Linear', 'T-wave', 'MS Only (Scans)', 'MS Only (Times)'], 3)
-        defaultselection = 2
-        self.rb.SetSelection(defaultselection)
-        self.rb.SetToolTip(wx.ToolTip("Select type of drift cell in your ion mobility mass spectrometer"))
-
-        # folder path stuff
-        self.folder_path = wx.TextCtrl(path_box, wx.ID_ANY, FileDialogs.default_dir, size=(450, -1))
-        hb02.Add(self.folder_path, 0, wx.ALIGN_CENTRE_VERTICAL | wx.LEFT, border=5)
-        hb02.Add(wx.Button(path_box, 10, 'Browse'), 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, border=5)
-        box.Add(hb02)
-
-        hb01.Add(self.rb, 0, wx.ALL, border=5)
-        hb01.Add(box, 0, wx.ALL, border=5)
-
-        # add my grid
-        panel2 = wx.Panel(panel)
-        self.my_grid = import_wizard_grid.WizardGrid(files_box, self)
-        self.my_grid.EvtDriftType(n=defaultselection)
-        self.my_tree = import_wizard_treectrl.TreeCtrlPanel(files_box, self)
-        self.tree = self.my_tree.tree
-
-        hb04.Add(self.my_tree)
-        hb04.Add(wx.StaticText(files_box, wx.ID_ANY, ''))
-        # now make comobox for various files
-        self.desc = wx.TextCtrl(files_box, wx.ID_ANY, '', size=(600, 300), style=wx.TE_MULTILINE)
-        hb04.Add(self.desc, wx.ALL, border=10)
-
-        # make buttons to add, auto, clear all
-        hb05.Add(wx.Button(files_box, 2, 'Add'), 0, wx.ALL, border=5)
-        # hb05.Add(wx.Button(panel, 3, 'Auto'), wx.ALL | wx.ALIGN_LEFT | wx.TOP, 10)
-        hb05.Add(wx.Button(files_box, 4, 'Clear All'), 0, wx.TOP | wx.BOTTOM | wx.RIGHT, border=5)
-
-        # make a box around the tree ctrl
-        box2.Add(hb04)
-        box2.Add(hb05)
-        box2.Add(self.my_grid, 1, wx.EXPAND | wx.ALL, border=5)
-
-        bottom_btn_sizer = wx.BoxSizer(wx.HORIZONTAL)
-        bottom_btn_sizer.Add(wx.Button(panel, 7, 'Export Grid'), 0, wx.TOP | wx.BOTTOM | wx.RIGHT, border=5)
-        bottom_btn_sizer.Add(wx.Button(panel, 8, 'Convert Raw to Txt'), 0, wx.TOP | wx.BOTTOM | wx.RIGHT, border=5)
-
-        sizer = wx.BoxSizer(wx.VERTICAL)
-        sizer.Add(hb01, 0, wx.ALL, border=0)
-        sizer.Add(box2, 1, wx.ALL, border=5)
-        # sizer.Add(self.my_grid, 0, wx.EXPAND , border=5)
-        # sizer.Add(wx.StaticText(panel, wx.ID_ANY, ''))
-        sizer.Add(bottom_btn_sizer, 0, wx.ALIGN_RIGHT | wx.ALL, border=0)
-
-        # bind events
-        self.Bind(wx.EVT_RADIOBOX, self.my_grid.EvtDriftType, self.rb)
-        self.Bind(wx.EVT_BUTTON, self.get_folder_path, id=10)
-        self.Bind(wx.EVT_BUTTON, self.add_file, id=2)
-        self.Bind(wx.EVT_BUTTON, self.my_grid.clear_all, id=4)
+    def add_actions(self, panel, actions):
+        actions.Add(wx.Button(panel, 7, 'Export Grid'), 0, wx.TOP | wx.BOTTOM | wx.RIGHT, border=5)
+        actions.Add(wx.Button(panel, 8, 'Convert Raw to Txt'), 0, wx.TOP | wx.BOTTOM | wx.RIGHT, border=5)
         self.Bind(wx.EVT_BUTTON, self.export_file, id=7)
         self.Bind(wx.EVT_BUTTON, self.export_then_load, id=8)
-
-        self.folder_path.Bind(wx.EVT_KEY_UP, self.on_folder_path_change)
-
-        panel.SetSizerAndFit(sizer)
-
-        # Set up drag and drop
-        file_drop_target = FileDropTarget(self)
-        self.SetDropTarget(file_drop_target)
-
-
-        self.SetFocus()
-        self.Centre()
-
-    # bound to browse button for folder path
-    def get_folder_path(self, evt):
-        """
-        Get path to folder and place in txtctrl
-        """
-        path = FileDialogs.open_dir_dialog()
-        if path is not None:
-            self.folder_path.SetValue(path)
-            self.my_tree.populate_tree()
-
-    # listens to changes in the folder path control
-    def on_folder_path_change(self, evt):
-        self.my_tree.populate_tree()
 
     def add_file(self, evt):
         # scan through selected folders
@@ -300,11 +210,6 @@ class ImportWizard(wx.Frame):
             for col, value in enumerate(values):
                 self.my_grid.SetCellValue(index, col, value)
 
-
-
-
-    def close(self, evt):
-        self.Close()
 
 # Set up drag and drop
 class FileDropTarget(wx.FileDropTarget):

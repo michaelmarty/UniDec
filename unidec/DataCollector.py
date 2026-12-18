@@ -2,14 +2,12 @@ import os
 import json
 import time
 import wx
-import wx.lib.mixins.listctrl as listmix
 import numpy as np
 # import matplotlib.cm as cm
 import matplotlib as mpl
 from matplotlib.pyplot import colormaps
 from matplotlib import rcParams
 from matplotlib.patches import Rectangle
-from pubsub import pub
 import platform
 import multiprocessing
 from unidec.modules import UniFit, Extract2D, unidecstructure, IM_functions
@@ -17,6 +15,9 @@ from unidec.modules.plotting import PlottingWindow, PlotAnimations
 from unidec.modules import DoubleDec, MassDefects, miscwindows
 import unidec.tools as ud
 from unidec.modules.AutocorrWindow import AutocorrWindow
+from unidec.modules.gui_elements.list_controls import (
+    CollectorFileListCtrl, CollectorListPanel, DCDropTarget, EditableListCtrl, set_row_colour,
+)
 import h5py
 from unidec.modules.hdf5_tools import get_dataset
 from unidec.modules.isolated_packages.MD_Fitter import MD_Fitter
@@ -27,19 +28,12 @@ rcParams['ps.useafm'] = True
 rcParams['ps.fonttype'] = 42
 rcParams['pdf.fonttype'] = 42
 
-luminance_cutoff = 135
-white_text = wx.Colour(250, 250, 250)
-black_text = wx.Colour(0, 0, 0)
-
-
 # TODO: Rewrite this code to clean it up...
 
 
-class XValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMixin):
+class XValueListCtrl(EditableListCtrl):
     def __init__(self, parent, id_value, pos=wx.DefaultPosition, size=wx.DefaultSize, style=0):
-        wx.ListCtrl.__init__(self, parent, id_value, pos, size, style)
-        listmix.ListCtrlAutoWidthMixin.__init__(self)
-        listmix.TextEditMixin.__init__(self)
+        super().__init__(parent, id_value, pos, size, style)
         self.InsertColumn(0, "X Values")
         self.InsertColumn(1, "# Prot")
         self.InsertColumn(2, "# Lig")
@@ -62,15 +56,7 @@ class XValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEd
 
             if colors is not None:
                 # print listctrldata[i],colors[i]
-                color = wx.Colour(int(round(colors[i][0] * 255)), int(round(colors[i][1] * 255)),
-                                  int(round(colors[i][2] * 255)), alpha=255)
-                self.SetItemBackgroundColour(index, col=color)
-
-                luminance = ud.get_luminance(color, type=2)
-                if luminance < luminance_cutoff:
-                    self.SetItemTextColour(index, col=white_text)
-                else:
-                    self.SetItemTextColour(index, col=black_text)
+                set_row_colour(self, index, colors[i])
 
             self.SetItemData(index, i)
         self.currentItem = 0
@@ -106,11 +92,12 @@ class XValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEd
             return [0, 0]
 
 
-class YValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMixin):
+class YValueListCtrl(CollectorFileListCtrl):
+    default_last_column = "All"
+    use_contrast = True
+
     def __init__(self, parent, id_value, pos=wx.DefaultPosition, size=wx.DefaultSize, style=0):
-        wx.ListCtrl.__init__(self, parent, id_value, pos, size, style)
-        listmix.ListCtrlAutoWidthMixin.__init__(self)
-        listmix.TextEditMixin.__init__(self)
+        super().__init__(parent, id_value, pos, size, style)
         self.InsertColumn(0, "File Name")
         self.InsertColumn(1, "Variable 1 (Ligand)")
         self.InsertColumn(2, "Variable 2 (Protein)")
@@ -121,38 +108,10 @@ class YValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEd
         self.SetColumnWidth(3, width=100)
         self.parent = parent
 
-    def populate(self, listctrldata, colors=None):
-        self.DeleteAllItems()
-        for i in range(0, len(listctrldata)):
-            index = self.InsertItem(i, str(listctrldata[i][0]))
-            self.SetItem(index, 1, str(listctrldata[i][1]))
-            self.SetItem(index, 2, str(listctrldata[i][2]))
-            try:
-                self.SetItem(index, 3, str(listctrldata[i][3]))
-            except (ValueError, TypeError):
-                self.SetItem(index, 3, "All")
-            self.SetItemData(index, i)
-            if colors is not None:
-                color = wx.Colour(int(round(colors[i][0] * 255)), int(round(colors[i][1] * 255)),
-                                  int(round(colors[i][2] * 255)), alpha=255)
-                self.SetItemBackgroundColour(index, col=color)
-
-                luminance = ud.get_luminance(color, type=2)
-                if luminance < luminance_cutoff:
-                    self.SetItemTextColour(index, col=white_text)
-                else:
-                    self.SetItemTextColour(index, col=black_text)
-
-    def clear_list(self):
-        self.DeleteAllItems()
-
     def add_line(self, file_name="file.txt", var1="count", var2=0):
         if var1 == "count":
             var1 = self.GetItemCount()
-        index = self.InsertItem(10000, str(file_name))
-        self.SetItem(index, 1, str(var1))
-        self.SetItem(index, 2, str(var2))
-        self.SetItem(index, 3, str("All"))
+        self._append_file(file_name, var1, var2)
 
     def get_list(self, fcmap='rainbow'):
         count = self.GetItemCount()
@@ -169,14 +128,13 @@ class YValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEd
         return list_output
 
 
-class ListCtrlPanel(wx.Panel):
+class ListCtrlPanel(CollectorListPanel):
     def __init__(self, parent, list_type="X", size=(200, 400)):
-        wx.Panel.__init__(self, parent, -1, style=wx.WANTS_CHARS)
+        super().__init__(parent, -1, style=wx.WANTS_CHARS)
         id_value = wx.NewIdRef()
         self.selection = []
         self.list_type = list_type
         self.parent = parent
-        sizer = wx.BoxSizer(wx.VERTICAL)
         if list_type == "X":
             self.list = XValueListCtrl(self, id_value, size=size, style=wx.LC_REPORT | wx.BORDER_NONE)
         elif list_type == "Y":
@@ -184,10 +142,7 @@ class ListCtrlPanel(wx.Panel):
         else:
             print("Error making ListCtrlPanel")
             exit()
-        sizer.Add(self.list, 1, wx.EXPAND)
-        self.SetSizer(sizer)
-        self.SetAutoLayout(True)
-        self.Bind(wx.EVT_LIST_ITEM_RIGHT_CLICK, self.on_right_click, self.list)
+        self.layout_list()
 
         self.popupID1 = wx.NewIdRef()
         self.popupID2 = wx.NewIdRef()
@@ -212,34 +167,11 @@ class ListCtrlPanel(wx.Panel):
             self.PopupMenu(menu)
             menu.Destroy()
 
-    def on_popup_one(self, event):
-        # Delete
-        item = self.list.GetFirstSelected()
-        num = self.list.GetSelectedItemCount()
-        self.selection = []
-        self.selection.append(item)
-        for i in range(1, num):
-            item = self.list.GetNextSelected(item)
-            self.selection.append(item)
-        for i in range(0, num):
-            self.list.DeleteItem(self.selection[num - i - 1])
-
-    def on_popup_two(self, event):
-        self.list.DeleteAllItems()
-
     def on_popup_three(self, event):
-        item = self.list.GetFirstSelected()
-        val = self.list.GetItem(item, col=2).GetText()
-        count = self.list.GetItemCount()
-        for i in range(0, count):
-            self.list.SetItem(i, 2, val)
+        self.fill_down(2)
 
     def on_popup_four(self, event):
-        item = self.list.GetFirstSelected()
-        val = self.list.GetItem(item, col=3).GetText()
-        count = self.list.GetItemCount()
-        for i in range(0, count):
-            self.list.SetItem(i, 3, val)
+        self.fill_down(3)
 
 
 datachoices = {0: "Raw Data", 1: "Processed Data", 2: "Zero Charge Mass Spectrum", 3: "CCS (Experimental)",
@@ -280,7 +212,6 @@ class DataCollector(wx.Frame):
         self.CreateStatusBar(2)
         self.SetStatusWidths([-4, -1])
         del statusbar_log_silencer
-        pub.subscribe(self.on_motion, 'newxy')
 
         self.filemenu = wx.Menu()
 
@@ -423,6 +354,8 @@ class DataCollector(wx.Frame):
 
         self.plot3 = PlottingWindow.NetworkFrame(self.tab12)
         self.plot3h = PlottingWindow.Plot1d(self.tab22)
+        for plot in (self.plot1, self.plot2d, self.plot4, self.plot2, self.plot3, self.plot3h):
+            plot.cursor_callback = self.on_motion
 
         miscwindows.setup_tab_box(self.tab12, self.plot3)
         miscwindows.setup_tab_box(self.tab22, self.plot3h)
@@ -1454,36 +1387,6 @@ class DataCollector(wx.Frame):
         except Exception as ex:
             print("Could not plot extract:", ex)
         pass
-
-
-class DCDropTarget(wx.FileDropTarget):
-    """"""
-
-    def __init__(self, window):
-        """Constructor"""
-        wx.FileDropTarget.__init__(self)
-        self.window = window
-
-    def OnDropFiles(self, x, y, filenames):
-        """
-        When files are dropped, either open a single file or run in batch.
-        """
-        if len(filenames) == 1:
-            # Open a single file
-            path = filenames[0]
-            directory, fname = os.path.split(path)
-            if os.path.splitext(fname)[1] == ".json":
-                print("Loading .json file:", fname)
-                self.window.load(path)
-                return 0
-        elif len(filenames) > 1:
-            pass
-        else:
-            print("Error in file drop", filenames)
-            return 1
-        for f in filenames:
-            self.window.ypanel.list.add_line(file_name=f)
-        return 0
 
 
 # Main App Execution

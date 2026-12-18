@@ -1,11 +1,11 @@
 from unidec.modules.gui_elements.mainwindow_base import MainwindowBase
 import wx
 import wx.lib.scrolledpanel as scrolled
-import os
 from unidec.modules.plotting import PlottingWindow
 from unidec.modules.gui_elements import peaklistsort
 from unidec.modules.gui_elements import IsoDecControls
 from unidec.modules.gui_elements import IsoDecMenu
+from unidec.modules.gui_elements.file_drop import SpectrumFileDropTarget
 from isodec.fragment_view import plot_fragment_matches
 from matplotlib.backends.backend_wxagg import FigureCanvasWxAgg
 from matplotlib.figure import Figure
@@ -35,21 +35,8 @@ class IsoDecView(MainwindowBase):
 
 
     def setup_main_panel(self):
-        # Create Status Bar
-        statusbar_log_silencer = wx.LogNull()
-        self.CreateStatusBar(7)
-        self.SetStatusWidths([-1, -6, -4, -4, -5, -3, -3])
-        del statusbar_log_silencer
-        # Sizers to develop layout
-        # s1 = (min(self.displaysize[0], 1851), self.displaysize[1])
-        # s2 = (550, self.displaysize[1])
-        self.splitterwindow = wx.SplitterWindow(self, -1, style=wx.SP_3D | wx.SP_BORDER)
-        splitterwindow2 = wx.SplitterWindow(self.splitterwindow, -1, style=wx.SP_3D | wx.SP_BORDER)
-        # self.splitterwindow.SetSashGravity(0)
-        # splitterwindow2.SetSashGravity(0.5)
-        panelp = wx.Panel(splitterwindow2, -1)
-        panel = scrolled.ScrolledPanel(splitterwindow2, -1)  # wx.Panel(splitterwindow2, -1)
-        splitterwindow2.SplitVertically(panelp, panel, sashPosition=-260)
+        self._setup_status_bar()
+        self.splitterwindow, splitterwindow2, panelp, panel = self._create_splitters(-260)
 
         file_drop_target = MyFileDropTarget(self)
         self.splitterwindow.SetDropTarget(file_drop_target)
@@ -100,6 +87,7 @@ class IsoDecView(MainwindowBase):
         self.plotpanel = plotwindow
 
         self.plots = [self.plot1, self.plot2]
+        self.bind_plot_cursor()
         self.plotnames = ["Figure1", "Figure2"]
 
 
@@ -119,21 +107,12 @@ class IsoDecView(MainwindowBase):
         # Setup Control Panel
         #
         # .............................
-        sizercontrols = wx.BoxSizer(wx.VERTICAL)
         self.controls = IsoDecControls.MainControls(self, self.config, self.pres, panel)
-        sizercontrols.Add(self.controls, 1, wx.EXPAND)
-        panel.SetSizer(sizercontrols)
+        self._layout_controls(panel, fit=False)
 
         splitterwindow2.SetMinimumPaneSize(20)
         self.splitterwindow.SetMinimumPaneSize(20)
-        # self.splitterwindow.SetMinSize((0,0))
-        # splitterwindow2.SetMinSize((0,0))
-
-        sizer = wx.BoxSizer(wx.HORIZONTAL)
-        sizer.Add(self.splitterwindow, 1, wx.EXPAND)
-
-        # Set everything up
-        self.SetSizer(sizer)
+        self._layout_splitter(self.splitterwindow, fit=False)
         self.SetSize((min(self.displaysize[0] - 40, 1800),
                       min(self.displaysize[1] - 40, 1000)))
         self.Centre()
@@ -143,11 +122,7 @@ class IsoDecView(MainwindowBase):
         self.plotpanel.Bind(wx.EVT_SIZE, self.resize_plots)
         wx.CallAfter(self.resize_initial_plots)
 
-        self.splitterwindow.SetMinimumPaneSize(20)
-        self.splitterwindow.SetSashGravity(0.99)
-
-        splitterwindow2.SetMinimumPaneSize(20)
-        splitterwindow2.SetSashGravity(0.5)
+        self._set_splitter_sash_behavior(self.splitterwindow, splitterwindow2)
 
     def resize_initial_plots(self):
         self.resize_plots()
@@ -209,34 +184,5 @@ class IsoDecView(MainwindowBase):
         return flags, files
 
 
-class MyFileDropTarget(wx.FileDropTarget):
-    """"""
-
-    def __init__(self, window):
-        """Constructor"""
-        wx.FileDropTarget.__init__(self)
-        self.window = window
-
-    def OnDropFiles(self, x, y, filenames):
-        """
-        When files are dropped, either open a single file or run in batch.
-        """
-        if len(filenames) == 1:
-            # Open a single file
-            path = filenames[0]
-            directory, fname = os.path.split(path)
-            if os.path.splitext(fname)[1] == ".raw" and os.path.isdir(path):
-                print("Opening .raw file:", fname)
-                self.window.pres.on_raw_open(0, path)
-            elif fname == "conf.dat" or fname.endswith("_conf.dat"):
-                print("Importing Configuration File:", path)
-                self.window.pres.import_config(path)
-            elif os.path.splitext(fname)[1] == ".zip":
-                print("Loading State:", fname)
-                self.window.pres.on_load_state(0, path)
-            else:
-                self.window.pres.on_open_file(fname, directory)
-                # self.window.pres.on_auto() # Run the whole thing
-        else:
-            print("Error in file drop", filenames)
-        return 0
+class MyFileDropTarget(SpectrumFileDropTarget):
+    pass

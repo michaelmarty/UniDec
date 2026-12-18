@@ -5,7 +5,6 @@ import wx
 import numpy as np
 import unidec.engine as unidec
 
-from pubsub import pub
 
 import unidec.tools as ud
 from unidec.modules import mainwindow
@@ -56,10 +55,6 @@ class UniDecApp(UniDecPres):
             self.view.Bind(wx.EVT_WINDOW_DESTROY, self._on_agent_bridge_window_destroy)
             print("UniDec GUI agent bridge:", bridge_file)
 
-        pub.subscribe(self.on_integrate, 'integrate')
-        pub.subscribe(self.on_smash, 'smash')
-        pub.subscribe(self.on_get_mzlimits, 'mzlimits')
-        pub.subscribe(self.on_left_click, 'left_click')
 
         self.recent_files = self.read_recent()
         self.cleanup_recent_file(self.recent_files)
@@ -136,24 +131,6 @@ class UniDecApp(UniDecPres):
     #  Main Utility Functions
     #
     # ........................................
-
-    def on_open(self, e=None):
-        """
-        Open dialog for file opening
-        :param e: unused space for event
-        :return: None
-        """
-        dlg = wx.FileDialog(self.view, "Choose a data file in x y list, mzML, or Thermo Raw format", '', "", "*.*")
-        if dlg.ShowModal() == wx.ID_OK:
-            self.view.SetStatusText("Opening", number=5)
-            filename = dlg.GetFilename()
-            print("Opening: ", filename)
-            if os.path.splitext(filename)[1] == ".zip":
-                print("Can't open zip, try Load State.")
-                return
-            dirname = dlg.GetDirectory()
-            self.on_open_file(filename, dirname)
-        dlg.Destroy()
 
     def on_open_file(self, filename, directory=None, skipengine=False, refresh=False, **kwargs):
         """
@@ -320,51 +297,6 @@ class UniDecApp(UniDecPres):
             if self.eng.config.filename is not None:
                 self.on_open_file(self.eng.config.filename, self.eng.config.dirname)
         pass
-
-    def on_paste_spectrum(self, e=None):
-        """
-        Gets spectum from the clipboard, writes it to a new file, and then opens that new file.
-        :param e: unused space for event
-        :return: None
-        """
-        try:
-            wx.TheClipboard.Open()
-            do = wx.TextDataObject()
-            wx.TheClipboard.GetData(do)
-            wx.TheClipboard.Close()
-            text = do.GetText()
-            text = text.splitlines()
-            data = []
-            fname = "PastedSpectrum_" + str(time.strftime("%Y_%b_%d_%H_%M_%S")) + ".txt"
-            for t in text:
-                if ".RAW" in t:
-                    print(t)
-                    fname = os.path.splitext(t)[0] + ".txt"
-                line = t.split()
-                if len(line) == 2:
-                    try:
-                        mz = float(line[0])
-                        i = float(line[1])
-                        data.append([mz, i])
-                    except (ValueError, TypeError):
-                        pass
-            data = np.array(data)
-            if len(data) > 0:
-                if os.getcwd() == self.eng.config.UniDecDir:
-                    topdir = os.path.dirname(os.getcwd())
-                else:
-                    topdir = os.path.dirname(os.path.dirname(os.getcwd()))
-                newdir = os.path.join(topdir, "UniDecPastedSpectra")
-                if not os.path.isdir(newdir):
-                    os.mkdir(newdir)
-                np.savetxt(os.path.join(newdir, fname), data)
-                print("Saved Pasted Spectrum as File:", fname, " in directory:", newdir)
-                self.on_open_file(fname, newdir, refresh=True)
-            else:
-                print("Paste failed, got: ", data)
-        except Exception as e:
-            print(e)
-            wx.MessageBox("Unable to open the clipboard", "Error")
 
     # ..........................
     #
@@ -1070,8 +1002,8 @@ class UniDecApp(UniDecPres):
         self.export_config()
         massoutputfile = self.eng.config.massdatfile
         self.eng.config.default_zero_charge()
-        self.eng.config.minmz = np.amin(self.eng.data.massdat[:, 0])
-        self.eng.config.maxmz = np.amax(self.eng.data.massdat[:, 0])
+        self.eng.config.minmz = float(np.amin(self.eng.data.massdat[:, 0]))
+        self.eng.config.maxmz = float(np.amax(self.eng.data.massdat[:, 0]))
         self.import_config(None)
         self.on_open_file(massoutputfile, os.getcwd())
         pass
@@ -1241,7 +1173,7 @@ class UniDecApp(UniDecPres):
 
     def on_left_click(self, xpos, ypos):
         """
-        Triggered by pubsub from plot windows.
+        Handle a left click on the spectrum plot.
         Gets a m/z peak near the click, stores it, and waits for another click.
         When two clicks has been performed, it tries to calculate the mass from their m/z value.
         :param xpos: x position fed from event
@@ -1409,41 +1341,6 @@ class UniDecApp(UniDecPres):
 
     # def on_remove_noise_points(self, e=0):
     #    self.on_dataprep_button(removenoise=True)
-
-    def on_score_FDR(self, e=0):
-        self.eng.estimate_FDR()
-
-    def on_flip_tabbed(self, e):
-        """
-        Flips between tabbed plots and a single window of plots
-        :param e: wx Event or anything (will flip if not 0)
-        :return: None
-        """
-        if e != 0:
-            tabbed = (self.view.tabbed + 1) % 2
-        else:
-            tabbed = self.view.tabbed
-        self.remake_mainwindow(tabbed=tabbed)
-        try:
-            self.on_replot(e)
-            self.view.peakpanel.add_data(self.eng.pks)
-        except Exception as exc:
-            print("Failed to replot when making window:", exc)
-        if self.view.tabbed == 1:
-            print("Tabbed Mode")
-        elif self.view.tabbed == 0:
-            print("Single Plot Window Mode")
-
-    def remake_mainwindow(self, tabbed=None):
-        iconfile = self.view.icon_path
-        # evt=EventManager()
-        # print evt.GetStats()
-        wx.GetApp().Yield()
-        self.view.on_exit()
-        self.view = []
-        self.view = mainwindow.Mainwindow(self, "UniDec", self.eng.config, iconfile=iconfile, tabbed=tabbed)
-        self.view.Show()
-        self.view.import_config_to_gui()
 
     def on_undo(self, e=None):
         self.view.export_gui_to_config()

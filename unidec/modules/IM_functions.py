@@ -53,7 +53,7 @@ def intensitythresh(igrid, thresh):
     return igrid
 
 
-def subtract_complex_2d(igrid, config):
+def subtract_complex_2d(igrid, config, y_width=None):
     """
     Subtract a complex curved baseline.
     Creates a baseline using min_array, smooths it using smooth_2d, and subtracts it.
@@ -61,8 +61,10 @@ def subtract_complex_2d(igrid, config):
     :param config: UniDecConfig object specifying width parameters in x and y dimensions
     :return: igrid with background subtraction applied
     """
-    mins = min_array(igrid, config.subbuff, config.subbufdt)
-    mins = smooth_2d(mins, config.subbuff * 2, config.subbufdt * 2)
+    if y_width is None:
+        y_width = config.subbufdt
+    mins = min_array(igrid, config.subbuff, y_width)
+    mins = smooth_2d(mins, config.subbuff * 2, y_width * 2)
     igrid = intensitythresh(igrid - mins, 0)
     return igrid
 
@@ -150,9 +152,12 @@ def process_data_2d(xgrid, ygrid, igrid, config):
     if config.pusher != 0:
         ygrid = np.array(ygrid) * config.pusher * 0.001
 
-    if config.minmz < 0 and config.maxmz < 0:
-        config.minmz = np.amin(xgrid)
-        config.maxmz = np.amax(xgrid)
+    lower, upper = config.minmz, config.maxmz
+    both_negative = lower is not None and upper is not None and lower < 0 and upper < 0
+    if lower is None or both_negative:
+        config.minmz = float(np.amin(xgrid))
+    if upper is None or both_negative:
+        config.maxmz = float(np.amax(xgrid))
     if config.mindt < 0 and config.maxdt < 0:
         config.mindt = np.amin(ygrid)
         config.maxdt = np.amax(ygrid)
@@ -259,7 +264,7 @@ def calc_linear_dt(mass, z, ccs, config):
     ac = 1.6605389E-27
     rmass = ac * (mass * config.gasmass) / (mass + config.gasmass)
     td = ccs / (ccsconst * z * np.sqrt(1 / rmass))
-    dt = (td * 1000) + config.to
+    dt = (td * 1000) + config.tnaught
     return dt
 
 
@@ -268,7 +273,7 @@ def calc_linear_ccs(mass, z, dt, config):
         calc_linear_ccsconst(config)
     ccsconst = config.ccsconstant
     hmass = config.gasmass
-    to = config.to
+    to = config.tnaught
     ac = 1.6605389E-27
     factor = 0.001
     rmass = ac * (mass * hmass) / (mass + hmass)

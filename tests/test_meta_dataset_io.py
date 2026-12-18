@@ -16,6 +16,70 @@ class TestMetaDataSetIO(unittest.TestCase):
         config = SimpleNamespace(dtype=np.float32, datanorm=0, masslb=0.0, massub=1000.0)
         return SimpleNamespace(config=config)
 
+    def test_add_data_normalizes_processed_copy_and_exports_collision_metadata(self):
+        engine = self._engine()
+        engine.config.datanorm = 1
+        dataset = MetaDataSet(engine)
+        expected_raw = [[100.0, 2.0], [101.0, 8.0]]
+        raw = np.array(expected_raw)
+        expected_processed = [[100.0, 0.25], [101.0, 1.0]]
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "dataset.hdf5")
+            dataset.new_file(str(path))
+            dataset.add_data(raw, name="sample_CID_12.5.txt", attrs={"Replicate": 2})
+            dataset.add_data(raw, name="sample_SID_25.txt")
+
+            np.testing.assert_array_equal(raw, expected_raw)
+            np.testing.assert_array_equal(dataset.var1, [12.5, 25.0])
+            self.assertEqual(dataset.len, 2)
+            with h5py.File(path, "r") as hdf:
+                group = hdf["ms_dataset"]
+                self.assertEqual(group.attrs["num"], 2)
+                self.assertEqual(group.attrs["v1name"], "Collision Voltage")
+                first = group["0"]
+                self.assertEqual(first.attrs["name"], "sample_CID_12.5.txt")
+                self.assertEqual(first.attrs["Collision Voltage"], 12.5)
+                self.assertEqual(first.attrs["Replicate"], 2)
+                self.assertEqual(group["1"].attrs["Collision Voltage"], 25.0)
+                np.testing.assert_array_equal(first["raw_data"], expected_raw)
+                np.testing.assert_array_equal(first["processed_data"], expected_processed)
+
+    def test_add_data_uses_temperature_from_filename_and_preserves_unscaled_data(self):
+        dataset = MetaDataSet(self._engine())
+        raw = np.array([[100.0, 8.0]])
+
+        dataset.add_data(raw, name="sample_TEMP_37.5.txt", export=False)
+
+        self.assertEqual(dataset.v1name, "Temperature")
+        self.assertEqual(dataset.spectra[0].var1, 37.5)
+        np.testing.assert_array_equal(dataset.spectra[0].data2, [[100.0, 8.0]])
+
+    def test_add_data_keeps_spectrum_when_filename_metadata_cannot_be_parsed(self):
+        for name, v1name in (("sample_CID.txt", "Collision Voltage"), ("sample_TEMP_unknown.txt", "Variable 1")):
+            with self.subTest(name=name):
+                dataset = MetaDataSet(self._engine())
+                raw = np.array([[100.0, 8.0]])
+
+                dataset.add_data(raw, name=name, export=False)
+
+                self.assertEqual(dataset.len, 1)
+                self.assertEqual(dataset.v1name, v1name)
+                self.assertEqual(dataset.spectra[0].name, name)
+                self.assertEqual(dataset.spectra[0].var1, 0)
+                np.testing.assert_array_equal(dataset.spectra[0].rawdata, raw)
+
+    def test_add_data_preserves_empty_spectrum_when_normalization_is_enabled(self):
+        engine = self._engine()
+        engine.config.datanorm = 1
+        dataset = MetaDataSet(engine)
+
+        dataset.add_data(np.empty((0, 2)), export=False)
+
+        self.assertEqual(dataset.len, 1)
+        self.assertEqual(dataset.spectra[0].rawdata.shape, (0, 2))
+        self.assertEqual(dataset.spectra[0].data2.shape, (0, 2))
+
     def test_create_reopen_remove_reindex_and_variable_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, "dataset.hdf5")

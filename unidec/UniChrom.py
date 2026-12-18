@@ -2,10 +2,10 @@ import os
 from copy import deepcopy
 import numpy as np
 import wx
-from pubsub import pub
 from unidec.MetaUniDec import MetaUniDecBase
 import multiprocessing
 from unidec.modules.gui_elements.ChromWindow import ChromWindow
+from unidec.modules.gui_elements.parameter_controls import save_parameter_controls
 from unidec.modules.isolated_packages import FileDialogs
 from unidec.modules.ChromEng import ChromEngine, chrom_file_exts
 import platform
@@ -24,11 +24,9 @@ class ChromApp(MetaUniDecBase):
 
     def init(self, *args, **kwargs):
         self.eng = ChromEngine()
-        self.eng.config.datanorm = 0
         self.view = ChromWindow(self, "UniChrom", self.eng.config)
         self.import_config()
 
-        pub.subscribe(self.on_get_mzlimits, 'mzlimits')
         self.outputfile = None
         self.scans = None
         self.export_fname = None
@@ -83,7 +81,10 @@ class ChromApp(MetaUniDecBase):
             self.view.SetStatusText("Opening", number=0)
             self.top_path = path
             if not skip_eng:
-                load_hdf5 = self.eng.open_chrom(path, refresh=refresh)
+                if not batch:
+                    self.view.controls.export_gui_to_config()
+                    self.get_from_gui()
+                load_hdf5 = self.eng.open_chrom(path, refresh=refresh, carry_config=not batch)
             else:
                 load_hdf5 = True
             self.view.SetStatusText(str(self.eng.filename), number=0)
@@ -163,31 +164,13 @@ class ChromApp(MetaUniDecBase):
                     print(e)
 
     def get_from_gui(self):
-        self.eng.config.chromatogram_type = self.view.ctlchromatogram.GetSelection()
-        self.eng.config.time_window = float(self.view.ctlmin.GetValue())
-        self.eng.config.chrom_peak_width = float(self.view.ctlcpeaks_param1.GetValue())
-        self.eng.config.sw_time_window = float(self.view.ctlswwin.GetValue())
-        self.eng.config.sw_scan_offset = float(self.view.ctlswoffset.GetValue())
-        self.eng.config.scan_window = float(self.view.ctlscan.GetValue())
-        try:
-            self.eng.config.time_start = float(self.view.ctltmin.GetValue())
-        except:
-            self.eng.config.time_start = None
-        try:
-            self.eng.config.time_end = float(self.view.ctltmax.GetValue())
-        except:
-            self.eng.config.time_end = None
-        pass
+        save_parameter_controls((self.eng.config, self.view.window_controls))
 
     def load_to_gui(self):
-        self.view.ctlchromatogram.SetSelection(self.eng.config.chromatogram_type)
-        self.view.ctlmin.SetValue(str(self.eng.config.time_window))
-        self.view.ctlcpeaks_param1.SetValue(str(self.eng.config.chrom_peak_width))
-        self.view.ctlswwin.SetValue(str(self.eng.config.sw_time_window))
-        self.view.ctlswoffset.SetValue(str(int(self.eng.config.sw_scan_offset)))
-        self.view.ctltmin.SetValue(str(self.eng.config.time_start))
-        self.view.ctltmax.SetValue(str(self.eng.config.time_end))
-        pass
+        for control in self.view.window_controls:
+            # Keep the scan window entered in the current view when a project loads.
+            if control is not self.view.ctlscan:
+                control.load(self.eng.config)
 
     def plot_single_mz(self, e=None):
         if self.eng.procdata is not None:
@@ -265,7 +248,6 @@ class ChromApp(MetaUniDecBase):
         unidec_config = deepcopy(self.eng.config)
         unidec_config.imflag = 0
         unidec_config.cdmsflag = 0
-        unidec_config.metamode = -2
         unidec_config.filetype = 0
         unidec_config.rawflag %= 2
         unidec_config.udir = os.path.splitext(path)[0] + "_unidecfiles"

@@ -19,13 +19,11 @@ packaging
 pandas
 pillow
 plotly
-pubsub
 pymzml
 isodec>=2.0.3
 pyisogen>=1.1.4
 UniDecImporter>=1.0.5
 pyparsing
-Pypubsub
 pyteomics
 python-dateutil
 pytz

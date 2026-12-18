@@ -26,7 +26,6 @@ class IMMainwindow(Mainwindow):
             "mz_cube": wx.Panel(plotwindow),
             "mass_cube": wx.Panel(plotwindow),
         }
-        self.mode_tab_panels = panels
         self.plot1im = PlottingWindow.Plot2d(panels["data"], figsize=figsize)
         self.plot1fit = PlottingWindow.Plot2d(panels["fit"], figsize=figsize)
         self.plot2ccs = PlottingWindow.Plot1d(panels["ccs"], figsize=figsize)
@@ -46,9 +45,9 @@ class IMMainwindow(Mainwindow):
                 (panels["mass_cube"], self.plot10),
         ):
             miscwindows.setup_tab_box(panel, plot)
+        return panels
 
-    def add_mode_tabs(self, plotwindow, section):
-        panels = self.mode_tab_panels
+    def add_mode_tabs(self, plotwindow, section, panels):
         if section == "mz":
             plotwindow.AddPage(panels["data"], "IM-MS Data")
             plotwindow.AddPage(panels["fit"], "IM-MS Fit")
@@ -71,7 +70,7 @@ class IMMainwindow(Mainwindow):
         self.plot9 = plot3d.CubePlot(plotwindow, figsize=figsize)
         self.plot10 = plot3d.CubePlot(plotwindow, figsize=figsize)
 
-    def layout_scrolled_plots(self):
+    def layout_scrolled_plots(self, sizer):
         placements = (
             (self.plot1, (0, 0)),
             (self.plot1im, (0, 1)),
@@ -89,7 +88,7 @@ class IMMainwindow(Mainwindow):
             (self.plot10, (6, 1)),
         )
         for plot, position in placements:
-            self.sizerplot.Add(plot, position, span=(1, 1), flag=wx.EXPAND)
+            sizer.Add(plot, position, span=(1, 1), flag=wx.EXPAND)
 
     def extend_mode_plot_metadata(self):
         self.plots.extend(

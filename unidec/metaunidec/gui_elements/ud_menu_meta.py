@@ -1,25 +1,16 @@
-import wx
 import os
-import numpy as np
+
+import wx
+
 import unidec.modules.isolated_packages.preset_manager as pm
+from unidec.modules.gui_elements.menu_base import _BuiltInPresets, _FileMenu
 
 
-class meta_menu(wx.Menu):
-    # noinspection PyMissingConstructor
+class meta_menu(_BuiltInPresets, _FileMenu):
     def __init__(self, parent, config, pres, type="Meta"):
-        super(wx.Menu, self).__init__()
-        self.pres = pres
-        self.config = config
-        self.parent = parent
+        super().__init__(parent, config, pres)
         self.type = type
-
-        self.filemenu = wx.Menu()
-        self.toolsmenu = wx.Menu()
-        self.analysismenu = wx.Menu()
-        self.advancedmenu = wx.Menu()
-        self.experimentalmenu = wx.Menu()
         self.helpmenu = wx.Menu()
-        self.menuOpenRecent = wx.Menu()
 
         # File Menu
         if self.type == "Meta":
@@ -100,36 +91,15 @@ class meta_menu(wx.Menu):
         self.parent.Bind(wx.EVT_MENU, self.pres.on_load_conf_file, self.menuLoad)
         self.menusaveext = self.filemenu.Append(wx.ID_ANY, "Save External Config File", "Save configuration file")
         self.parent.Bind(wx.EVT_MENU, self.pres.save_config_to_dat, self.menusaveext)
-        self.menuLoadDefault = self.filemenu.Append(wx.ID_ANY, "Load Default Config File",
-                                                    "Load in default configuration file")
-        self.menuSaveDefault = self.filemenu.Append(wx.ID_ANY, "Save Default Config File",
-                                                    "Save default configuration file")
-        self.parent.Bind(wx.EVT_MENU, self.pres.on_save_default, self.menuSaveDefault)
-        self.parent.Bind(wx.EVT_MENU, self.pres.on_load_default, self.menuLoadDefault)
-        # Default Submenu
-        self.defaultmenu = wx.Menu()
-        self.menuDefault2 = self.defaultmenu.Append(1001, "UniDec Default",
-                                                    "General Default. Similar to High-Resolution Native.")
-        self.menuDefault0 = self.defaultmenu.Append(999, "Low-resolution Native",
-                                                    "General defaults for low-resolution native MS")
-        self.menuDefault1 = self.defaultmenu.Append(1000, "High-resolution Native",
-                                                    "Defaults for high-resolution data (Exactive EMR).")
+        self._append_default_config_items()
+        self._bind_default_config_items()
+        self._build_default_menu()
+        self._bind_builtin_defaults()
 
-        self.menuDefault3 = self.defaultmenu.Append(1002, "Isotopic Resolution",
-                                                    "Defaults for isotopically resolved data.")
-        self.menuDefault4 = self.defaultmenu.Append(1003, "Nanodiscs",
-                                                    "Defaults for POPC Nanodiscs.")
-        self.parent.Bind(wx.EVT_MENU, self.on_defaults, self.menuDefault0)
-        self.parent.Bind(wx.EVT_MENU, self.on_defaults, self.menuDefault1)
-        self.parent.Bind(wx.EVT_MENU, self.on_defaults, self.menuDefault2)
-        self.parent.Bind(wx.EVT_MENU, self.on_defaults, self.menuDefault3)
-        self.parent.Bind(wx.EVT_MENU, self.on_defaults, self.menuDefault4)
         # Custom Presets
         self.custommenu, self.masterd = pm.make_preset_menu(self.config.presetdir, topi=3500)
         self.defaultmenu.AppendSubMenu(self.custommenu, "Custom")
-        for i, path, item in self.masterd:
-            self.parent.Bind(wx.EVT_MENU, self.on_custom_defaults, item)
-        # ..............
+        self._bind_custom_defaults()
 
         self.filemenu.AppendSubMenu(self.defaultmenu, "Presets")
         self.filemenu.AppendSeparator()
@@ -158,18 +128,11 @@ class meta_menu(wx.Menu):
 
         # Example Data
         if self.type == "Meta":
-            self.examplemenu, self.masterd2 = pm.make_preset_menu(self.config.exampledatadir,
-                                                                  exclude_dir="_unidecfiles",
-                                                                  topi=2500, ext="hdf5",
-                                                                  exclude_dir_list=["CDMS", "UniChrom", "IsoDec"])
+            self._append_examples(
+                self.config.exampledatadir, ext="hdf5", exclude_dir_list=["CDMS", "UniChrom", "IsoDec"]
+            )
         else:
-            self.examplemenu, self.masterd2 = pm.make_preset_menu(self.config.exampledatadirUC,
-                                                                  exclude_dir="_unidecfiles", exclude_ext=".hdf5",
-                                                                  topi=2500, ext=None)
-        self.filemenu.AppendSubMenu(self.examplemenu, "Load Example Data")
-        for i, path, item in self.masterd2:
-            # print(i, path, item)
-            self.parent.Bind(wx.EVT_MENU, self.on_example_data, item)
+            self._append_examples(self.config.exampledatadirUC, exclude_ext=".hdf5", ext=None)
         self.filemenu.AppendSeparator()
 
         self.menuAbout = self.filemenu.Append(wx.ID_ABOUT, "&About", " Information about this program")
@@ -300,24 +263,12 @@ class meta_menu(wx.Menu):
         self.parent.Bind(wx.EVT_MENU, self.pres.recursive_repack_hdf5, self.repackDirectory)
 
         if self.config.imflag == 0:
-            self.advancedmenu.AppendSeparator()
-            self.advancedmenu.Append(401, "Best Mode", "Best UniDec Deconvolution Algorithm", wx.ITEM_RADIO)
-            self.advancedmenu.Append(402, "Auto Baseline", "Experimental version with automatic baseline fitting",
-                                     wx.ITEM_RADIO)
-            self.advancedmenu.Append(403, "Auto Baseline Subtract",
-                                     "Experimental Version with automatic baseline subtraction", wx.ITEM_RADIO)
-            self.parent.Bind(wx.EVT_MENU, self.menu_401_403, id=401)
-            self.parent.Bind(wx.EVT_MENU, self.menu_401_403, id=402)
-            self.parent.Bind(wx.EVT_MENU, self.menu_401_403, id=403)
+            self._append_deconvolution_modes("Experimental Version with automatic baseline subtraction")
 
         if self.type == "Meta":
             self.advancedmenu.AppendSeparator()
-            if self.parent.tabbed == 0:
-                self.menufliptabbed = self.advancedmenu.Append(wx.ID_ANY, "Switch to Tabbed Plots Mode",
-                                                               "Put plots in individual tabs.")
-            else:
-                self.menufliptabbed = self.advancedmenu.Append(wx.ID_ANY, "Switch to Single Plot Window",
-                                                               "Put plots in single large window.")
+            label, help_text = self.parent.plot_layout_menu_text(self.parent.tabbed)
+            self.menufliptabbed = self.advancedmenu.Append(wx.ID_ANY, label, help_text)
             self.parent.Bind(wx.EVT_MENU, self.pres.on_flip_tabbed, self.menufliptabbed)
 
             # Experimental Menu
@@ -462,79 +413,13 @@ class meta_menu(wx.Menu):
         # self.Append(self.experimentalmenu, "Experimental")
         pass
 
-    def on_defaults(self, e):
-        """
-        Resets the configuration to a default predefined in the unidecstructure file.
-        :param e: Menu event
-        :return: None
-        """
-        nid = e.GetId() % 100
-        if nid == 0:
-            self.config.default_high_res()
-        elif nid == 1:
-            self.config.default_decon_params()
-        elif nid == 2:
-            self.config.default_isotopic_res()
-        elif nid == 3:
-            self.config.default_nanodisc()
-        elif nid == 99:
-            self.config.default_low_res()
-        self.pres.import_config(None)
-
-    def menu_401_403(self, event):
-        """
-        Menu function to adjust the UniDec core function (agreesiveflag).
-        :param event: wx Event
-        :return: None
-        """
-        event_id = event.GetId()
-        if event_id == 401:
-            self.config.aggressiveflag = 0
-        if event_id == 402:
-            self.config.aggressiveflag = 1
-        if event_id == 403:
-            self.config.aggressiveflag = 2
-        print(self.config.aggressiveflag)
-
-    def on_custom_defaults(self, e):
-        # print("Clicked", e)
-        try:
-            nid = e.GetId()
-            ids = self.masterd[:, 0].astype(float)
-            pos = np.argmin(np.abs(ids - nid))
-            path = self.masterd[pos, 1]
-            print("Opening Config:", path)
-            # self.pres.eng.load_config(path)
-            self.pres.import_config(path)
-        except Exception as e:
-            print(e)
-
-    def on_example_data(self, e):
-        # print("Clicked", e)
-        try:
-            nid = e.GetId()
-            ids = self.masterd2[:, 0].astype(float)
-            pos = np.argmin(np.abs(ids - nid))
-            path = self.masterd2[pos, 1]
-            print("Opening Path:", path)
-            self.pres.open_file(path)
-        except Exception as e:
-            print(e)
+    def _load_example(self, pos):
+        path = self.masterd2[pos, 1]
+        print("Opening Path:", path)
+        self.pres.open_file(path)
 
     def update_recent(self, ext=".hdf5"):
-        menu_list = self.menuOpenRecent.GetMenuItems()
-        for i in range(len(menu_list) - 1, -1, -1):  # clear menu
-            self.menuOpenRecent.DestroyItem(menu_list[i])
-
-        max_items = 5  # can be changed to whatever
-        added = 0
-        for file_path in self.pres.recent_files:
-            if added >= max_items:
-                break
-            filename = os.path.basename(file_path)
-            if os.path.splitext(filename)[1] == ext:
-                self.add_to_recent(file_path)
-                added += 1
+        self._update_recent(ext, include=True)
 
     def add_to_recent(self, file_path):
         new_item = self.menuOpenRecent.Append(wx.ID_ANY, os.path.basename(file_path))

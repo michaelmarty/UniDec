@@ -21,7 +21,7 @@ def _session_call(method, *args, **kwargs):
         return method(*args, **kwargs)
 
 
-def register_tools(server, session, annotations_factory, gui_bridge=None):
+def register_tools(server, session, annotations_factory, gui_bridge=None, *, parameters_only=False):
     """Register the stable tool contract; separated for SDK-free contract tests."""
 
     def tool(name, description, *, read_only=False, idempotent=False):
@@ -33,14 +33,15 @@ def register_tools(server, session, annotations_factory, gui_bridge=None):
         )
         return server.tool(name=name, description=description, annotations=annotations)
 
-    @tool("open_spectrum", "Open one spectrum from a configured input root.")
-    def open_spectrum(path: str) -> dict:
-        return _session_call(session.open_spectrum, path)
+    if not parameters_only:
+        @tool("open_spectrum", "Open one spectrum from a configured input root.")
+        def open_spectrum(path: str) -> dict:
+            return _session_call(session.open_spectrum, path)
 
-    @tool("get_state", "Return session identity, status, revision, and result freshness.", read_only=True,
-          idempotent=True)
-    def get_state() -> dict:
-        return _session_call(session.get_state)
+        @tool("get_state", "Return session identity, status, revision, and result freshness.", read_only=True,
+              idempotent=True)
+        def get_state() -> dict:
+            return _session_call(session.get_state)
 
     @tool("get_parameters", "Return parameter values and their machine-readable schema.", read_only=True,
           idempotent=True)
@@ -50,6 +51,9 @@ def register_tools(server, session, annotations_factory, gui_bridge=None):
     @tool("set_parameters", "Atomically validate and update supported UniDec parameters.")
     def set_parameters(values: dict) -> dict:
         return _session_call(session.set_parameters, values)
+
+    if parameters_only:
+        return server
 
     @tool("run", "Run process, deconvolve, pick_peaks, or all for the current revision.")
     def run(stage: str = "all") -> dict:
@@ -231,7 +235,7 @@ def register_unichrom_tools(server, session, annotations_factory):
     return server
 
 
-def create_server(session, gui_bridge=None, collection=False, unichrom=False):
+def create_server(session, gui_bridge=None, collection=False, unichrom=False, *, uccd=False):
     """Create the FastMCP server, importing the optional dependency only when used."""
     try:
         from mcp.server.fastmcp import FastMCP
@@ -246,6 +250,10 @@ def create_server(session, gui_bridge=None, collection=False, unichrom=False):
         instructions = COLLECTION_SERVER_INSTRUCTIONS
     elif unichrom:
         instructions = UNICHROM_SERVER_INSTRUCTIONS
+    elif uccd:
+        instructions = ("Use get_parameters to discover UniChromCD settings and set_parameters "
+                        "to validate and atomically update the live configuration. Check each "
+                        "update's ok/error result before continuing.")
     else:
         instructions = SERVER_INSTRUCTIONS
     server = FastMCP("UniDec", instructions=instructions)
@@ -253,14 +261,15 @@ def create_server(session, gui_bridge=None, collection=False, unichrom=False):
         return register_collection_tools(server, session, ToolAnnotations)
     if unichrom:
         return register_unichrom_tools(server, session, ToolAnnotations)
-    return register_tools(server, session, ToolAnnotations, gui_bridge=gui_bridge)
+    return register_tools(server, session, ToolAnnotations, gui_bridge=gui_bridge,
+                          parameters_only=uccd)
 
 
 def build_parser():
     parser = argparse.ArgumentParser(description="Serve one headless UniDec session over MCP STDIO.")
     parser.add_argument(
         "--mode",
-        choices=("ms", "imms", "cdms", "metaunidec", "unichrom"),
+        choices=("ms", "imms", "cdms", "metaunidec", "unichrom", "uccd"),
         default="ms",
         help="UniDec engine mode for this server (default: ms).",
     )
@@ -306,6 +315,13 @@ def main(argv=None):
                 working_directory=args.working_directory,
                 allowed_input_roots=args.input_roots,
             )
+        elif args.mode == "uccd":
+            from unidec.session import UniChromCDSession
+
+            session = UniChromCDSession(
+                working_directory=args.working_directory,
+                allowed_input_roots=args.input_roots,
+            )
         else:
             engine = None
             engine_adapter = None
@@ -330,6 +346,7 @@ def main(argv=None):
         gui_bridge=gui_bridge,
         collection=args.mode == "metaunidec",
         unichrom=args.mode == "unichrom",
+        uccd=args.mode == "uccd",
     )
     server.run(transport="stdio")
 

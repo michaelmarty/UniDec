@@ -20,9 +20,9 @@ class TestCDScoring(unittest.TestCase):
         eng.config.mzbins = 1
         eng.config.CDzbins = 0.5
         eng.config.mzsig = 0
-        eng.config.csig = 0
+        eng.config.zsig = 0
         eng.config.psig = 0
-        eng.config.zzsig = 0
+        eng.config.cdzsig = 0
         eng.config.msig = 0
         eng.config.beta = 0
         eng.config.numit = 1
@@ -81,7 +81,7 @@ class TestCDScoring(unittest.TestCase):
                         eng.ztab = np.arange(1., 42.)
                         eng.config.CDzbins = 1
                         eng.config.mzsig = 5
-                        eng.config.csig = 5
+                        eng.config.zsig = 5
                         eng.config.psfun = shape
                         eng.config.psfunz = shape
                         eng.config.rawflag = rawflag
@@ -121,7 +121,7 @@ class TestCDScoring(unittest.TestCase):
                 self.assertAlmostEqual(eng.pks.peaks[0].uscore, 1)
         eng = self.make_engine((1., 2., 3.))
         eng.config.mzsig = 2
-        eng.config.csig = 2
+        eng.config.zsig = 2
         eng.config.psfun = 2
         eng.config.psfunz = 2
         eng.make_kernel()
@@ -305,7 +305,7 @@ class TestCDScoring(unittest.TestCase):
             if native_source.stat().st_mtime > executable.stat().st_mtime:
                 self.skipTest("Packaged UniDec executable predates the native source change")
             eng.config.mzsig = 2
-            eng.config.csig = 1
+            eng.config.zsig = 1
             eng.config.rawflag = 0
             eng.config.datanorm = 0
             observed_sum = np.sum(eng.harray)

@@ -1720,7 +1720,7 @@ def dataprep(datatop, config, peaks=True, intthresh=True, silent=False):
     redper = config.reductionpercent
 
     data2 = deepcopy(datatop)
-    if type(newmin) != str and type(newmax) != str:
+    if newmin is not None and newmax is not None:
         # Crop Data
         data2 = datachop(data2, newmin, newmax)
 
@@ -3138,27 +3138,6 @@ def find_all_dependencies(path):
 
             dlls += find_all_dependencies(entry.path)
     return dlls
-
-
-def force_register(path):
-    prev_path = path
-    path = path.split("\\")
-    path = '//'.join(path[:-4])
-    path = os.path.join(path, "installer.bat")
-    if os.path.exists(path):
-        import subprocess
-        subprocess.Popen([path], shell=True).wait()
-        exit()
-    else:
-        path = prev_path.split("\\")
-        path = '//'.join(path[:-3])
-        path = os.path.join(path, "installer.bat")
-        if os.path.exists(path):
-            import subprocess
-            subprocess.Popen([path], shell=True).wait()
-            exit()
-        else:
-            print("PATH", path + "NOT FOUND")
 
 
 if __name__ == "__main__":

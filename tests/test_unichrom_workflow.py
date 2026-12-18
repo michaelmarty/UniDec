@@ -11,6 +11,25 @@ from unidec.modules.unidecstructure import UniDecConfig
 
 
 class TestUniChromWorkflow(unittest.TestCase):
+    def test_data_and_extract_normalization_default_to_off(self):
+        engine = ChromEngine()
+        config = engine.config
+        self.assertEqual((config.datanorm, config.exnorm), (0, 0))
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "sample.hdf5")
+            engine.data.new_file(str(path))
+            config.datanorm = config.exnorm = 1
+            config.read_hdf5(str(path), project=True)
+            self.assertEqual((config.datanorm, config.exnorm), (0, 0))
+
+            config.datanorm = config.exnorm = 1
+            config.write_hdf5(str(path))
+            engine.reset_config()
+            self.assertEqual((config.datanorm, config.exnorm), (0, 0))
+            config.read_hdf5(str(path), project=True)
+            self.assertEqual((config.datanorm, config.exnorm), (1, 1))
+
     def test_legacy_outputs_are_discovered_without_redirecting_project_writes(self):
         with tempfile.TemporaryDirectory(prefix="unichrom-legacy-outputs-") as directory:
             root = Path(directory)
@@ -185,7 +204,7 @@ class TestUniChromWorkflow(unittest.TestCase):
     def test_positive_width_is_written_for_c_dispatch(self, call):
         engine = object.__new__(ChromEngine)
         engine.config = Mock()
-        engine.config.dtsig = 2.5
+        engine.config.chromsig = 2.5
         engine.pks = Mock()
         engine.data = Mock()
         engine.check_badness = Mock(return_value=0)
@@ -203,7 +222,7 @@ class TestUniChromWorkflow(unittest.TestCase):
     def test_zero_width_uses_regular_metaunidec(self, call):
         engine = object.__new__(ChromEngine)
         engine.config = Mock()
-        engine.config.dtsig = 0
+        engine.config.chromsig = 0
         engine.pks = Mock()
         engine.data = Mock()
         engine.check_badness = Mock(return_value=0)

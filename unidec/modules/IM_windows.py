@@ -1,6 +1,5 @@
 import os
 import wx
-import wx.lib.mixins.listctrl as listmix
 # noinspection PyUnresolvedReferences
 import numpy as np
 # import matplotlib.cm as cm
@@ -9,6 +8,10 @@ from unidec.modules.plotting import PlottingWindow
 # noinspection PyUnresolvedReferences
 import unidec.tools as ud
 from unidec.modules.IM_functions import *
+
+from unidec.modules.gui_elements.list_controls import EditableListCtrl, delete_rows, selected_rows, show_delete_menu
+from unidec.modules.gui_elements.parameter_controls import add_numeric_control, save_parameter_controls
+from unidec.modules.unidec_parameters import IM_TWAVE_GAS_MASS
 
 __author__ = 'Michael.Marty'
 
@@ -19,7 +22,7 @@ IMToolExtract is for extracting the CCS distribution for specific slices of the 
 """
 
 
-class IMListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMixin):
+class IMListCtrl(EditableListCtrl):
     def __init__(self, parent, id_val, pos=wx.DefaultPosition, size=wx.DefaultSize, style=0):
         """
         Create listctrl with 2 columns.
@@ -30,9 +33,7 @@ class IMListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMi
         :param style: Passed to wx.ListCtrl
         :return: None
         """
-        wx.ListCtrl.__init__(self, parent, id_val, pos, size, style)
-        listmix.ListCtrlAutoWidthMixin.__init__(self)
-        listmix.TextEditMixin.__init__(self)
+        super().__init__(parent, id_val, pos, size, style)
         self.InsertColumn(0, "Mass (Da)")
         self.InsertColumn(1, "CCS (\u212B\u00B2)")
         self.SetColumnWidth(0, 100)
@@ -88,31 +89,10 @@ class IMListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMi
         return list_out
 
     def on_right_click(self, event):
-        """
-        Create a right click menu.
-        :param event: Unused event
-        :return: None
-        """
-        if hasattr(self, "popupID1"):
-            menu = wx.Menu()
-            menu.Append(self.popupID1, "Delete")
-            self.PopupMenu(menu)
-            menu.Destroy()
+        show_delete_menu(self)
 
     def on_delete(self, event):
-        """
-        Delete the selected item.
-        :param event: Unused event.
-        :return: None
-        """
-        item = self.GetFirstSelected()
-        num = self.GetSelectedItemCount()
-        selection = [item]
-        for i in range(1, num):
-            item = self.GetNextSelected(item)
-            selection.append(item)
-        for i in range(0, num):
-            self.DeleteItem(selection[num - i - 1])
+        delete_rows(self, selected_rows(self))
 
 
 class IMListCtrlPanel(wx.Panel):
@@ -171,15 +151,7 @@ class IMTools(wx.Dialog):
         self.CenterOnParent()
 
     def setup_panel(self):
-        """
-        Make/remake the main panel.
-        :return: None
-        """
-        # TODO: Inherit this from mainwindow somehow so controls are the same.
-        for child in self.pnl.GetChildren():
-            child.Destroy()
-        for child in self.pnl2.GetChildren():
-            child.Destroy()
+        """Build the dialog and its persistent widgets."""
         vbox = wx.BoxSizer(wx.VERTICAL)
         sb = wx.StaticBox(self.pnl, label='Ion Mobility Parameters Tool')
         sbs = wx.StaticBoxSizer(sb, orient=wx.VERTICAL)
@@ -191,69 +163,15 @@ class IMTools(wx.Dialog):
         ctlsizer = wx.BoxSizer(wx.HORIZONTAL)
         sb2 = wx.StaticBox(sb, label='Instrumental Parameters')
         sbs2 = wx.StaticBoxSizer(sb2, orient=wx.VERTICAL)
-        gbox1c = wx.GridBagSizer(wx.VERTICAL)
-        size1 = (75, -1)
         self.ctltwave = wx.RadioBox(sb2, label="", choices=["Linear Cell", "Travelling Wave"])
         self.Bind(wx.EVT_RADIOBOX, self.on_flip_twave, self.ctltwave)
-        gbox1c.Add(self.ctltwave, (0, 0), span=(1, 5))
+        self._calibration_panel = wx.Panel(sb2)
+        calibration_sizer = wx.GridBagSizer(wx.VERTICAL)
+        self._calibration_panel.SetSizer(calibration_sizer)
+        sbs2.Add(self.ctltwave, 0, wx.BOTTOM, border=calibration_sizer.GetVGap())
+        sbs2.Add(self._calibration_panel, 0, wx.EXPAND)
+        self._rebuild_calibration_panel()
 
-        self.twave = self.config.twaveflag > 0
-        if not self.twave:
-            self.ctltwave.SetSelection(0)
-            # Linear Mode controls
-            self.ctlvolt = wx.TextCtrl(sb2, value="", size=size1)
-            gbox1c.Add(self.ctlvolt, (1, 1), span=(1, 1))
-            gbox1c.Add(wx.StaticText(sb2, label="Voltage (V): "), (1, 0), flag=wx.ALIGN_CENTER_VERTICAL)
-
-            self.ctlpressure = wx.TextCtrl(sb2, value='', size=size1)
-            gbox1c.Add(self.ctlpressure, (2, 1), span=(1, 1))
-            gbox1c.Add(wx.StaticText(sb2, label="Pressure (Torr): "), (2, 0), flag=wx.ALIGN_CENTER_VERTICAL)
-
-            self.ctltemp = wx.TextCtrl(sb2, value='', size=size1)
-            gbox1c.Add(self.ctltemp, (3, 1), span=(1, 1))
-            gbox1c.Add(wx.StaticText(sb2, label="Temperature (\u00B0C): "), (3, 0),
-                       flag=wx.ALIGN_CENTER_VERTICAL)
-
-            self.ctlgasmass = wx.TextCtrl(sb2, value='', size=size1)
-            gbox1c.Add(self.ctlgasmass, (4, 1), span=(1, 1))
-            gbox1c.Add(wx.StaticText(sb2, label="Gas Mass (Da): "), (4, 0), flag=wx.ALIGN_CENTER_VERTICAL)
-
-            self.ctlto = wx.TextCtrl(sb2, value='', size=size1)
-            gbox1c.Add(self.ctlto, (5, 1), span=(1, 1))
-            gbox1c.Add(wx.StaticText(sb2, label="Dead Time (t\u2080 in ms): "), (5, 0),
-                       flag=wx.ALIGN_CENTER_VERTICAL)
-
-            self.ctldriftlength = wx.TextCtrl(sb2, value='', size=size1)
-            gbox1c.Add(self.ctldriftlength, (6, 1), span=(1, 1))
-            gbox1c.Add(wx.StaticText(sb2, label="Drift Cell Length (m)"), (6, 0),
-                       flag=wx.ALIGN_CENTER_VERTICAL)
-
-        else:
-            self.ctltwave.SetSelection(1)
-            # T-Wave Controls
-            self.ctltcal1 = wx.TextCtrl(sb2, value="", size=size1)
-            gbox1c.Add(self.ctltcal1, (1, 1), span=(1, 1))
-            gbox1c.Add(wx.StaticText(sb2, label="Calibration Parameter 1: "), (1, 0),
-                       flag=wx.ALIGN_CENTER_VERTICAL)
-
-            self.ctltcal2 = wx.TextCtrl(sb2, value='', size=size1)
-            gbox1c.Add(self.ctltcal2, (2, 1), span=(1, 1))
-            gbox1c.Add(wx.StaticText(sb2, label="Calibration Parameter 2: "), (2, 0),
-                       flag=wx.ALIGN_CENTER_VERTICAL)
-
-            self.ctledc = wx.TextCtrl(sb2, value='', size=size1)
-            gbox1c.Add(self.ctledc, (3, 1), span=(1, 1))
-            gbox1c.Add(wx.StaticText(sb2, label="EDC Parameter: "), (3, 0), flag=wx.ALIGN_CENTER_VERTICAL)
-
-            self.ctlgasmass = wx.TextCtrl(sb2, value='', size=size1)
-            gbox1c.Add(self.ctlgasmass, (4, 1), span=(1, 1))
-            gbox1c.Add(wx.StaticText(sb2, label="Gas Mass (Da): "), (4, 0), flag=wx.ALIGN_CENTER_VERTICAL)
-
-            self.ctltwavecaltype = wx.Choice(sb2, -1, choices=list(self.config.twavedict.values()))
-            gbox1c.Add(self.ctltwavecaltype, (5, 1), span=(1, 1))
-            gbox1c.Add(wx.StaticText(sb2, label="Calibration Type: "), (5, 0), flag=wx.ALIGN_CENTER_VERTICAL)
-
-        sbs2.Add(gbox1c, 0, wx.EXPAND)
         ctlsizer.Add(sbs2, 0, wx.EXPAND)
 
         vbox2 = wx.BoxSizer(wx.VERTICAL)
@@ -279,7 +197,6 @@ class IMTools(wx.Dialog):
         self.Bind(wx.EVT_CLOSE, self.on_close_cancel)
         hboxend.Add(okbutton)
         hboxend.Add(closebutton, flag=wx.LEFT, border=5)
-        # TODO: There is a strange bug whereby the closebutton is not drawn when the window is flipped...
         self.pnl2.SetSizer(hboxend)
 
         vbox.Add(self.pnl, proportion=1, flag=wx.ALL | wx.EXPAND, border=5)
@@ -288,6 +205,68 @@ class IMTools(wx.Dialog):
         self.SetSizer(vbox)
         vbox.Fit(self)
 
+    def _rebuild_calibration_panel(self):
+        """Replace the fields for the active cell type."""
+        panel = self._calibration_panel
+        gbox1c = panel.GetSizer()
+        gbox1c.Clear(delete_windows=True)
+        size1 = (75, -1)
+        self.twave = self.config.twaveflag > 0
+        self.controls = []
+        if not self.twave:
+            # Linear Mode controls
+            self.ctlvolt = add_numeric_control(self.controls, panel, "volt", size1, tooltip="")
+            gbox1c.Add(self.ctlvolt, (0, 1), span=(1, 1))
+            gbox1c.Add(wx.StaticText(panel, label="Voltage (V): "), (0, 0), flag=wx.ALIGN_CENTER_VERTICAL)
+
+            self.ctlpressure = add_numeric_control(self.controls, panel, "pressure", size1, tooltip="")
+            gbox1c.Add(self.ctlpressure, (1, 1), span=(1, 1))
+            gbox1c.Add(wx.StaticText(panel, label="Pressure (Torr): "), (1, 0), flag=wx.ALIGN_CENTER_VERTICAL)
+
+            self.ctltemp = add_numeric_control(self.controls, panel, "temp", size1, tooltip="")
+            gbox1c.Add(self.ctltemp, (2, 1), span=(1, 1))
+            gbox1c.Add(wx.StaticText(panel, label="Temperature (\u00B0C): "), (2, 0),
+                       flag=wx.ALIGN_CENTER_VERTICAL)
+
+            self.ctlgasmass = add_numeric_control(self.controls, panel, "gasmass", size1, tooltip="")
+            gbox1c.Add(self.ctlgasmass, (3, 1), span=(1, 1))
+            gbox1c.Add(wx.StaticText(panel, label="Gas Mass (Da): "), (3, 0), flag=wx.ALIGN_CENTER_VERTICAL)
+
+            self.ctlto = add_numeric_control(self.controls, panel, "tnaught", size1, tooltip="")
+            gbox1c.Add(self.ctlto, (4, 1), span=(1, 1))
+            gbox1c.Add(wx.StaticText(panel, label="Dead Time (t\u2080 in ms): "), (4, 0),
+                       flag=wx.ALIGN_CENTER_VERTICAL)
+
+            self.ctldriftlength = add_numeric_control(self.controls, panel, "driftlength", size1, tooltip="")
+            gbox1c.Add(self.ctldriftlength, (5, 1), span=(1, 1))
+            gbox1c.Add(wx.StaticText(panel, label="Drift Cell Length (m)"), (5, 0),
+                       flag=wx.ALIGN_CENTER_VERTICAL)
+
+        else:
+            # T-Wave Controls
+            self.ctltcal1 = add_numeric_control(self.controls, panel, "tcal1", size1, tooltip="")
+            gbox1c.Add(self.ctltcal1, (0, 1), span=(1, 1))
+            gbox1c.Add(wx.StaticText(panel, label="Calibration Parameter 1: "), (0, 0),
+                       flag=wx.ALIGN_CENTER_VERTICAL)
+
+            self.ctltcal2 = add_numeric_control(self.controls, panel, "tcal2", size1, tooltip="")
+            gbox1c.Add(self.ctltcal2, (1, 1), span=(1, 1))
+            gbox1c.Add(wx.StaticText(panel, label="Calibration Parameter 2: "), (1, 0),
+                       flag=wx.ALIGN_CENTER_VERTICAL)
+
+            self.ctledc = add_numeric_control(self.controls, panel, "edc", size1, tooltip="")
+            gbox1c.Add(self.ctledc, (2, 1), span=(1, 1))
+            gbox1c.Add(wx.StaticText(panel, label="EDC Parameter: "), (2, 0), flag=wx.ALIGN_CENTER_VERTICAL)
+
+            self.ctlgasmass = add_numeric_control(self.controls, panel, "gasmass", size1, tooltip="")
+            gbox1c.Add(self.ctlgasmass, (3, 1), span=(1, 1))
+            gbox1c.Add(wx.StaticText(panel, label="Gas Mass (Da): "), (3, 0), flag=wx.ALIGN_CENTER_VERTICAL)
+
+            self.ctltwavecaltype = wx.Choice(panel, -1, choices=list(self.config.twavedict.values()))
+            gbox1c.Add(self.ctltwavecaltype, (4, 1), span=(1, 1))
+            gbox1c.Add(wx.StaticText(panel, label="Calibration Type: "), (4, 0), flag=wx.ALIGN_CENTER_VERTICAL)
+
+        panel.InvalidateBestSize()
         self.load_to_gui(0)
 
     def on_close(self, e):
@@ -315,20 +294,10 @@ class IMTools(wx.Dialog):
         :param e: Unused event
         :return: None
         """
-        if not self.twave:
-            self.ctltwave.SetSelection(0)
-            self.ctlvolt.SetValue(str(self.config.volt))
-            self.ctltemp.SetValue(str(self.config.temp))
-            self.ctlpressure.SetValue(str(self.config.pressure))
-            self.ctlgasmass.SetValue(str(self.config.gasmass))
-            self.ctlto.SetValue(str(self.config.to))
-            self.ctldriftlength.SetValue(str(self.config.driftlength))
-        else:
-            self.ctltwave.SetSelection(1)
-            self.ctltcal1.SetValue(str(self.config.tcal1))
-            self.ctltcal2.SetValue(str(self.config.tcal2))
-            self.ctledc.SetValue(str(self.config.edc))
-            self.ctlgasmass.SetValue(str(self.config.gasmass))
+        self.ctltwave.SetSelection(int(self.twave))
+        for control in self.controls:
+            control.load(self.config)
+        if self.twave:
             self.ctltwavecaltype.SetSelection(list(self.config.twavedict.keys()).index(self.config.twaveflag))
 
     def get_from_gui(self, e):
@@ -337,18 +306,9 @@ class IMTools(wx.Dialog):
         :param e: Unused event
         :return: None
         """
-        if not self.twave:
-            self.config.volt = ud.string_to_value(self.ctlvolt.GetValue())
-            self.config.temp = ud.string_to_value(self.ctltemp.GetValue())
-            self.config.pressure = ud.string_to_value(self.ctlpressure.GetValue())
-            self.config.gasmass = ud.string_to_value(self.ctlgasmass.GetValue())
-            self.config.to = ud.string_to_value(self.ctlto.GetValue())
-            self.config.driftlength = ud.string_to_value(self.ctldriftlength.GetValue())
-        else:
-            self.config.tcal1 = ud.string_to_value(self.ctltcal1.GetValue())
-            self.config.tcal2 = ud.string_to_value(self.ctltcal2.GetValue())
-            self.config.edc = ud.string_to_value(self.ctledc.GetValue())
-            self.config.gasmass = ud.string_to_value(self.ctlgasmass.GetValue())
+        defaults = {"gasmass": IM_TWAVE_GAS_MASS} if self.twave else None
+        save_parameter_controls((self.config, self.controls), defaults=defaults)
+        if self.twave:
             self.config.twaveflag = list(self.config.twavedict.keys())[self.ctltwavecaltype.GetSelection()]
 
     def on_add(self, e):
@@ -396,7 +356,7 @@ class IMTools(wx.Dialog):
 
     def on_flip_twave(self, e):
         """
-        Flip configuration from linear to t-wave. Changes the gas from Ni to He or visa versa. Remakes the GUI.
+        Switch the cell type, gas default, and calibration fields.
         :param e: Unused event
         :return: None
         """
@@ -405,10 +365,16 @@ class IMTools(wx.Dialog):
             self.config.gasmass = 4.002602
             print("Using Linear Cell")
         elif self.config.twaveflag > 0:
-            self.config.gasmass = 28.0134
+            self.config.gasmass = IM_TWAVE_GAS_MASS
             print("Using Travelling Wave")
-        self.setup_panel()
-        self.ctltwave.SetSelection(int(self.twave))
+        self._rebuild_calibration_panel()
+        current_size = self.GetClientSize()
+        fitted_size = wx.Size(current_size)
+        fitted_size.IncTo(self.GetSizer().GetMinSize())
+        if fitted_size != current_size:
+            self.SetClientSize(fitted_size)
+        self.Layout()
+        self._calibration_panel.Layout()
 
 
 class IMToolExtract(wx.Dialog):

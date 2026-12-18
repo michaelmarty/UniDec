@@ -19,15 +19,6 @@ def scr(score):
     return str(s)
 
 
-def scr2(p):
-    scores = [p.dscore, p.uscore, p.mscore, p.cs_score, p.fscore]
-    strings = [scr(s) for s in scores]
-    out = ""
-    for s in strings:
-        out += s + ","
-    return out
-
-
 def score_plots(eng):
     import matplotlib.pyplot as plt
     ztab = eng.data.ztab

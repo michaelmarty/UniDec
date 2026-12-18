@@ -4,9 +4,20 @@ Use `unidec.modules.IMEng.UniDecIM` for ion mobility spectra. The engine can run
 
 ## Inputs and calibration
 
-For text input, supply three numeric columns in this order: **m/z, drift or arrival time (ms), intensity**. A sparse list can omit zero-intensity bins. UniDec expands the input onto a dense rectangular grid and builds the raw m/z projection by summing intensities over time. Use finite values and coordinates from the instrument's sampled axes. Support for other formats, such as combined-ion-mobility mzML, depends on the importer.
+For text input, supply three numeric columns in this order: **m/z, drift or arrival time, intensity**. The time column is in milliseconds by default. A sparse list can omit zero-intensity bins. UniDec expands the input onto a dense rectangular grid and builds the raw m/z projection by summing intensities over time. Use finite values and coordinates from the instrument's sampled axes. Support for other formats, such as combined-ion-mobility mzML, depends on the importer.
 
-Set instrument calibration before running real samples. The native engine uses this calibration to convert arrival time to collision cross section (CCS). Drift-tube and traveling-wave calibrations have different settings. The fixture below matches the engine's built-in drift-tube calibration defaults. The public [parameter reference](../api/configuration.md) covers time selection, smoothing and background subtraction, time peak width, and CCS bounds and bin size. Instrument calibration fields such as `twaveflag` belong to the engine configuration and are outside the validated session schema.
+Set the instrument calibration before running real samples. The native engine uses it to convert arrival time to collision cross section (CCS). Use `get_parameters()` to discover the IM-MS schema and `set_parameters()` to apply a calibration in Python or through MCP. Send `twaveflag` and the coefficients for the new mode in one mapping. Validation uses the proposed mode and any existing values the update leaves in place.
+
+| `twaveflag` | Calibration | Active settings |
+| --- | --- | --- |
+| 0 | Drift tube | `temp` in °C, `pressure` in Torr, `volt` in V, `driftlength` in m, `gasmass` in Da, and `to` in ms. Gas mass and drift length must be positive. Zero pressure, zero voltage, or exactly −273.15 °C selects Agilent beta calibration, with beta supplied as `driftlength`. |
+| 1 | Traveling-wave logarithmic | Nonzero `tcal1`, `tcal2`, positive `gasmass`, and `edc`. |
+| 2 | Traveling-wave linear | Nonzero `tcal1`, `tcal2`, positive `gasmass`, and `edc`. |
+| 3 | Traveling-wave power law | Positive `tcal1`, nonzero `tcal2`, positive `gasmass`, and `edc`. |
+| 4 | SLIM quadratic | `tcal1`, `tcal2`, nonzero `tcal3`, and `edc`. |
+| 5 | SLIM cubic | `tcal1`, `tcal2`, `tcal3`, nonzero `tcal4`, and `edc`. |
+
+Zero `edc` disables the arrival-time correction. For `tcal3` and `tcal4`, Python `None`, MCP `null`, and the legacy text sentinel `-1` represent an unset coefficient. When the input time axis contains bin indices, set `pusher` in microseconds per bin and supply `mindt` and `maxdt` in converted milliseconds. A zero pusher period leaves the input times as given. The bundled example below uses the built-in drift-tube calibration. See the [parameter reference](../api/configuration.md) for the remaining IM-MS settings.
 
 ## Run the bundled spectrum
 

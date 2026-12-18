@@ -9,7 +9,7 @@ from unidec.modules.ChromEng import *
 from unidec.modules import IM_functions
 from unidec.modules.IM_functions import calc_linear_ccs, calc_linear_ccsconst
 import unidec.tools as ud
-from unidec.modules.unidecstructure import UniDecConfig
+from unidec.modules.unidecstructure import HTseqDict, UniDecConfig
 
 # import matplotlib.pyplot as plt
 import scipy.fft as fft
@@ -22,16 +22,6 @@ from unidec.modules.unidecstructure import ChromatogramContainer
 
 # import fast_histogram
 # import pyfftw.interfaces.numpy_fft as fft
-
-HTseqDict = {'2': '101', '3': '1110100', '4': '000100110101111', '5': '0000100101100111110001101110101',
-             '6': '000001000011000101001111010001110010010110111011001101010111111',
-             '7': '0000001000001100001010001111001000101100111010100111110100001110001001001101101011011110110001101001011101110011001010101111111',
-             '8': '000000010111000111011110001011001101100001111001110000101011111111001011110100101000011011101101111101011101000001100101010100011010110001100000100101101101010011010011111101110011001111011001000010000001110010010011000100111010101101000100010100100011111',
-             '-2': '010', '-3': '0001011', '-4': '111011001010000', '-5': '1111011010011000001110010001010',
-             '-103': '0010111', '-105': '1010111011000111110011010010000', '5S4': '1001011001111100011011101010000',
-             '5S13': '1111100011011101010000100101100', '5S15': '1110001101110101000010010110011'
-             }
-
 
 class HTEng:
     def __init__(self, *args, **kwargs):
@@ -630,6 +620,8 @@ class UniChromCDEng(HTEng, UniDecCD):
         """
         super(UniChromCDEng, self).__init__(*args, **kwargs)
         print("HT-CD-MS Engine")
+        self.config.agent_mode = "uccd"
+        self.config.chromsig = 0.0
         self.config.poolflag = 0
 
         self.hstack = None
@@ -827,11 +819,11 @@ class UniChromCDEng(HTEng, UniDecCD):
         scan_counts = np.bincount(scan_indexes, minlength=len(self.scans))
         self.hstack[scan_counts <= 1] = 0
 
-        if self.config.smooth > 0 or self.config.smoothdt > 0:
-            print("Histogram Smoothing:", self.config.smooth, self.config.smoothdt)
+        if self.config.smooth > 0 or self.config.smoothz > 0:
+            print("Histogram Smoothing:", self.config.smooth, self.config.smoothz)
             for i in range(len(self.hstack)):
                 self.hstack[i] = IM_functions.smooth_2d(
-                    self.hstack[i], self.config.smoothdt, self.config.smooth
+                    self.hstack[i], self.config.smoothz, self.config.smooth
                 )
 
         if self.config.intthresh > 0 or self.config.reductionpercent > 0:
@@ -846,11 +838,11 @@ class UniChromCDEng(HTEng, UniDecCD):
 
             self.hstack *= summed_harray > 0
 
-        if self.config.subbuff > 0 or self.config.subbufdt > 0:
-            print("Histogram Background Subtraction:", self.config.subbuff, self.config.subbufdt)
+        if self.config.subbuff > 0 or self.config.subbufz > 0:
+            print("Histogram Background Subtraction:", self.config.subbuff, self.config.subbufz)
             for i in range(len(self.hstack)):
                 self.hstack[i] = IM_functions.subtract_complex_2d(
-                    self.hstack[i].transpose(), self.config
+                    self.hstack[i].transpose(), self.config, y_width=self.config.subbufz
                 ).transpose()
 
         self.hstack = self.hist_filter_smash(self.hstack)

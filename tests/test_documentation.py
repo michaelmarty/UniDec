@@ -1,10 +1,12 @@
 """Focused checks for the published Python API and synthetic examples."""
 
+import csv
 import importlib
 import inspect
 from pathlib import Path
 import pkgutil
 import re
+import runpy
 import socket
 import subprocess
 import unittest
@@ -79,6 +81,10 @@ TIER1 = {
             "export_regression_fixture",
         ),
         "unidec.session.UniDecCDSessionEngineAdapter": (),
+        "unidec.session.UniChromCDSession": (
+            "get_parameters",
+            "set_parameters",
+        ),
         "unidec.meta_session.MetaUniDecCollectionSession": (
             "open_collection",
             "get_state",
@@ -126,6 +132,25 @@ PLACEHOLDER = re.compile(r"^(?:todo|tbd|fixme|placeholder|stub|not implemented)\
 
 
 class TestSupportedDocumentation(unittest.TestCase):
+    def test_public_parameter_reference(self):
+        script = runpy.run_path(str(DOCS / "_scripts" / "generate_api_docs.py"))
+        render = script["render_parameter_reference"]
+        page = render()
+        self.assertEqual(page, render())
+
+        rows = list(csv.reader(line[3:] for line in page.splitlines() if line.startswith('   "``')))
+        by_name = {row[0][2:-2]: row for row in rows}
+        self.assertEqual(len(rows), len(by_name))
+        self.assertEqual(by_name["minmz"][6], "``None``")
+        self.assertEqual(
+            by_name["mzsig"][6],
+            "``0.85`` (ms, imms, metaunidec); ``10`` (cdms, uccd); ``1`` (unichrom)",
+        )
+        self.assertEqual(by_name["HTtimepad"][5:7], ["uccd", "``0``"])
+        self.assertIn(":ref:`unichromcd-parameter-session`", by_name["HTtimepad"][2])
+        self.assertEqual(by_name["chromsig"][5:7], ["unichrom, uccd", "``0.0``"])
+        self.assertTrue({"rawflag", "meta_fast", "csig", "zzsig", "subtype"}.isdisjoint(by_name))
+
     def test_inventory_matches_curated_references(self):
         for page, groups in TIER1.items():
             with self.subTest(page=page):

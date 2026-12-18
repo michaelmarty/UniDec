@@ -68,6 +68,34 @@ class TestUniDecWorkflows(unittest.TestCase):
         self.app.export_config()
         self.assertEqual(self.app.eng.config.suppression_percent, 0.25)
 
+    def test_unidecnet_checkbox_round_trips_and_deconvolves(self):
+        if not self.app.eng.config.net_available():
+            self.skipTest("netflag 1 weights are not beside the UniDec binary")
+        controls = self.app.view.controls
+        config = self.app.eng.config
+        config.netflag = 1
+        self.app.import_config()
+        self.assertTrue(controls.ctlnetflag.GetValue())
+        controls.ctlnetflag.SetValue(False)
+        self.app.export_config()
+        self.assertEqual(config.netflag, 0)
+
+        spectrum = copy_unidec_example(self.tempdir.name, "ADH.txt")
+        self.app.on_open_file(spectrum.name, str(spectrum.parent), clean=True)
+        settings = copy_unidec_example(self.tempdir.name, "ADH_unidecfiles", "ADH_conf.dat")
+        config.config_import(str(settings))
+        config.linflag = 0
+        self.app.import_config()
+        controls.ctlnetflag.SetValue(True)
+        self.app.on_dataprep_button(0)
+        self.app.on_unidec_button(0)
+        self.app.on_pick_peaks(0)
+        self.assertEqual(config.netflag, 1)
+        self.assertGreater(len(self.app.eng.data.massdat), 0)
+        self.assertTrue(np.isfinite(self.app.eng.data.massdat).all())
+        dominant_peak = max(self.app.eng.pks.peaks, key=lambda peak: peak.height)
+        self.assertAlmostEqual(dominant_peak.mass, 148000, delta=250)
+
     def test_ms_process_deconvolve_pick_and_restore_state(self):
         spectrum = copy_unidec_example(self.tempdir.name, "ADH.txt")
         self.app.on_open_file(spectrum.name, str(spectrum.parent), clean=True)

@@ -1,4 +1,4 @@
-version 9.0.2
+version 9.0.3
 imflag 0
 cdmsflag 1
 input input.dat
@@ -61,16 +61,17 @@ peaknorm 1
 datanorm 0
 baselineflag 1
 orbimode 0
-integratelb -1.0
-integrateub -1.0
+integratelb auto
+integrateub auto
 filterwidth 20
 zerolog -12.0
-doubledec False
+doubledec 0
 CDslope 0.2074
 CDzbins 1
 CDres 0.0
 CDScanStart -1
 CDScanEnd -1
+CDiitflag 0
 CDprethresh 0.0
 HTksmooth 0.0
 CDScanCompress 0
@@ -88,7 +89,7 @@ HTtimeshift 7.0
 htbit 5
 FTstart 5.0
 FTend 1000.0
-FTflatten False
+FTflatten 0
 FTapodize 1
 demultiplexmode HT
 FTsmooth 0.0
@@ -97,8 +98,8 @@ HTwin 5
 csig 5.0
 smoothdt 0.0
 subbufdt 0.0
-centroided False
-verbose False
+centroided 0
+verbose 0
 zout 0
 pusher 0.0
 mindt -1.0

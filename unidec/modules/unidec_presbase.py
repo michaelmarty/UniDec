@@ -2,6 +2,7 @@ import wx
 from unidec.modules.isolated_packages import FileDialogs, biopolymer_calculator
 from unidec.modules import peakwidthtools
 import os
+import time
 import numpy as np
 import unidec.tools as ud
 from unidec.modules import ManualSelectionWindow, peakstructure
@@ -143,6 +144,69 @@ class UniDecPres(object):
     def on_dataprep_button(self, e=None):
         print("Empty Function")
 
+    def on_open(self, e=None):
+        """
+        Open dialog for file opening
+        :param e: unused space for event
+        :return: None
+        """
+        dlg = wx.FileDialog(self.view, "Choose a data file in x y list, mzML, or Thermo Raw format", '', "", "*.*")
+        if dlg.ShowModal() == wx.ID_OK:
+            self.view.SetStatusText("Opening", number=5)
+            filename = dlg.GetFilename()
+            print("Opening: ", filename)
+            if os.path.splitext(filename)[1] == ".zip":
+                print("Can't open zip, try Load State.")
+                return
+            dirname = dlg.GetDirectory()
+            self.on_open_file(filename, dirname)
+        dlg.Destroy()
+
+    def on_paste_spectrum(self, e=None):
+        """
+        Gets spectum from the clipboard, writes it to a new file, and then opens that new file.
+        :param e: unused space for event
+        :return: None
+        """
+        try:
+            wx.TheClipboard.Open()
+            do = wx.TextDataObject()
+            wx.TheClipboard.GetData(do)
+            wx.TheClipboard.Close()
+            text = do.GetText()
+            text = text.splitlines()
+            data = []
+            fname = "PastedSpectrum_" + str(time.strftime("%Y_%b_%d_%H_%M_%S")) + ".txt"
+            for t in text:
+                if ".RAW" in t:
+                    print(t)
+                    fname = os.path.splitext(t)[0] + ".txt"
+                line = t.split()
+                if len(line) == 2:
+                    try:
+                        mz = float(line[0])
+                        i = float(line[1])
+                        data.append([mz, i])
+                    except (ValueError, TypeError):
+                        pass
+            data = np.array(data)
+            if len(data) > 0:
+                if os.getcwd() == self.eng.config.UniDecDir:
+                    topdir = os.path.dirname(os.getcwd())
+                else:
+                    topdir = os.path.dirname(os.path.dirname(os.getcwd()))
+                newdir = os.path.join(topdir, "UniDecPastedSpectra")
+                if not os.path.isdir(newdir):
+                    os.mkdir(newdir)
+                np.savetxt(os.path.join(newdir, fname), data)
+                print("Saved Pasted Spectrum as File:", fname, " in directory:", newdir)
+                self.on_open_file(fname, newdir, refresh=True)
+            else:
+                print("Paste failed, got: ", data)
+        except Exception as e:
+            print(e)
+            wx.MessageBox("Unable to open the clipboard", "Error")
+
     def on_open_file(self, file_name, file_directory, time_range=None, refresh=False):
         print("Empty Function")
 
@@ -154,6 +218,15 @@ class UniDecPres(object):
 
     def on_replot(self, e=None, plotsums=True):
         print("Empty Function")
+
+    def on_flip_tabbed(self, e=None):
+        tabbed = self.view.tabbed if e == 0 else 1 - self.view.tabbed
+        self.view.set_plot_layout(tabbed)
+        try:
+            self.on_replot(e)
+        except Exception as exc:
+            print("Failed to replot when switching plot layouts:", exc)
+        print("Tabbed Mode" if tabbed else "Single Plot Window Mode")
 
     def peak_plots(self, e=None):
         print("Empty Function")
@@ -192,8 +265,8 @@ class UniDecPres(object):
         :param e: unused space for event
         :return: None
         """
-        print("Saved: ", self.eng.config.defaultconfig)
         self.export_config(self.eng.config.defaultconfig)
+        print("Saved: ", self.eng.config.defaultconfig)
         pass
 
     def on_load_default(self, e=None, defaultconfig=None):
@@ -302,14 +375,9 @@ class UniDecPres(object):
         pass
 
     def on_filter_peaks(self, e=None):
-        defaultvalue = "40"
-        try:
-            defaultvalue = str(self.eng.fdrs[0, 1] * 100)
-        except:
-            pass
         dialog = miscwindows.SingleInputDialog(self.view)
         dialog.initialize_interface(title="Minimum DScore", message="Set Minimum DScore Value (%): ",
-                                    defaultvalue=defaultvalue)
+                                    defaultvalue="40")
         dialog.ShowModal()
 
         try:
@@ -436,7 +504,9 @@ class UniDecPres(object):
         else:
             peaksel = mass
         peakpos = (peaksel + charges * self.eng.config.adductmass) / charges
-        boo1 = np.all([peakpos < self.eng.config.maxmz, peakpos > self.eng.config.minmz], axis=0)
+        lower = -np.inf if self.eng.config.minmz is None else self.eng.config.minmz
+        upper = np.inf if self.eng.config.maxmz is None else self.eng.config.maxmz
+        boo1 = (peakpos < upper) & (peakpos > lower)
         peakpos = peakpos[boo1]
         charges = charges[boo1]
         index = 0

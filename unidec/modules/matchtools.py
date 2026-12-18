@@ -731,7 +731,7 @@ def dar_calc(pks, protein_mass, drug_mass, min_drugs, max_drugs, tolerance, inte
     :param protein_mass: The mass of the protein
     :param drug_mass: The mass of the drug
     :param min_drugs: The minimum number of drugs conjugated
-    :param max_drugs: The maximum number of drugs conjugated
+    :param max_drugs: The maximum number of drugs conjugated, inclusive
     :param tolerance: The tolerance for matching the ADC mass to a peak
     :return: The DAR
     """
@@ -752,7 +752,7 @@ def dar_calc(pks, protein_mass, drug_mass, min_drugs, max_drugs, tolerance, inte
     # Loop over all the possible numbers of drugs conjugated
     adc_heights = []
     adc_nums = []
-    for i in range(min_drugs, max_drugs):
+    for i in range(min_drugs, max_drugs + 1):
         # Calc the mass of the protein + drug
         adc_mass = protein_mass + drug_mass * i
         # Find the closest peak to the mass

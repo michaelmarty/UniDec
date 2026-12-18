@@ -384,19 +384,6 @@ def poly_fit(datatop, degree=1, weights=None):
     return fit, fitdat
 
 
-def poisson_mono_di(datatop):
-    bool1 = datatop[:, 0] % 2 == 0
-    odds = datatop[np.logical_not(bool1)]
-    fit, fitdata = poisson_fit(odds[:, 0], odds[:, 1])
-    fitdat = poisson(datatop[:, 0], fit[0], fit[1])
-    evens = datatop[bool1]
-    evens[:, 1] = evens[:, 1] - fitdat[bool1]
-    fit2, fitdata2 = poisson_fit(evens[:, 0], evens[:, 1])
-    fitdatatot = fitdat + poisson(datatop[:, 0], fit2[0], fit2[1]) * bool1
-    print(fit[1], fit2[1])
-    return fit, fit2, fitdatatot
-
-
 def multipoisson(array, datatop, oarray, background=False):
     l = len(oarray)
     fitdat = np.zeros_like(datatop[:, 1])

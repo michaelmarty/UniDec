@@ -108,6 +108,8 @@ class ChromEngine(MetaUniDec):
     def __init__(self):
         MetaUniDec.__init__(self)
         self.config.agent_mode = "unichrom"
+        self.config.datanorm = 0
+        self.config.exnorm = 0
         self.polarity = None
         self.chrompeaks = None
         self.chrompeaks_tranges = None
@@ -128,11 +130,9 @@ class ChromEngine(MetaUniDec):
         self.mzdata = None
         self.procdata = None
         self.config.default_high_res()
-        # Zero preserves the original scan-wise MetaUniDec workflow. Positive
-        # values enable coupled chromatographic deconvolution in the C engine.
-        self.config.dtsig = 0.0
+
     def run_unidec(self):
-        """Select scan-wise MetaUniDec or coupled UniChrom using ``dtsig``."""
+        """Select scan-wise MetaUniDec or coupled UniChrom using ``chromsig``."""
         if not self.check_badness():
             self.pks.peaks = []
             self.config.write_hdf5()
@@ -182,11 +182,12 @@ class ChromEngine(MetaUniDec):
         self.data.peaks = current_peaks
         self.data.export_unichrom_scores(np.asarray(score_rows).reshape((-1, 5)), self.pks.uniscore)
 
-    def open_chrom(self, path, load_hdf5=True, refresh=False, output_path=None):
+    def open_chrom(self, path, load_hdf5=True, refresh=False, output_path=None, *, carry_config=False):
         """Open a chromatogram and initialize its derived HDF5 project.
 
         For raw sources, use ``output_path`` to place the project in a chosen
         directory. Otherwise the project path is derived from the source name.
+        With ``carry_config=True``, initialize new projects from the current settings.
         """
         if os.path.splitext(path)[1] == ".hdf5":
             self.open_hdf5_file(path)
@@ -197,7 +198,7 @@ class ChromEngine(MetaUniDec):
             print("Opening: ", self.filename)
             self.path = path
             load_hdf5 = self.load_mzml(
-                self.path, load_hdf5, refresh=refresh, output_path=output_path)
+                self.path, load_hdf5, refresh=refresh, output_path=output_path, carry_config=carry_config)
             return load_hdf5
 
     def open_hdf5_file(self, path):
@@ -219,7 +220,7 @@ class ChromEngine(MetaUniDec):
         raise FileNotFoundError
         # return False, header
 
-    def load_mzml(self, path, load_hdf5=True, refresh=False, output_path=None, *args, **kwargs):
+    def load_mzml(self, path, load_hdf5=True, refresh=False, output_path=None, *args, carry_config=False, **kwargs):
         self.path = path
         name = os.path.splitext(path)[0]
         if name[-5:].lower() == ".mzml":
@@ -238,6 +239,8 @@ class ChromEngine(MetaUniDec):
                 print("Error opening prior hdf5 file:", e)
         if not os.path.isfile(self.outpath):
             self.data.new_file(self.outpath)
+            if carry_config:
+                self.config.write_hdf5(self.outpath)
             self.open(self.outpath)
 
         self.update_history()

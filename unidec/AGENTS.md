@@ -40,6 +40,13 @@ dedicated package-local CMake directory, and deploys `UniDec.exe` and
 reusing an IDE cache. It expects Intel oneAPI (compiler and MKL), Ninja, and
 HDF5 in locations discovered by the CMake project.
 
+If oneAPI setup prints `'vars.bat' is not recognized`, the shell has set
+`NoDefaultCurrentDirectoryInExePath` (agent shells often do), which breaks
+`setvars.bat`'s `call vars.bat`. Remove it for that build process only, for
+example `Remove-Item Env:NoDefaultCurrentDirectoryInExePath` in PowerShell
+before invoking the wrapper. Set `UNIDEC_BUILD_DIR` to a fresh directory to
+avoid reusing an older cache.
+
 For a direct cross-platform build from the repository root:
 
 ```shell

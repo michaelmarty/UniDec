@@ -16,7 +16,6 @@ from unidec.modules.miscwindows import DoubleInputDialog
 from unidec.modules.plotting.PlotBase import PlotBase
 from unidec.modules.plotting.plot1d import Plot1dBase
 from unidec.modules.plotting.plot2d import Plot2dBase
-from pubsub import pub
 
 # import matplotlib.style as mplstyle
 # mplstyle.use('fast')
@@ -68,8 +67,8 @@ class PlottingWindowBase(PlotBase, wx.Panel):
 
         Optional keywords:
         figsize: size of figure in inches
-        integrate: 0 or 1 of whether the plot should send the integrate pubsub when a right click is activated.
-        smash: 0 or 1 of whether the plot should send the integrate pubsub when a right click is activated.
+        integrate: 1 routes right clicks to the integration callback.
+        smash: 1 enables peak selection and smash actions. 2 emits only the m/z limits event on right click.
 
         :param args: Arguments
         :param kwargs: Keywords
@@ -81,6 +80,11 @@ class PlottingWindowBase(PlotBase, wx.Panel):
         self.EVT_SCANS_SELECTED = EVT_SCANS_SELECTED
         self.EVT_MZLIMITS = EVT_MZLIMITS
         self.EVT_SWOOP_DRAG = EVT_SWOOP_DRAG
+        self.cursor_callback = None
+        self.left_click_callback = None
+        self.integrate_callback = None
+        self.smash_callback = None
+        self.mzlimits_callback = None
 
         if "integrate" in kwargs:
             self.int = kwargs["integrate"]
@@ -107,6 +111,7 @@ class PlottingWindowBase(PlotBase, wx.Panel):
 
         wx.Window.__init__(self, *args)
         self.Bind(wx.EVT_SIZE, self.size_handler)
+        self.Bind(wx.EVT_WINDOW_DESTROY, self._clear_callbacks_on_destroy)
         # self.Bind(wx.EVT_IDLE, self.on_idle)
         self.canvas = FigureCanvasWxAgg(self, -1, self.figure)
         self.canvas.mpl_connect('button_release_event', self.on_release)
@@ -126,6 +131,15 @@ class PlottingWindowBase(PlotBase, wx.Panel):
         # self.SetSizer(self.sizer)
         # self.Show()
         # self.Layout()
+
+    def _clear_callbacks_on_destroy(self, event):
+        if event.GetEventObject() is self:
+            self.cursor_callback = None
+            self.left_click_callback = None
+            self.integrate_callback = None
+            self.smash_callback = None
+            self.mzlimits_callback = None
+        event.Skip()
 
     def repaint(self, setupzoom=True, resetzoom=False):
         """
@@ -260,17 +274,6 @@ class PlottingWindowBase(PlotBase, wx.Panel):
         path = FileDialogs.save_file_dialog()
         if path is not None:
             self.save_figure(path)
-
-    def on_save_fig(self, evt, path, **kwargs):
-        """
-        Save figure to path.
-        :param evt: wx.Event (unused)
-        :param path: Path to save figure to
-        :param kwargs: keywords passed to save_figure
-        :return: None
-        """
-        if path is not None:
-            self.save_figure(path, **kwargs)
 
     def size_handler(self, event=None, *args, **kwargs):
         """
@@ -463,25 +466,28 @@ class PlottingWindowBase(PlotBase, wx.Panel):
         self.zoom.lflag = priorlflag
 
     def on_newxy(self, x, y):
-        # print(x, y)
-        pub.sendMessage('newxy', xpos=x, ypos=y)
+        if self.cursor_callback is not None:
+            self.cursor_callback(x, y)
 
     def on_scans_selected(self, smin, smax):
-        # pub.sendMessage('scans_selected', min=smin, max=smax)
         event = ScanSelectedEvent(ScanSelectedEventType, self.GetId(), smin=smin, smax=smax)
         self.GetEventHandler().ProcessEvent(event)
 
     def on_left_click(self, x, y):
-        pub.sendMessage('left_click', xpos=x, ypos=y)
+        if self.left_click_callback is not None:
+            self.left_click_callback(x, y)
 
     def on_right_click(self, event=None):
         if self.int == 1:
-            pub.sendMessage('integrate')
+            if self.integrate_callback is not None:
+                self.integrate_callback()
         elif self.smash == 1:
             if event.dblclick:
-                pub.sendMessage('smash')
+                if self.smash_callback is not None:
+                    self.smash_callback()
             else:
-                pub.sendMessage('mzlimits')
+                if self.mzlimits_callback is not None:
+                    self.mzlimits_callback()
                 event = ScanSelectedEvent(MZLimitsEventType, self.GetId())
                 self.GetEventHandler().ProcessEvent(event)
         elif self.smash == 2:

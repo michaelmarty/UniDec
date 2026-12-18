@@ -12,17 +12,17 @@ void readfile(const char *infile, const int lengthmz, float *dataMZ, float *data
 
     FILE * file_ptr = fopen(infile, "r");
     if (file_ptr == 0) {
-        printf("Error Opening %s\n", infile);
-        exit(1);
+        UD_PRINTF("Error Opening %s\n", infile);
+        UD_EXIT(1);
     }
 
 
     for (int i = 0; i < lengthmz; i++) {
         const int match = fscanf(file_ptr, "%499s %499s", x, y);
         if (match != 2) {
-            fprintf(stderr, "Invalid text spectrum at point %d: expected two numeric fields.\n", i);
+            UD_EPRINTF("Invalid text spectrum at point %d: expected two numeric fields.\n", i);
             fclose(file_ptr);
-            exit(12);
+            UD_EXIT(12);
         }
         else {
             // dataMZ[i] = atof(x);
@@ -31,9 +31,9 @@ void readfile(const char *infile, const int lengthmz, float *dataMZ, float *data
             dataMZ[i] = strtof(x, &endptr);
             dataInt[i] = strtof(y, &endptr2);
             if (*endptr != '\0' || *endptr2 != '\0') {
-                fprintf(stderr, "Invalid text spectrum at point %d: %s %s.\n", i, x, y);
+                UD_EPRINTF("Invalid text spectrum at point %d: %s %s.\n", i, x, y);
                 fclose(file_ptr);
-                exit(12);
+                UD_EXIT(12);
             }
         }
     }
@@ -49,8 +49,8 @@ void readfile3(char *infile, int lengthmz, float *array1, float *array2, float *
 
     FILE * file_ptr = fopen(infile, "r");
     if (file_ptr == 0) {
-        printf("Error Opening %s\n", infile);
-        exit(1);
+        UD_PRINTF("Error Opening %s\n", infile);
+        UD_EXIT(1);
     }
 
     for (int i = 0; i < lengthmz; i++) {
@@ -64,8 +64,8 @@ void readfile3(char *infile, int lengthmz, float *array1, float *array2, float *
             array2[i] = strtof(y, &endptr2);
             array3[i] = strtof(z, &endptr3);
             if (*endptr != '\0' || *endptr2 != '\0' || *endptr3 != '\0') {
-                printf("Error converting string to float: %s %s %s\n", x, y, z);
-                exit(2);
+                UD_PRINTF("Error converting string to float: %s %s %s\n", x, y, z);
+                UD_EXIT(2);
             }
         }
     }
@@ -79,17 +79,17 @@ void readfile3bin(const char *infile, const int lengthmz, float *array1, float *
 
     FILE * file_ptr = fopen(infile, "rb");
     if (file_ptr == 0) {
-        printf("Error Opening %s\n", infile);
-        exit(1);
+        UD_PRINTF("Error Opening %s\n", infile);
+        UD_EXIT(1);
     }
 
     if (data) {
         const size_t result = fread(data, sizeof(float), l, file_ptr);
     	if (result != l) {
-			printf("Error reading file %s: expected %d floats, got %zu\n", infile, l, result);
+			UD_PRINTF("Error reading file %s: expected %d floats, got %zu\n", infile, l, result);
 			free(data);
 			fclose(file_ptr);
-			exit(1);
+			UD_EXIT(1);
 		}
         for (int i = 0; i < lengthmz; i++) {
             array1[i] = data[i * 3];
@@ -106,14 +106,14 @@ void readfile3bin(const char *infile, const int lengthmz, float *array1, float *
 void readfile1bin(const char *infile, const int lengthmz, float *data) {
     FILE *file_ptr = fopen(infile, "rb");
     if (file_ptr == 0) {
-        printf("Error Opening %s\n", infile);
-        exit(1);
+        UD_PRINTF("Error Opening %s\n", infile);
+        UD_EXIT(1);
     }
 	const size_t result = fread(data, sizeof(float), lengthmz, file_ptr);
 	if (result != lengthmz) {
-		printf("Error reading file %s: expected %d floats, got %zu\n", infile, lengthmz, result);
+		UD_PRINTF("Error reading file %s: expected %d floats, got %zu\n", infile, lengthmz, result);
 		fclose(file_ptr);
-		exit(1);
+		UD_EXIT(1);
 	}
     fclose(file_ptr);
 }
@@ -122,8 +122,8 @@ void readfile1bin(const char *infile, const int lengthmz, float *data) {
 void writefile1bin(const char *outstring, const int lengthmz, const float *data) {
     FILE *out_ptr = fopen(outstring, "wb");
     if (out_ptr == 0) {
-        printf("Error Opening %s \n", outstring);
-        exit(1);
+        UD_PRINTF("Error Opening %s \n", outstring);
+        UD_EXIT(1);
     }
     fwrite(data, sizeof(float), lengthmz, out_ptr);
     fclose(out_ptr);
@@ -133,37 +133,37 @@ void writefile1bin(const char *outstring, const int lengthmz, const float *data)
 void write1D(char *outfile, char *suffix, const float *array, const int length)
 {
 	char outstring[500];
-	sprintf(outstring, "%s%s%s.bin", outfile, output_suffix(outfile, "_"), suffix);
+	snprintf(outstring, sizeof(outstring), "%s%s%s.bin", outfile, output_suffix(outfile, "_"), suffix);
 	writefile1bin(outstring, length, array);
-	printf("File written to: %s\n", outstring);
+	UD_PRINTF("File written to: %s\n", outstring);
 }
 
 void write2D(char *outfile, char *suffix, const float *array1, const float *array2, const int length)
 {
 	char outstring[500];
-	sprintf(outstring, "%s%s%s.txt", outfile, output_suffix(outfile, "_"), suffix);
+	snprintf(outstring, sizeof(outstring), "%s%s%s.txt", outfile, output_suffix(outfile, "_"), suffix);
 	FILE *out_ptr = fopen(outstring, "w");
-	if (out_ptr == 0) { printf("Error Opening %s\n", outstring); exit(1); }
+	if (out_ptr == 0) { UD_PRINTF("Error Opening %s\n", outstring); UD_EXIT(1); }
 	for (int i = 0; i<length; i++)
 	{
 		fprintf(out_ptr, "%f %f\n", array1[i], array2[i]);
 	}
 	fclose(out_ptr);
-	printf("File written to: %s\n", outstring);
+	UD_PRINTF("File written to: %s\n", outstring);
 }
 
 void write3D(char *outfile, char *suffix, const float *array1, const float *array2, const float *array3, const int length)
 {
 	char outstring[500];
-	sprintf(outstring, "%s%s%s.txt", outfile, output_suffix(outfile, "_"), suffix);
+	snprintf(outstring, sizeof(outstring), "%s%s%s.txt", outfile, output_suffix(outfile, "_"), suffix);
 	FILE *out_ptr = fopen(outstring, "w");
-	if (out_ptr == 0) { printf("Error Opening %s\n", outstring); exit(1); }
+	if (out_ptr == 0) { UD_PRINTF("Error Opening %s\n", outstring); UD_EXIT(1); }
 	for (int i = 0; i<length; i++)
 	{
 		fprintf(out_ptr, "%f %f %f\n", array1[i], array2[i], array3[i]);
 	}
 	fclose(out_ptr);
-	printf("File written to: %s\n", outstring);
+	UD_PRINTF("File written to: %s\n", outstring);
 }
 
 
@@ -173,8 +173,8 @@ void readmfile(const char *infile, const int mfilelen, float *testmasses) {
 
     FILE * file_ptr = fopen(infile, "r");
     if (file_ptr == 0) {
-        printf("Error Opening %s\n", infile);
-        exit(1);
+        UD_PRINTF("Error Opening %s\n", infile);
+        UD_EXIT(1);
     }
 
     for (int i = 0; i < mfilelen; i++) {
@@ -184,8 +184,8 @@ void readmfile(const char *infile, const int mfilelen, float *testmasses) {
             char * endptr;
             testmasses[i] = strtof(input, &endptr);
             if (*endptr != '\0') {
-                printf("Error converting string to float: %s\n", input);
-                exit(2);
+                UD_PRINTF("Error converting string to float: %s\n", input);
+                UD_EXIT(2);
             }
         }
     }
@@ -198,8 +198,8 @@ int getfilelength(const char *infile) {
     int l = 0;
     FILE * file_ptr = fopen(infile, "r");
     if (file_ptr == 0) {
-        printf("Error Opening %s\n", infile);
-        exit(1);
+        UD_PRINTF("Error Opening %s\n", infile);
+        UD_EXIT(1);
     }
 
     int read = -2;
@@ -220,8 +220,8 @@ int getfilelengthbin(const char *infile, const int size, const int width) {
     int l = 0;
     FILE * file_ptr = fopen(infile, "rb");
     if (file_ptr == 0) {
-        printf("Error Opening %s\n", infile);
-        exit(1);
+        UD_PRINTF("Error Opening %s\n", infile);
+        UD_EXIT(1);
     }
 
     fseek(file_ptr, 0, SEEK_END);
@@ -235,8 +235,8 @@ int getfilelengthbin(const char *infile, const int size, const int width) {
 static void validate_spectrum_length(const int lengthmz)
 {
 	if (lengthmz < 2) {
-		fprintf(stderr, "Invalid spectrum: expected at least two m/z-intensity points, got %d.\n", lengthmz);
-		exit(12);
+		UD_EPRINTF("Invalid spectrum: expected at least two m/z-intensity points, got %d.\n", lengthmz);
+		UD_EXIT(12);
 	}
 }
 
@@ -244,8 +244,8 @@ static void validate_spectrum_values(const int lengthmz, const float *dataMZ, co
 {
 	for (int i = 0; i < lengthmz; i++) {
 		if (!isfinite(dataMZ[i]) || !isfinite(dataInt[i])) {
-			fprintf(stderr, "Invalid spectrum: non-finite value at point %d.\n", i);
-			exit(12);
+			UD_EPRINTF("Invalid spectrum: non-finite value at point %d.\n", i);
+			UD_EXIT(12);
 		}
 	}
 }
@@ -255,13 +255,13 @@ void ReadInputs(Config* config, Input* inp)
 {
 
 	if (config->filetype == 1) {
-		if (config->metamode != -2)
+		if (config->active_index != -2)
 		{
 			strcpy(config->dataset, "/ms_dataset");
 			char strval[1024];
-			sprintf(strval, "/%d", config->metamode);
+			snprintf(strval, sizeof(strval), "/%d", config->active_index);
 			strcat(config->dataset, strval);
-			if (config->silent == 0) { printf("HDF5: %s\n", config->dataset); }
+			if (config->silent == 0) { UD_PRINTF("HDF5: %s\n", config->dataset); }
 		}
 		else
 		{
@@ -277,25 +277,25 @@ void ReadInputs(Config* config, Input* inp)
 		inp->dataMZ = (float*)calloc(config->lengthmz, sizeof(float));
 		inp->dataInt = (float*)calloc(config->lengthmz, sizeof(float));
 		if (inp->dataMZ == NULL || inp->dataInt == NULL) {
-			printf("Error allocating memory for data arrays\n");
-			exit(1);
+			UD_PRINTF("Error allocating memory for data arrays\n");
+			UD_EXIT(1);
 		}
 		mh5readfile2d(config->file_id, outdat, config->lengthmz, inp->dataMZ, inp->dataInt);
-		if (config->silent == 0) { printf("Length of Data: %d \n", config->lengthmz); }
+		if (config->silent == 0) { UD_PRINTF("Length of Data: %d \n", config->lengthmz); }
 		if (config->variablepw != 0) {
 			char fwhmdat[1024];
 			strjoin(config->dataset, "/fwhm", fwhmdat);
 			if (!check_group_noexit(config->file_id, fwhmdat, config->silent)) {
-				fprintf(stderr, "Variable peak width requires HDF5 dataset %s.\n", fwhmdat);
-				exit(12);
+				UD_EPRINTF("Variable peak width requires HDF5 dataset %s.\n", fwhmdat);
+				UD_EXIT(12);
 			}
 			const int fwhmlen = mh5getfilelength(config->file_id, fwhmdat);
 			if (fwhmlen != config->lengthmz) {
-				fprintf(stderr, "FWHM length %d does not match processed data length %d.\n", fwhmlen, config->lengthmz);
-				exit(12);
+				UD_EPRINTF("FWHM length %d does not match processed data length %d.\n", fwhmlen, config->lengthmz);
+				UD_EXIT(12);
 			}
 			inp->fwhmlist = (float*)malloc((size_t)fwhmlen * sizeof(float));
-			if (inp->fwhmlist == NULL) { fprintf(stderr, "Error allocating FWHM array.\n"); exit(1); }
+			if (inp->fwhmlist == NULL) { UD_EPRINTF("Error allocating FWHM array.\n"); UD_EXIT(1); }
 			mh5readfile1d(config->file_id, fwhmdat, inp->fwhmlist);
 		}
 
@@ -303,7 +303,7 @@ void ReadInputs(Config* config, Input* inp)
 		if (config->mflag == 1)
 		{
 			config->mfilelen = mh5getfilelength(config->file_id, "/config/masslist");
-			printf("Length of mfile: %d \n", config->mfilelen);
+			UD_PRINTF("Length of mfile: %d \n", config->mfilelen);
 			inp->testmasses = (float*)malloc(sizeof(float) * config->mfilelen);
 			mh5readfile1d(config->file_id, "/config/masslist", inp->testmasses);
 		}
@@ -320,24 +320,24 @@ void ReadInputs(Config* config, Input* inp)
 		inp->dataMZ = (float*)calloc(config->lengthmz, sizeof(float));
 		inp->dataInt = (float*)calloc(config->lengthmz, sizeof(float));
 		if (inp->dataMZ == NULL || inp->dataInt == NULL) {
-			printf("Error allocating memory for data arrays\n");
-			exit(1);
+			UD_PRINTF("Error allocating memory for data arrays\n");
+			UD_EXIT(1);
 		}
 
 		readfile(config->infile, config->lengthmz, inp->dataMZ, inp->dataInt);//load up the data array
-		printf("Length of Data: %d \n", config->lengthmz);
+		UD_PRINTF("Length of Data: %d \n", config->lengthmz);
 		if (config->variablepw != 0) {
 			if (config->fwhmfile[0] == '\0') {
-				fprintf(stderr, "Variable peak width requires fwhmfile.\n");
-				exit(12);
+				UD_EPRINTF("Variable peak width requires fwhmfile.\n");
+				UD_EXIT(12);
 			}
 			const int fwhmlen = getfilelength(config->fwhmfile);
 			if (fwhmlen != config->lengthmz) {
-				fprintf(stderr, "FWHM length %d does not match processed data length %d.\n", fwhmlen, config->lengthmz);
-				exit(12);
+				UD_EPRINTF("FWHM length %d does not match processed data length %d.\n", fwhmlen, config->lengthmz);
+				UD_EXIT(12);
 			}
 			inp->fwhmlist = (float*)malloc((size_t)fwhmlen * sizeof(float));
-			if (inp->fwhmlist == NULL) { fprintf(stderr, "Error allocating FWHM array.\n"); exit(1); }
+			if (inp->fwhmlist == NULL) { UD_EPRINTF("Error allocating FWHM array.\n"); UD_EXIT(1); }
 			readmfile(config->fwhmfile, fwhmlen, inp->fwhmlist);
 		}
 
@@ -346,12 +346,12 @@ void ReadInputs(Config* config, Input* inp)
 		if (config->mflag == 1)
 		{
 			config->mfilelen = getfilelength(config->mfile);
-			printf("Length of mfile: %d \n", config->mfilelen);
+			UD_PRINTF("Length of mfile: %d \n", config->mfilelen);
 		}
 		inp->testmasses = (float*)malloc(sizeof(float) * config->mfilelen);
 		if (inp->testmasses == NULL) {
-			printf("Error allocating memory for test masses\n");
-			exit(1);
+			UD_PRINTF("Error allocating memory for test masses\n");
+			UD_EXIT(1);
 		}
 		if (config->mflag == 1)
 		{
@@ -373,12 +373,12 @@ void SetupZtab(const Config config, Input *inp) {
 		//Test to make sure no charge state is zero
 		for (int j = 0; j < config.numz; j++)
 		{
-			if (inp->nztab[j] == 0) { printf("Error: Charge state cannot be 0"); exit(100); }
+			if (inp->nztab[j] == 0) { UD_PRINTF("Error: Charge state cannot be 0"); UD_EXIT(100); }
 		}
 		//Test to make sure no two data points has the same x value
 		for (int i = 0; i < config.lengthmz - 1; i++)
 		{
-			if (inp->dataMZ[i] == inp->dataMZ[i + 1]) { printf("Error: Two data points are identical: %f %f \n\n", inp->dataMZ[i], inp->dataMZ[i + 1]); exit(104); }
+			if (inp->dataMZ[i] == inp->dataMZ[i + 1]) { UD_PRINTF("Error: Two data points are identical: %f %f \n\n", inp->dataMZ[i], inp->dataMZ[i + 1]); UD_EXIT(104); }
 		}
 	}
 }
@@ -394,7 +394,7 @@ void WritePeaks(const Config config, const Decon* decon) {
 			ptemp[i * 4] = decon->peakx[i];
 			ptemp[i * 4 + 1] = decon->peaky[i];
 			ptemp[i * 4 + 2] = decon->dscores[i];
-			ptemp[i * 4 + 3] = (float) config.metamode;
+			ptemp[i * 4 + 3] = (float) config.active_index;
 		}
 
 		mh5writefile2d_grid(config.file_id, outdat, decon->plen, 4, ptemp);
@@ -415,9 +415,9 @@ void WriteDecon(const Config config, const Decon* decon, const Input* inp)
 	if (config.rawflag >= 0) {
 		if (config.filetype == 0) {
 			char outstring2[511];
-			sprintf(outstring2, "%s%s", config.outfile, output_suffix(config.outfile, "_fitdat.bin"));
+			snprintf(outstring2, sizeof(outstring2), "%s%s", config.outfile, output_suffix(config.outfile, "_fitdat.bin"));
 			out_ptr = fopen(outstring2, "wb");
-			if (out_ptr == 0) { printf("Error Opening %s \n", outstring2); exit(1); }
+			if (out_ptr == 0) { UD_PRINTF("Error Opening %s \n", outstring2); UD_EXIT(1); }
 			fwrite(decon->fitdat, sizeof(float), config.lengthmz, out_ptr);
 			fclose(out_ptr);
 			//printf("Fit: %s\t", outstring2);
@@ -432,9 +432,9 @@ void WriteDecon(const Config config, const Decon* decon, const Input* inp)
 	if (config.rawflag >= 0 && config.baselineflag == 1) {
 		if (config.filetype == 0) {
 			char outstring2[513];
-			sprintf(outstring2, "%s%s", config.outfile, output_suffix(config.outfile, "_baseline.bin"));
+			snprintf(outstring2, sizeof(outstring2), "%s%s", config.outfile, output_suffix(config.outfile, "_baseline.bin"));
 			out_ptr = fopen(outstring2, "wb");
-			if (out_ptr == 0) { printf("Error Opening %s \n", outstring2); exit(1); }
+			if (out_ptr == 0) { UD_PRINTF("Error Opening %s \n", outstring2); UD_EXIT(1); }
 			fwrite(decon->baseline, sizeof(float), config.lengthmz, out_ptr);
 			fclose(out_ptr);
 			//printf("Background: %s\t", outstring2);
@@ -446,7 +446,8 @@ void WriteDecon(const Config config, const Decon* decon, const Input* inp)
 	}
 
 	//Writes the convolved m/z grid in binary format
-	if (config.rawflag == 0 || config.rawflag == 1)
+	const int keep_grids = !config.meta_fast && (config.rawflag == 0 || config.rawflag == 1);
+	if (keep_grids)
 	{
 		// Note to self
 		// rawflag=0 -> Reconvolved/Profile -> newblur
@@ -454,9 +455,9 @@ void WriteDecon(const Config config, const Decon* decon, const Input* inp)
 		int l = config.lengthmz * config.numz;
 		if (config.filetype == 0) {
 			char outstring9[509];
-			sprintf(outstring9, "%s%s", config.outfile, output_suffix(config.outfile, "_grid.bin"));
+			snprintf(outstring9, sizeof(outstring9), "%s%s", config.outfile, output_suffix(config.outfile, "_grid.bin"));
 			out_ptr = fopen(outstring9, "wb");
-			if (out_ptr == 0) { printf("Error Opening %s\n", outstring9); exit(1); }
+			if (out_ptr == 0) { UD_PRINTF("Error Opening %s\n", outstring9); UD_EXIT(1); }
 			if (config.rawflag == 0) { fwrite(decon->newblur, sizeof(float), l, out_ptr); }
 			if (config.rawflag == 1) { fwrite(decon->blur, sizeof(float), l, out_ptr); }
 			fclose(out_ptr);
@@ -491,7 +492,7 @@ void WriteDecon(const Config config, const Decon* decon, const Input* inp)
 		}
 	}
 	else if (config.filetype == 1) {
-		// If the rawfile flag not 1 or 2 and this is an HDF5 file, zero out these arrays.
+		// Remove stale per-spectrum grids when writing fast output.
 		strjoin(config.dataset, "/mz_grid", outdat);
 		delete_group(file_id, outdat);
 		strjoin(config.dataset, "/charge_data", outdat);
@@ -501,13 +502,13 @@ void WriteDecon(const Config config, const Decon* decon, const Input* inp)
 	}
 
 	//Writes the convolved mass grid in binary format
-	if (config.rawflag == 0 || config.rawflag == 1) {
+	if (keep_grids) {
 		int l = decon->mlen * config.numz;
 		if (config.filetype == 0) {
 			char outstring10[513];
-			sprintf(outstring10, "%s%s", config.outfile, output_suffix(config.outfile, "_massgrid.bin"));
+			snprintf(outstring10, sizeof(outstring10), "%s%s", config.outfile, output_suffix(config.outfile, "_massgrid.bin"));
 			out_ptr = fopen(outstring10, "wb");
-			if (out_ptr == 0) { printf("Error Opening %s\n", outstring10); exit(1); }
+			if (out_ptr == 0) { UD_PRINTF("Error Opening %s\n", outstring10); UD_EXIT(1); }
 			fwrite(decon->massgrid, sizeof(float), l, out_ptr);
 			fclose(out_ptr);
 			//printf("Mass Grid: %s\t", outstring10);
@@ -522,9 +523,9 @@ void WriteDecon(const Config config, const Decon* decon, const Input* inp)
 	if (config.rawflag == 0 || config.rawflag == 1 || config.rawflag == 2 || config.rawflag == 3) {
 		if (config.filetype == 0) {
 			char outstring4[509];
-			sprintf(outstring4, "%s%s", config.outfile, output_suffix(config.outfile, "_mass.txt"));
+			snprintf(outstring4, sizeof(outstring4), "%s%s", config.outfile, output_suffix(config.outfile, "_mass.txt"));
 			out_ptr = fopen(outstring4, "w");
-			if (out_ptr == 0) { printf("Error Opening %s\n", outstring4); exit(1); }
+			if (out_ptr == 0) { UD_PRINTF("Error Opening %s\n", outstring4); UD_EXIT(1); }
 			for (int i = 0; i < decon->mlen; i++)
 			{
 				fprintf(out_ptr, "%f %f\n", decon->massaxis[i], decon->massaxisval[i]);
@@ -551,9 +552,9 @@ void WriteGlobalOutputs(const Config config, const Decon decon, const float tota
 	if (config.filetype == 0) {
 		FILE* out_ptr = NULL;
 		char outstring3[1024];
-		sprintf(outstring3, "%s%s", config.outfile, output_suffix(config.outfile, "_error.txt"));
+		snprintf(outstring3, sizeof(outstring3), "%s%s", config.outfile, output_suffix(config.outfile, "_error.txt"));
 		out_ptr = fopen(outstring3, "w");
-		if (out_ptr == 0) { printf("Error Opening %s\n", outstring3); exit(1); }
+		if (out_ptr == 0) { UD_PRINTF("Error Opening %s\n", outstring3); UD_EXIT(1); }
 		fprintf(out_ptr, "error = %f\n", decon.error);
 		fprintf(out_ptr, "time = %f\n", totaltime);
 		fprintf(out_ptr, "iterations = %d\n", decon.iterations);
@@ -596,13 +597,13 @@ void ManualAssign(const float* dataMZ, char* barr, const int* nztab, Config conf
 	{
 		manlen = getfilelength(config.manualfile);
 	}
-	printf("Length of Manual List: %d \n", manlen);
+	UD_PRINTF("Length of Manual List: %d \n", manlen);
 	float* manualmz = (float*)malloc(sizeof(float) * manlen);
 	float* manualwin = (float*)malloc(sizeof(float) * manlen);
 	float* manualassign = (float*)malloc(sizeof(float) * manlen);
 	if (manualmz == NULL || manualwin == NULL || manualassign == NULL) {
-		printf("Error allocating memory for manual assignment arrays\n");
-		exit(1);
+		UD_PRINTF("Error allocating memory for manual assignment arrays\n");
+		UD_EXIT(1);
 	}
 	if (config.filetype == 1)
 	{
@@ -615,7 +616,7 @@ void ManualAssign(const float* dataMZ, char* barr, const int* nztab, Config conf
 
 	for (int i = 0; i < manlen; i++) {
 		if (manualassign[i] < 0) { manualmz[i] = -manualmz[i] * 1000.0f; }
-		printf("Manual Assignment: %f %f %f\n", manualmz[i], manualwin[i], manualassign[i]);
+		UD_PRINTF("Manual Assignment: %f %f %f\n", manualmz[i], manualwin[i], manualassign[i]);
 		//Cheating a bit...make the manualmz very negative if deassign, so that they aren't discovered by the assign loop
 	}
 
@@ -649,5 +650,5 @@ void ManualAssign(const float* dataMZ, char* barr, const int* nztab, Config conf
 	free(manualmz);
 	free(manualwin);
 	free(manualassign);
-	printf("Using Manual Assignments for Some Peaks\n");
+	UD_PRINTF("Using Manual Assignments for Some Peaks\n");
 }

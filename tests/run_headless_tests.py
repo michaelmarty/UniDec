@@ -29,6 +29,7 @@ HEADLESS_TEST_MODULES = (
     "tests.test_matchtools",
     "tests.test_mcp_adapter",
     "tests.test_meta_dataset_io",
+    "tests.test_meta_peak_quantitation",
     "tests.test_meta_session",
     "tests.test_parameter_metadata",
     "tests.test_run_manifest",
@@ -43,6 +44,7 @@ HEADLESS_TEST_MODULES = (
     "tests.test_unichrom_session",
     "tests.test_unidec_engine_io",
     "tests.test_unidec_session",
+    "tests.test_native_config",
 )
 BLOCKED_GUI_MODULES = (
     "wx",

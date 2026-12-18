@@ -18,7 +18,7 @@ def write_input(path, scans=5, charges=4, wide_mz=False, mz_points=None,
                 nonlinear_mz=False, edge_only=False, **settings):
     config = dict(
         metamode=-1, startz=2, endz=charges + 1, numit=-4,
-        dtsig=2.5, unichromzeropad=0, mzsig=1.2, psfun=0, rawflag=1, datanorm=0,
+        chromsig=2.5, unichromzeropad=0, mzsig=1.2, psfun=0, rawflag=1, datanorm=0,
         zzsig=0., msig=0., psig=0., beta=0.,
         masslb=-2008., massub=-4040., massbins=1., adductmass=0.,
         nativezlb=-100., nativezub=100., intthresh=0., molig=1.,
@@ -97,8 +97,8 @@ def cube_reference(initial, mz, config):
     cube = per_charge[:, :, None] * allowed
     observed = per_charge * (len(charges) + 2)
     mzsig = config["mzsig"] / (2.35482 if config["psfun"] == 0 else 1)
-    dtsig = config["dtsig"] / 2.35482
-    padding = int(np.ceil(3 * dtsig))
+    chromsig = config["chromsig"] / 2.35482
+    padding = int(np.ceil(3 * chromsig))
     padded_scans = len(initial) + 2 * padding
     t = np.arange(padded_scans, dtype=float)
     window = config["psthresh"] * abs(mzsig)
@@ -107,7 +107,7 @@ def cube_reference(initial, mz, config):
     mz_end = 2 * mz[-1] - mz[-2]
     km = np.where(mz - mz[0] <= window, peak(mz[0], mz, mzsig, config["psfun"]), 0)
     km += np.where(mz_end - mz < window, peak(mz_end, mz, mzsig, config["psfun"]), 0)
-    kt = peak(0, t, dtsig, config["psfun"]) + peak(len(t), t, dtsig, config["psfun"])
+    kt = peak(0, t, chromsig, config["psfun"]) + peak(len(t), t, chromsig, config["psfun"])
     kernel = np.zeros((padded_scans, len(mz), len(charges)))
     kernel[:, :, 0] = kt[:, None] * km
     spectrum = np.fft.fftn(kernel)
@@ -180,6 +180,33 @@ class TestUniChromNative(unittest.TestCase):
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
+
+    def test_only_canonical_width_enables_coupled_deconvolution(self):
+        for markers, chromsig, imflag, coupled in (
+            (True, None, 0, False),
+            (False, 2.5, 0, True),
+            (True, 0.0, 0, False),
+            (True, 2.5, 1, False),
+        ):
+            with (self.subTest(markers=markers, chromsig=chromsig, imflag=imflag),
+                  tempfile.TemporaryDirectory() as directory):
+                path = Path(directory, "legacy.hdf5")
+                write_input(path, dtsig=2.5, imflag=imflag)
+                with h5py.File(path, "a") as hdf:
+                    if chromsig is None:
+                        del hdf["config"].attrs["chromsig"]
+                    else:
+                        hdf["config"].attrs["chromsig"] = chromsig
+                    scan = hdf["ms_dataset/0"].attrs
+                    scan.update(scanstart=0, timestart=0.)
+                    if markers:
+                        scan["scanmid"] = 0.
+                output = self.run_native(path)
+                self.assertIn("UniChrom Run" if coupled else "MetaUniDec Run", output)
+                if coupled:
+                    with h5py.File(path, "r") as hdf:
+                        stored_width = hdf["ms_dataset/0"].attrs["chromsig"].item()
+                        self.assertAlmostEqual(stored_width, 2.5 / 2.35482, places=6)
 
     def test_grid_refresh_preserves_coupled_outputs(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -323,6 +350,65 @@ class TestUniChromNative(unittest.TestCase):
                     profile /= profile[offsets == 0][0]
                     np.testing.assert_allclose(profile, expected, rtol=1e-5, atol=1e-6)
 
+    def test_nonlinear_output_keeps_uniform_mz_spacing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            outputs = []
+            for mode in (1, 0):
+                path = Path(directory, f"uniform-{mode}.hdf5")
+                write_input(path, charges=1, UClineardecon=mode, numit=0,
+                            masslb=-1950., massub=-2250., massbins=.5,
+                            fixedmassaxis=1, poolflag=0)
+                self.run_native(path)
+                with h5py.File(path, "r") as hdf:
+                    dataset = hdf["ms_dataset"]
+                    np.testing.assert_array_equal(dataset["mz_axis"][:],
+                                                  dataset["0/processed_data"][:, 0])
+                    outputs.append([dataset[key][:] for key in
+                                    ("mz_grid", "mass_axis", "mass_grid")])
+            for linear, nonlinear in zip(*outputs):
+                np.testing.assert_allclose(linear, nonlinear, rtol=1e-6)
+
+    def test_charge_smoothing_respects_scan_sample_support(self):
+        mz = np.arange(960., 1060.25, .25, dtype=np.float32)
+        centers = 42000. / np.arange(40, 43)
+        signal = .12 + np.exp(-.5 * ((mz[:, None] - centers) / .48)**2).sum(axis=1)
+        missing = np.argmin(abs(mz - centers[1]))
+        below_threshold = np.argmin(abs(mz - centers[2]))
+        isolated = np.argmin(abs(mz - 975.))
+        with tempfile.TemporaryDirectory() as directory:
+            for mode in (1, 0):
+                for rawflag in (0, 1):
+                    with self.subTest(mode=mode, rawflag=rawflag):
+                        path = Path(directory, f"support-{mode}-{rawflag}.hdf5")
+                        write_input(path, scans=3, startz=40, endz=42,
+                                    UClineardecon=mode, rawflag=rawflag, numit=-4,
+                                    masslb=-38000., massub=-46000., massbins=10.,
+                                    minmz=950., maxmz=1070., mzsig=.85, zzsig=1.,
+                                    psig=1., intthresh=.1, linflag=2)
+                        with h5py.File(path, "a") as hdf:
+                            for scan in range(3):
+                                intensity = signal.copy()
+                                intensity[isolated] = .14 if scan == 1 else 0.
+                                if scan == 1:
+                                    intensity[missing] = 0.
+                                    intensity[below_threshold] = .05
+                                group = hdf[f"ms_dataset/{scan}"]
+                                del group["raw_data"]
+                                group.create_dataset("raw_data", data=np.column_stack(
+                                    (mz, intensity)).astype(np.float32))
+                        self.run_native(path)
+                        with h5py.File(path, "r") as hdf:
+                            dataset = hdf["ms_dataset"]
+                            for scan in range(3):
+                                np.testing.assert_array_equal(
+                                    dataset[f"{scan}/processed_data"][:, 0], mz)
+                            np.testing.assert_array_equal(dataset["mz_axis"][:], mz)
+                            grid = dataset["mz_grid"][:].reshape(3, -1)
+                            self.assertTrue(np.all(grid[1, [missing, below_threshold]] == 0))
+                            self.assertTrue(np.all(grid[[0, 2]][:, [missing, below_threshold]] > 0))
+                            self.assertGreater(grid[1, isolated], 0)
+                            np.testing.assert_array_equal(grid[[0, 2], isolated], 0)
+
     def test_nonlinear_direct_mode_matches_linearized_outputs(self):
         case = dict(scans=4, charges=5, wide_mz=True, mz_points=128,
                     nonlinear_mz=True, mzsig=15., numit=-8, rawflag=0,
@@ -330,8 +416,8 @@ class TestUniChromNative(unittest.TestCase):
                     masslb=-100., massub=-12000., massbins=10., poolflag=2)
         with tempfile.TemporaryDirectory() as directory:
             paths = [Path(directory, f"mode-{mode}.hdf5") for mode in (1, 0)]
-            baseline_path = Path(directory, "dtsig-zero.hdf5")
-            write_input(baseline_path, dtsig=0., **case)
+            baseline_path = Path(directory, "chromsig-zero.hdf5")
+            write_input(baseline_path, chromsig=0., **case)
             self.run_native(baseline_path, "-all")
             outputs = []
             for mode, path in zip((1, 0), paths):
@@ -407,17 +493,14 @@ class TestUniChromNative(unittest.TestCase):
     def test_time_width_forces_nonlinear_mode_and_requires_retention_times(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, "time-width.hdf5")
-            write_input(path, scans=4, UCtype=1, UClineardecon=1, dtsig=.8)
+            write_input(path, scans=4, UCtype=1, UClineardecon=1, chromsig=.8)
             output = self.run_native(path)
             self.assertIn("ragged direct convolution (retention-time units)", output)
             self.assertNotIn("processing and linearizing", output)
 
-            write_input(path, scans=4, UCtype=1, dtsig=.8)
+            write_input(path, scans=4, UCtype=1, chromsig=.8)
             with h5py.File(path, "a") as hdf:
                 del hdf["ms_dataset/2"].attrs["retention_time"]
-            self.run_native(path)
-            with h5py.File(path, "a") as hdf:
-                del hdf["ms_dataset/2"].attrs["timemid"]
             result = subprocess.run([self.executable, str(path)], capture_output=True,
                                     text=True, timeout=60)
             self.assertEqual(result.returncode, 2)
@@ -480,7 +563,7 @@ class TestUniChromNative(unittest.TestCase):
                  for shape in range(3) for rawflag in range(4) for norm in range(2)]
         cases += [dict(scans=1), dict(scans=1, zzsig=1.),
                   dict(charges=1), dict(mzsig=0.), dict(psfun=1, psthresh=1.75),
-                  dict(scans=4, charges=3), dict(dtsig=.05),
+                  dict(scans=4, charges=3), dict(chromsig=.05),
                   dict(unichromzeropad=1),
                   dict(charges=7, rawflag=0),
                   dict(charges=12, rawflag=0,

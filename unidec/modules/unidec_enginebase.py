@@ -725,7 +725,7 @@ class UniDecEngine:
         except Exception:
             pass
 
-        config_dict = self.config.get_config_dict()
+        config_dict = self.config.report_dict()
         config_htmlstring = dict_to_html(config_dict)
         self.html_str += to_html_collapsible(config_htmlstring, title="UniDec Parameters", outfile=outfile,
                                              htmltext=True)

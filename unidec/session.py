@@ -7,13 +7,12 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
-import threading
 import time
-import uuid
 import zipfile
 
 import numpy as np
 
+from unidec._session_base import _SessionBase
 from unidec.engine import UniDec
 from unidec.tools import native_diagnostic_excerpt
 
@@ -77,6 +76,8 @@ class UniDecCDSessionEngineAdapter(UniDecSessionEngineAdapter):
 
     @property
     def mode(self):
+        if getattr(self.engine.config, "agent_mode", None) == "uccd":
+            return "uccd"
         return "cdms"
 
     def open_spectrum(self, spectrum, output_prefix):
@@ -114,7 +115,7 @@ class UniDecCDSessionEngineAdapter(UniDecSessionEngineAdapter):
         return True
 
 
-class UniDecSession:
+class UniDecSession(_SessionBase):
     """Own one single-spectrum engine and serialize its mutations.
 
     The default engine handles conventional MS. Pass a working directory
@@ -123,6 +124,7 @@ class UniDecSession:
     ``ok`` flag and session state, with a structured error on failure.
     """
 
+    _allow_workspace_input = True
     STAGES = ("process", "deconvolve", "pick_peaks", "all")
     MAX_RUN_RECORDS = 100
     MAX_RECORDED_PEAKS = 25
@@ -137,23 +139,7 @@ class UniDecSession:
             raise ValueError("The session and engine adapter must own the same engine")
         if working_directory is None:
             working_directory = tempfile.mkdtemp(prefix="unidec-session-")
-        self.working_directory = Path(working_directory).resolve()
-        self.working_directory.mkdir(parents=True, exist_ok=True)
-        if allowed_input_roots is None:
-            allowed_input_roots = (self.working_directory,)
-        self.allowed_input_roots = tuple(Path(root).resolve() for root in allowed_input_roots)
-        if not self.allowed_input_roots:
-            raise ValueError("At least one allowed input root is required")
-        invalid_roots = [root for root in self.allowed_input_roots if not root.is_dir()]
-        if invalid_roots:
-            raise ValueError(f"Input roots must be existing directories: {invalid_roots}")
-        self.session_id = uuid.uuid4().hex
-        self.status = "empty"
-        self.revision = 0
-        self.operation_id = 0
-        self.last_error = None
-        self._lock = threading.Lock()
-        self._stage_revision = {"process": None, "deconvolve": None, "pick_peaks": None}
+        super().__init__(working_directory, allowed_input_roots)
         self._last_duration = None
         self._input_identity = None
         self._run_records = []
@@ -193,58 +179,13 @@ class UniDecSession:
             "schema": self.engine.config.parameter_schema(),
         }
 
-    def _failure(self, code, message, operation_id=None, set_error=True):
-        error = {"code": code, "message": str(message)}
-        if operation_id is not None:
-            error["operation_id"] = operation_id
-        if set_error:
-            self.last_error = error
-            self.status = "error"
-        return {"ok": False, "error": error, "state": self._state()}
-
-    def _begin_mutation(self):
-        if not self._lock.acquire(blocking=False):
-            return None
-        self.operation_id += 1
-        self.status = "running"
-        self.last_error = None
-        return self.operation_id
-
     def _finish_success(self, operation_id, **values):
         response = {"ok": True, "operation_id": operation_id, "state": self._state()}
         response.update(values)
         return response
 
-    def _invalidate_results(self):
-        for stage in self._stage_revision:
-            self._stage_revision[stage] = None
-
     def _mode(self):
         return self.engine_adapter.mode
-
-    @staticmethod
-    def _is_within(path, root):
-        try:
-            path.relative_to(root)
-            return True
-        except ValueError:
-            return False
-
-    def _input_path(self, path):
-        resolved = Path(path).resolve()
-        roots = self.allowed_input_roots + (self.working_directory,)
-        if not any(self._is_within(resolved, root) for root in roots):
-            raise ValueError(f"Path is outside the permitted input roots: {resolved}")
-        return resolved
-
-    def _output_path(self, path):
-        candidate = Path(path)
-        if not candidate.is_absolute():
-            candidate = self.working_directory / candidate
-        resolved = candidate.resolve()
-        if not self._is_within(resolved, self.working_directory):
-            raise ValueError(f"Path is outside the working directory: {resolved}")
-        return resolved
 
     def open_spectrum(self, path):
         """Read an allowed spectrum file and allocate a new operation directory."""
@@ -699,3 +640,27 @@ class UniDecSession:
             "xlabel": xlabel,
             "ylabel": ylabel,
         }
+
+
+class UniChromCDSession:
+    """Discover and update parameters on a headless UniChromCD engine."""
+
+    def __init__(self, working_directory=None, allowed_input_roots=None):
+        from unidec.modules.HTEng import UniChromCDEng
+
+        self.engine = UniChromCDEng()
+        self._session = UniDecSession(
+            engine=self.engine,
+            engine_adapter=UniDecCDSessionEngineAdapter(self.engine),
+            working_directory=working_directory,
+            allowed_input_roots=allowed_input_roots,
+        )
+
+    def get_parameters(self, names=None):
+        """Return selected values and the full UCCD parameter schema."""
+        with self._session._lock:
+            return self._session.get_parameters(names)
+
+    def set_parameters(self, values):
+        """Validate and atomically apply a mapping to the live UCCD configuration."""
+        return self._session.set_parameters(values)

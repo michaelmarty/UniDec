@@ -1,9 +1,10 @@
 import wx
-import wx.lib.mixins.listctrl as listmix
 from unidec.modules.plotting import PlottingWindow
 from unidec.modules.CDEng import UniDecCD
 from unidec.modules.isolated_packages import FileDialogs
 import numpy as np
+
+from unidec.modules.gui_elements.list_controls import EditableListCtrl, delete_rows, selected_rows, show_delete_menu
 
 __author__ = 'Michael.Marty'
 
@@ -12,7 +13,7 @@ This file contains a windows for fitting CD-MS data to determine the intensity/c
 """
 
 
-class CDListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMixin):
+class CDListCtrl(EditableListCtrl):
     def __init__(self, parent, id_val, pos=wx.DefaultPosition, size=wx.DefaultSize, style=0):
         """
         Create listctrl with 4 columns.
@@ -23,9 +24,7 @@ class CDListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMi
         :param style: Passed to wx.ListCtrl
         :return: None
         """
-        wx.ListCtrl.__init__(self, parent, id_val, pos, size, style)
-        listmix.ListCtrlAutoWidthMixin.__init__(self)
-        listmix.TextEditMixin.__init__(self)
+        super().__init__(parent, id_val, pos, size, style)
         self.InsertColumn(0, "File Name")
         self.InsertColumn(1, "Mass (Da)")
         self.InsertColumn(2, "Min Charge")
@@ -83,31 +82,10 @@ class CDListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMi
         return list_out
 
     def on_right_click(self, event):
-        """
-        Create a right click menu.
-        :param event: Unused event
-        :return: None
-        """
-        if hasattr(self, "popupID1"):
-            menu = wx.Menu()
-            menu.Append(self.popupID1, "Delete")
-            self.PopupMenu(menu)
-            menu.Destroy()
+        show_delete_menu(self)
 
     def on_delete(self, event):
-        """
-        Delete the selected item.
-        :param event: Unused event.
-        :return: None
-        """
-        item = self.GetFirstSelected()
-        num = self.GetSelectedItemCount()
-        selection = [item]
-        for i in range(1, num):
-            item = self.GetNextSelected(item)
-            selection.append(item)
-        for i in range(0, num):
-            self.DeleteItem(selection[num - i - 1])
+        delete_rows(self, selected_rows(self))
 
 
 class CDListCtrlPanel(wx.Panel):

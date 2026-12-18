@@ -1,21 +1,15 @@
 import wx
-import wx.lib.mixins.listctrl as listmix
 import numpy as np
 import matplotlib as mpl
 
-import unidec.tools as ud
-from copy import deepcopy
-
-luminance_cutoff = 135
-white_text = wx.Colour(250, 250, 250)
-black_text = wx.Colour(0, 0, 0)
+from unidec.modules.gui_elements.list_controls import (
+    EditableListCtrl, ListPanel, choose_row_colour, selected_rows, set_row_colour,
+)
 
 
-class YValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMixin):
+class YValueListCtrl(EditableListCtrl):
     def __init__(self, parent, id_value, config=None, pos=wx.DefaultPosition, size=wx.DefaultSize, style=0):
-        wx.ListCtrl.__init__(self, parent, id_value, pos, size, style)
-        listmix.ListCtrlAutoWidthMixin.__init__(self)
-        listmix.TextEditMixin.__init__(self)
+        super().__init__(parent, id_value, pos, size, style)
         self.config = config
         self.InsertColumn(0, "")
         self.InsertColumn(1, "Label")
@@ -73,56 +67,23 @@ class YValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEd
                         color = [0, 0, 0, 1]
                     c.color = color
 
-                color = wx.Colour(int(round(color[0] * 255)), int(round(color[1] * 255)),
-                                  int(round(color[2] * 255)), alpha=255)
-                self.SetItemBackgroundColour(index, col=color)
-
-                luminance = ud.get_luminance(color, type=2)
-                # print(wx.Colour(colout), luminance)
-                if luminance < luminance_cutoff:
-                    self.SetItemTextColour(index, col=white_text)
-                else:
-                    self.SetItemTextColour(index, col=black_text)
-
-    def clear_list(self):
-        self.DeleteAllItems()
-
-    def repopulate(self, reset=True):
-        if reset:
-            for c in self.data.chromatograms:
-                c.ignore = False
-        self.populate(self.data)
+                set_row_colour(self, index, color)
 
     def get_data(self):
         return self.data
 
-    def translate_selection(self, sindex):
-        # Converts index of selection into actual index after accounting for ignored chromatograms
-        outindex = 0
-        for i, c in enumerate(self.data.chromatograms):
-            if c.ignore:
-                continue
-            if outindex == sindex:
-                return i
-            outindex += 1
-        return None
 
-
-class ListCtrlPanel(wx.Panel):
+class ListCtrlPanel(ListPanel):
     def __init__(self, parent, pres, size=(200, 400)):
-        wx.Panel.__init__(self, parent, -1, style=wx.WANTS_CHARS)
+        super().__init__(parent, -1, style=wx.WANTS_CHARS)
         id_value = wx.ID_ANY
-        self.selection = []
         self.pres = pres
         self.config = self.pres.eng.config
-        sizer = wx.BoxSizer(wx.VERTICAL)
 
         self.list = YValueListCtrl(self, id_value, config=self.config, size=size, style=wx.LC_REPORT | wx.BORDER_NONE)
+        self.list.data = self.pres.eng.cc
 
-        sizer.Add(self.list, 1, wx.EXPAND)
-        self.SetSizer(sizer)
-        self.SetAutoLayout(True)
-        self.Bind(wx.EVT_LIST_ITEM_RIGHT_CLICK, self.on_right_click, self.list)
+        self.layout_list()
 
         self.popupID1 = wx.NewIdRef()
         self.popupID4 = wx.NewIdRef()
@@ -161,101 +122,51 @@ class ListCtrlPanel(wx.Panel):
             menu.Destroy()
 
     def get_selected(self):
-        item = self.list.GetFirstSelected()
-        num = self.list.GetSelectedItemCount()
-        self.selection = []
-        self.selection.append(item)
-        for i in range(1, num):
-            item = self.list.GetNextSelected(item)
-            self.selection.append(item)
-
-        self.selection = [self.list.translate_selection(s) for s in self.selection]
-
-        return self.selection
+        return [self.list.GetItemData(row) for row in selected_rows(self.list)]
 
     def on_popup_one(self, event):
-        # Delete
-        self.selection = self.get_selected()
-        for i in range(0, len(self.selection))[::-1]:
-            self.list.data.chromatograms = np.delete(self.list.data.chromatograms, self.selection[i])
-        self.list.repopulate()
-        self.pres.on_ignore_repopulate()
+        selection = self.get_selected()
+        if selection:
+            self.list.data.chromatograms = np.delete(self.list.data.chromatograms, selection)
+            self.on_popup_six()
 
     def on_popup_eleven(self, event):
-        # Delete All
         self.list.data.chromatograms = []
-        self.list.repopulate()
         self.pres.on_ignore_repopulate()
 
     def on_popup_four(self, event):
-        self.selection = self.get_selected()
-        for i in range(0, len(self.selection)):
-            #index = self.list.translate_selection(self.selection[i])
-            index = self.selection[i]
-            self.list.data.chromatograms[index].ignore = True
-
-        self.list.repopulate(reset=False)
-        self.pres.on_ignore_repopulate()
-
-        if self.list.GetItemCount() < 1:
+        selection = self.get_selected()
+        if not selection:
+            return
+        chromatograms = self.list.data.chromatograms
+        for index in selection:
+            chromatograms[index].ignore = True
+        if all(c.ignore for c in chromatograms):
             print("Ignored everything; repopulating...")
             self.on_popup_six()
+        else:
+            self.pres.on_ignore_repopulate()
 
     def on_popup_five(self, event):
-        self.selection = self.get_selected()
-        for c in self.list.data.chromatograms:
-            c.ignore = True
-        for i in range(0, len(self.selection)):
-            #index = self.list.translate_selection(self.selection[i])
-            index = self.selection[i]
-            self.list.data.chromatograms[index].ignore = False
-
-        self.list.repopulate(reset=False)
-        self.pres.on_ignore_repopulate()
-
-        if self.list.GetItemCount() < 1:
-            print("Isolated nothing; repopulating...")
-            self.on_popup_six()
+        selection = set(self.get_selected())
+        if selection:
+            for index, chromatogram in enumerate(self.list.data.chromatograms):
+                chromatogram.ignore = index not in selection
+            self.pres.on_ignore_repopulate()
 
     def on_popup_six(self, event=None):
-        self.list.repopulate()
+        for chromatogram in self.list.data.chromatograms:
+            chromatogram.ignore = False
         self.pres.on_ignore_repopulate()
 
     def on_popup_seven(self, event=None):
-        """
-        Spawns a dialog for the first selected item to select the color.
-        Redraws the list control with the new colors and then triggers an EVT_DELETE_SELECTION_2.
-        :param event: Unused Event
-        :return: None
-        """
-        # Change Color
-        item = self.list.GetFirstSelected()
-        col = self.list.GetItemBackgroundColour(item)
-        print("Color In:", col)
-        col = wx.Colour(int(col[0]), int(col[1]), int(col[2]), alpha=int(col.alpha))
-        col2 = wx.ColourData()
-        col2.SetColour(col)
-        colout = col2
-        dlg = wx.ColourDialog(None, data=col2)
-        if dlg.ShowModal() == wx.ID_OK:
-            colout = dlg.GetColourData()
-            colout = deepcopy(colout.GetColour())
-            print("Color Out", colout)
-        dlg.Destroy()
-        self.list.SetItemBackgroundColour(item, col=colout)
-        colout = colout.Get(includeAlpha=True)
-        luminance = ud.get_luminance(wx.Colour(colout), type=2)
-        colout = ([colout[0] / 255., colout[1] / 255., colout[2] / 255., colout[3] / 255.])
-
-        if luminance < luminance_cutoff:
-            self.list.SetItemTextColour(item, col=white_text)
-        else:
-            self.list.SetItemTextColour(item, col=black_text)
-
-        self.list.data.chromatograms[item].color = colout
-
-        self.pres.on_ignore_repopulate()
+        row = self.list.GetFirstSelected()
+        if row != wx.NOT_FOUND:
+            index = self.list.GetItemData(row)
+            self.list.data.chromatograms[index].color = choose_row_colour(self.list, row)
+            self.pres.on_ignore_repopulate()
 
     def on_popup_ten(self, event=None):
-        item = self.list.GetFirstSelected()
-        self.pres.on_autocorr2(item)
+        row = self.list.GetFirstSelected()
+        if row != wx.NOT_FOUND:
+            self.pres.on_autocorr2(self.list.GetItemData(row))

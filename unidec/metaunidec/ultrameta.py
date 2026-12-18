@@ -1,10 +1,11 @@
 import json
+import os
 import time
+import matplotlib as mpl
 from matplotlib.pyplot import colormaps
 from matplotlib import rcParams
 from matplotlib import colors as mplcol
 
-from pubsub import pub
 import multiprocessing
 from unidec.modules import unidecstructure
 from unidec.modules.plotting import PlottingWindow
@@ -14,7 +15,7 @@ import h5py
 from unidec.modules.hdf5_tools import replace_dataset, get_dataset
 from unidec.metaunidec import mudeng
 from unidec import MetaUniDec as mudpres
-from unidec.metaunidec.gui_elements.um_list_ctrl import *
+from unidec.metaunidec.gui_elements.um_list_ctrl import DCDropTarget, ListCtrlPanel
 
 import numpy as np
 import wx
@@ -72,8 +73,6 @@ class DataCollector(wx.Frame):
         self.CreateStatusBar(3)
         self.SetStatusWidths([-2, -3, -8])
         del statusbar_log_silencer
-
-        pub.subscribe(self.on_motion2, 'newxy')
 
         self.filemenu = wx.Menu()
 
@@ -212,6 +211,7 @@ class DataCollector(wx.Frame):
         axes = [0.12, 0.12, 0.65, 0.8]
         self.plot1 = PlottingWindow.Plot1d(self.panel, figsize=figsize, axes=axes)
         self.plot2 = PlottingWindow.Plot1d(self.panel, figsize=figsize, axes=axes)
+        self.plot1.cursor_callback = self.plot2.cursor_callback = self.on_motion2
         self.plotsizer = wx.BoxSizer(wx.VERTICAL)
         self.plotsizer.Add(self.plot1, 0, wx.EXPAND)
         self.plotsizer.Add(self.plot2, 0, wx.EXPAND)

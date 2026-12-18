@@ -693,7 +693,7 @@ int run_unidec_UCCD(int argc, char *argv[], Config config)
         return 1;
     }
 
-    const int batched_2d = config.dtsig == 0;
+    const int batched_2d = config.chromsig == 0;
     int compacted_scans = 0;
     int *active_scans = NULL;
     if (batched_2d) {
@@ -858,11 +858,11 @@ int run_unidec_UCCD(int argc, char *argv[], Config config)
     }
 
     printf("Peak widths: chromatography %f scans, m/z %f, charge %f\n",
-           config.dtsig, config.mzsig, config.csig);
+           config.chromsig, config.mzsig, config.csig);
     printf("FFT mode: %s real transforms\n",
            batched_2d ? "batched 2-D" : "coupled 3-D");
     make_kernel_fft_UCCD(kernel_fft, &fft_context, size, mzext, zext,
-                         config.dtsig, config.mzsig, config.csig,
+                         config.chromsig, config.mzsig, config.csig,
                          config.psfun, config.zpsfun);
 
     const size_t matsize = (size_t)lines * sizeof(float);
@@ -972,7 +972,7 @@ int run_unidec_UCCD(int argc, char *argv[], Config config)
 
     if (config.rawflag == 0) {
         make_kernel_fft_UCCD(kernel_fft, &fft_context, size, mzext, zext,
-                             config.dtsig, config.mzsig, 0,
+                             config.chromsig, config.mzsig, 0,
                              config.psfun, config.zpsfun);
         if (!normalize_kernel_fft_UCCD(kernel_fft, fft_context.kernel_length)) {
             result = 1;

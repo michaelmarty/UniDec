@@ -22,6 +22,19 @@ message(STATUS "UniDec Dir: ${UNIDEC_DIR}")
 
 # Set the installation directory
 set(INSTALL_DIR "${UNIDEC_DIR}/bin")
+
+# The net in netflag 1 is optional. Empty builds the stub; a folder with src/unidecnet.c builds the net and
+# deploys to that folder's bin, so these binaries never replace the ones in unidec/bin.
+set(UNIDEC_NET_DIR "" CACHE PATH "Folder with src/unidecnet.c; empty builds the stub")
+if(UNIDEC_NET_DIR)
+    if(NOT EXISTS "${UNIDEC_NET_DIR}/src/unidecnet.c")
+        message(FATAL_ERROR "UNIDEC_NET_DIR has no src/unidecnet.c: ${UNIDEC_NET_DIR}")
+    endif()
+    set(UNIDEC_NET_SOURCE "${UNIDEC_NET_DIR}/src/unidecnet.c")
+    set(INSTALL_DIR "${UNIDEC_NET_DIR}/bin")
+else()
+    set(UNIDEC_NET_SOURCE unidecnet_stub.c)
+endif()
 message(STATUS "Install Dir: ${INSTALL_DIR}")
 
 # Discover HDF5 through CMake so Homebrew, Linux distributions, and custom
@@ -34,6 +47,7 @@ message(STATUS "HDF5 version: ${HDF5_VERSION}")
 message(STATUS "HDF5 include directories: ${HDF5_INCLUDE_DIRS}")
 
 add_library(unideclib SHARED udmain.c udmain.h
+        udcompat.h
         udtools.c
         udtools.h
         udstruct.c
@@ -54,13 +68,15 @@ add_library(unideclib SHARED udmain.c udmain.h
         UD_conv.c
         UniDecIM.c
         UniDecIM.h
-        udinterface.cpp
-        udinterface.hpp
+        ${UNIDEC_NET_SOURCE}
+        unidecnet.h
+        unidec_api.h
 )
 #target_include_directories(unideclib INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
 add_executable(unidec
         UniDec.c
         UniDec.h
+        udcompat.h
         udtools.c
         udtools.h
         udstruct.c
@@ -97,10 +113,12 @@ add_executable(unidec
         UniChrom_Nonlinear.h
         MetaUniDec_Main.c
         MetaUniDec_Main.h
+        ${UNIDEC_NET_SOURCE}
+        unidecnet.h
 )
 
-target_include_directories(unidec PRIVATE ${HDF5_INCLUDE_DIRS})
-target_include_directories(unideclib PRIVATE ${HDF5_INCLUDE_DIRS})
+target_include_directories(unidec PRIVATE ${HDF5_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(unideclib PRIVATE ${HDF5_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR})
 
 # The Python package launches the executable from unidec/bin. Emit the target
 # there directly; the generator expression prevents multi-config generators
@@ -129,8 +147,8 @@ target_link_libraries(unidec PUBLIC ${HDF5_LIBRARIES} ${HDF5_HL_LIBRARIES})
 target_link_libraries(unideclib PUBLIC ${HDF5_LIBRARIES} ${HDF5_HL_LIBRARIES})
 # IF not msvc add this
 if(NOT MSVC)
-    target_link_libraries(unidec PUBLIC m)
-    target_link_libraries(unideclib PUBLIC m)
+    target_link_libraries(unidec PUBLIC m ${CMAKE_DL_LIBS})
+    target_link_libraries(unideclib PUBLIC m ${CMAKE_DL_LIBS})
     # If linux
     if (UNIX AND NOT APPLE)
         set_target_properties(unidec PROPERTIES OUTPUT_NAME "unideclinux")

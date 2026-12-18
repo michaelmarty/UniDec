@@ -1,5 +1,3 @@
-import os
-
 import wx
 import wx.lib.scrolledpanel as scrolled
 
@@ -8,6 +6,7 @@ from unidec.modules.gui_elements import CDMenu
 from unidec.modules.plotting import PlottingWindow, plot3d
 from unidec.modules import miscwindows
 from unidec.modules.gui_elements import peaklistsort
+from unidec.modules.gui_elements.file_drop import BatchSpectrumFileDropTarget
 from unidec.modules.gui_elements.mainwindow_base import MainwindowBase
 from unidec.modules.gui_elements.HTCD_ListCtrls import ListCtrlPanel
 
@@ -35,24 +34,7 @@ class CDMainwindow(MainwindowBase):
         """
         MainwindowBase.__init__(self, parent, title, config, iconfile, tabbed)
 
-        if tabbed is None:
-            # If tabbed isn't specified, use the display size to decide what is best
-            print("Display Size ", self.displaysize)
-            self.tabbed = 0
-            if self.displaysize[0] < 1400:
-                self.tabbed = 1
-            elif 1500 <= self.displaysize[0] < 1800:
-                self.config.figsize = (5, 4)
-            elif 1400 <= self.displaysize[0] < 1500:
-                self.config.figsize = (4, 3)
-            elif 1800 <= self.displaysize[0] < 2200:
-                self.config.figsize = (6.5, 4.5)
-            elif 2200 <= self.displaysize[0] < 3600:
-                self.config.figsize = (9, 6)
-            elif self.displaysize[0] >= 3600:
-                self.config.figsize = (12, 6)
-        else:
-            self.tabbed = tabbed
+        self._setup_spectrum_layout(tabbed, tabbed_below=1400)
 
         self.imflag = self.config.imflag
 
@@ -95,38 +77,59 @@ class CDMainwindow(MainwindowBase):
         Lays Out Main Panel. Binds some functions to presenter.
         :return: None
         """
-        # Sizers to develop layout
-        # s1 = (min(self.displaysize[0], 1851), self.displaysize[1])
-        # s2 = (550, self.displaysize[1])
-        splitterwindow = wx.SplitterWindow(self, -1, style=wx.SP_3D | wx.SP_BORDER)
-        splitterwindow2 = wx.SplitterWindow(splitterwindow, -1, style=wx.SP_3D | wx.SP_BORDER)
-        panelp = wx.Panel(splitterwindow2, -1)
-        panel = scrolled.ScrolledPanel(splitterwindow2, -1)  # wx.Panel(splitterwindow2, -1)
-        splitterwindow2.SplitVertically(panelp, panel, sashPosition=-270 - self.config.imflag * 20)
-        splitterwindow2.SetMinimumPaneSize(20)
-        splitterwindow.SetMinimumPaneSize(20)
-        splitterwindow.SetSashGravity(0.99)
-        splitterwindow2.SetSashGravity(0.5)
-        # splitterwindow.SetMinSize((0,0))
-        # splitterwindow2.SetMinSize((0,0))
+        splitterwindow, splitterwindow2, panelp, panel = self._create_splitters(-270 - self.config.imflag * 20)
+        self.splitterwindow = splitterwindow
+        self._set_splitter_sash_behavior(splitterwindow, splitterwindow2)
         file_drop_target = MyFileDropTarget(self)
         splitterwindow.SetDropTarget(file_drop_target)
-        # .................................
+        self.plotpanel = self._create_plot_panel(self.splitterwindow)
+        self.splitterwindow.SplitVertically(self.plotpanel, splitterwindow2, sashPosition=-550)
+
+        # ...........................
         #
-        #    Layout the Plots
+        #   Sizer for Peaks
         #
-        # ...................................
+        # ...........................
+
+        sizerpeaks = wx.BoxSizer(wx.VERTICAL)
+        if self.chrom_mode:
+            self.peakpanel = peaklistsort.PeakListCtrlPanel(panelp, size=(300, 500))
+        else:
+            self.peakpanel = peaklistsort.PeakListCtrlPanel(panelp)
+        self.bind_peakpanel()
+        sizerpeaks.Add(self.peakpanel, 0, wx.EXPAND)
 
         if self.chrom_mode:
-            swoop = True
-        else:
-            swoop = False
+            self.chrompanel = ListCtrlPanel(panelp, self.pres, size=(300, 300))
+            sizerpeaks.Add(self.chrompanel, 0, wx.EXPAND)
+
+        panelp.SetSizer(sizerpeaks)
+        sizerpeaks.Fit(self)
+
+        # ..........................
+        #
+        # Setup Control Panel
+        #
+        # .............................
+        self.controls = self.controls_class(self, self.config, self.pres, panel, self.icon_path)
+        self._layout_controls(panel)
+
+        if self.system == "Linux" and self.tabbed != 1:
+            self.plotpanel.GetSizer().Fit(splitterwindow)
+
+        self._layout_splitter(splitterwindow)
+        self.Layout()
+
+        self._setup_status_bar((-1, -12, -4, -2, -5, -3, -3))
+        self._configure_plot_panel()
+
+    def _create_plot_panel(self, parent):
+        swoop = self.chrom_mode
 
         # Tabbed view of plots
         if self.tabbed == 1:
             figsize = self.config.figsize
-            plotwindow = wx.Notebook(splitterwindow)
-            splitterwindow.SplitVertically(plotwindow, splitterwindow2, sashPosition=-550)
+            plotwindow = wx.Notebook(parent)
             tab1 = wx.Panel(plotwindow)
             tab2 = wx.Panel(plotwindow)
             tab3 = wx.Panel(plotwindow)
@@ -187,8 +190,7 @@ class CDMainwindow(MainwindowBase):
         # Scrolled panel view of plots
         else:
             # TODO: Line up plots on left hand side so that they share an m/z axis
-            plotwindow = scrolled.ScrolledPanel(splitterwindow)
-            splitterwindow.SplitVertically(plotwindow, splitterwindow2, sashPosition=-550)
+            plotwindow = scrolled.ScrolledPanel(parent)
             sizerplot = wx.GridBagSizer()
             figsize = self.config.figsize
             self.plot1 = PlottingWindow.Plot2d(plotwindow, smash=1, figsize=figsize, swoop=swoop)
@@ -224,23 +226,17 @@ class CDMainwindow(MainwindowBase):
                 sizerplot.Add(self.plot9, (i + 4, 0), span=(1, 1), flag=wx.EXPAND)
                 sizerplot.Add(self.plot10, (i + 4, 1), span=(1, 1), flag=wx.EXPAND)
 
-            # plotwindow.SetScrollbars(1, 1,1,1)
-            if self.system == "Linux":
-                plotwindow.SetSizer(sizerplot)
-                sizerplot.Fit(self)
-            else:
-                plotwindow.SetSizerAndFit(sizerplot)
-            plotwindow.SetupScrolling()
-            plotwindow.SetFocus()
-            plotwindow.Bind(wx.EVT_SET_FOCUS, self.onFocus)
+            self._layout_scrolling_plots(plotwindow, sizerplot)
 
-        self.plotpanel = plotwindow
+        self.plot1.smash_callback = self.pres.on_smash
 
         if self.chrom_mode:
-            self.Bind(self.plot5.EVT_MZLIMITS, self.pres.on_select_massz_range, self.plot5)
-            self.Bind(self.plot1.EVT_MZLIMITS, self.pres.on_select_mzz_region, self.plot1)
-            self.Bind(self.plot2.EVT_MZLIMITS, self.pres.on_select_mass_range, self.plot2)
-            self.Bind(self.plot1.EVT_SWOOP_DRAG, self.pres.on_select_swoop, self.plot1)
+            self.plot5.Bind(self.plot5.EVT_MZLIMITS, self.pres.on_select_massz_range)
+            self.plot1.Bind(self.plot1.EVT_MZLIMITS, self.pres.on_select_mzz_region)
+            self.plot2.Bind(self.plot2.EVT_MZLIMITS, self.pres.on_select_mass_range)
+            self.plot1.Bind(self.plot1.EVT_SWOOP_DRAG, self.pres.on_select_swoop)
+        else:
+            self.plot1.mzlimits_callback = self.pres.on_get_mzlimits
 
         self.plots = [self.plot1, self.plot2, self.plot5, self.plot4, self.plot3, self.plot6]
         self.plotnames = ["Figure1", "Figure2", "Figure5", "Figure4", "Figure3", "Figure6"]
@@ -250,103 +246,14 @@ class CDMainwindow(MainwindowBase):
                                                                            self.plot10]
             self.plotnames = ["Chromatogram", "Decon Chromatogram"] + self.plotnames + ["Figure7", "Figure8", "Figure9",
                                                                                         "Figure10"]
-            # self.plottic._axes = [0.07, 0.11, 0.9, 0.8]
-            self.Bind(self.plottic.EVT_SCANS_SELECTED, self.pres.on_select_time_range, self.plottic)
-            self.Bind(self.plotdecontic.EVT_SCANS_SELECTED, self.pres.on_select_time_range_decon, self.plotdecontic)
+            self.plottic.Bind(self.plottic.EVT_SCANS_SELECTED, self.pres.on_select_time_range)
+            self.plotdecontic.Bind(self.plotdecontic.EVT_SCANS_SELECTED, self.pres.on_select_time_range_decon)
 
-        # ...........................
-        #
-        #   Sizer for Peaks
-        #
-        # ...........................
+        self.bind_plot_cursor()
 
-        sizerpeaks = wx.BoxSizer(wx.VERTICAL)
-        if self.chrom_mode:
-            self.peakpanel = peaklistsort.PeakListCtrlPanel(panelp, size=(300, 500))
-        else:
-            self.peakpanel = peaklistsort.PeakListCtrlPanel(panelp)
-        self.bind_peakpanel()
-        sizerpeaks.Add(self.peakpanel, 0, wx.EXPAND)
-
-        if self.chrom_mode:
-            self.chrompanel = ListCtrlPanel(panelp, self.pres, size=(300, 300))
-            sizerpeaks.Add(self.chrompanel, 0, wx.EXPAND)
-
-        panelp.SetSizer(sizerpeaks)
-        sizerpeaks.Fit(self)
-
-        # ..........................
-        #
-        # Setup Control Panel
-        #
-        # .............................
-        sizercontrols = wx.BoxSizer(wx.VERTICAL)
-        self.controls = self.controls_class(self, self.config, self.pres, panel, self.icon_path)
-        sizercontrols.Add(self.controls, 1, wx.EXPAND)
-        panel.SetSizer(sizercontrols)
-        sizercontrols.Fit(self)
-
-        if self.system == "Linux" and self.tabbed != 1:
-            sizerplot.Fit(splitterwindow)
-
-        sizer = wx.BoxSizer(wx.HORIZONTAL)
-        sizer.Add(splitterwindow, 1, wx.EXPAND)
-
-        # Set everything up
-        self.SetSizer(sizer)
-        sizer.Fit(self)
-        self.Layout()
-
-        # wxWidgets 3.3 can log a false SB_GETRECT failure while changing the
-        # native control's field count. Suppress only those construction logs;
-        # relative widths also keep every pane valid on narrow displays.
-        statusbar_log_silencer = wx.LogNull()
-        self.CreateStatusBar(7)
-        self.SetStatusWidths([-1, -12, -4, -2, -5, -3, -3])
-        del statusbar_log_silencer
-
-        self.plotpanel.SetMinSize(wx.Size(-1, -1))
-        self.plotpanel.Bind(wx.EVT_SIZE, self.resize_plots)
-        pass
+        return plotwindow
 
 
-class MyFileDropTarget(wx.FileDropTarget):
-    """"""
-
-    def __init__(self, window):
-        """Constructor"""
-        wx.FileDropTarget.__init__(self)
-        self.window = window
-
-    def OnDropFiles(self, x, y, filenames):
-        """
-        When files are dropped, either open a single file or run in batch.
-        """
-        if len(filenames) == 1:
-            # Open a single file
-            path = filenames[0]
-            directory, fname = os.path.split(path)
-            if os.path.splitext(fname)[1] == ".raw" and os.path.isdir(path):
-                print("Opening .raw file:", fname)
-                self.window.pres.on_raw_open(0, path)
-            elif fname == "conf.dat" or fname.endswith("_conf.dat"):
-                print("Importing Configuration File:", path)
-                self.window.pres.import_config(path)
-            elif os.path.splitext(fname)[1] == ".zip":
-                print("Loading State:", fname)
-                self.window.pres.on_load_state(0, path)
-            else:
-                self.window.pres.on_open_file(fname, directory)
-                # self.window.pres.on_auto() # Run the whole thing
-
-        elif len(filenames) > 1:
-            # Batch process the files that were dropped
-            if os.path.splitext(filenames[0])[1] == ".raw" and os.path.isdir(filenames[0]):
-                print("Error: Is Directory")
-                # self.window.pres.on_batch_raw(0, filenames, clip=False)
-            else:
-                print("Running batch mode")
-                self.window.pres.on_batch(batchfiles=filenames)
-        else:
-            print("Error in file drop", filenames)
-        return 0
+class MyFileDropTarget(BatchSpectrumFileDropTarget):
+    def _drop_raw_batch(self, filenames):
+        print("Error: Is Directory")

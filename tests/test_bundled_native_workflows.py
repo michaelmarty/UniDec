@@ -1,8 +1,10 @@
 import ctypes
+import hashlib
 import os
 import platform
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -84,7 +86,7 @@ def _linear_ccs_reference(mass, charge, drift_time, config):
         * 1e20
     )
     reduced_mass = atomic_mass * mass * config.gasmass / (mass + config.gasmass)
-    return charge * (drift_time - config.to) * 0.001 * np.sqrt(1 / reduced_mass) * ccs_constant
+    return charge * (drift_time - config.tnaught) * 0.001 * np.sqrt(1 / reduced_mass) * ccs_constant
 
 
 def _twave_ccs_reference(mode, mass, charge, drift_time, tcal1, tcal2, gas_mass, edc):
@@ -107,6 +109,175 @@ def _slim_ccs_reference(mass, charge, drift_time, coefficients, edc):
 
 
 class TestBundledNativeWorkflows(unittest.TestCase):
+    def test_baseline_blur_agrees_across_thread_counts_with_repeated_mz(self):
+        # The native file reader rejects duplicates, so exercise the filter directly.
+        probe = """
+import ctypes
+import sys
+
+import numpy as np
+from tests.test_bundled_native_workflows import _load_native_library
+
+blur = _load_native_library().blur_baseline
+pointer = ctypes.POINTER(ctypes.c_float)
+blur.argtypes = [pointer, ctypes.c_int, pointer, ctypes.c_float, ctypes.c_int, ctypes.c_int]
+blur.restype = None
+
+i = np.arange(32768)
+steps = np.where((i < 3) | (i % 5 == 4), 0, np.where(i % 11 < 5, 0.0625, 0.25))
+mz = (1000 + steps.cumsum()).astype(np.float32)
+source = (2 + np.sin(i * 0.067) + (i % 101) * 0.004).astype(np.float32)
+expected = np.empty_like(source)
+stride = 1
+for j in range(len(mz)):
+    position = max(j, 1)
+    step = mz[position] - mz[position - 1]
+    if step > 0:
+        stride = int(2 / step)
+    expected[j] = (source[abs(j - stride)] + source[j]) / np.float32(3)
+
+for _ in range(8):
+    actual = source.copy()
+    blur(actual.ctypes.data_as(pointer), len(mz), mz.ctypes.data_as(pointer), 1, 0, 1)
+    np.testing.assert_array_equal(actual, expected)
+sys.stdout.buffer.write(actual.tobytes())
+"""
+        outputs = []
+        for threads in (1, 28):
+            result = subprocess.run(
+                [sys.executable, "-c", probe],
+                cwd=Path(__file__).resolve().parents[1],
+                env={**os.environ, "OMP_NUM_THREADS": str(threads), "OMP_DYNAMIC": "FALSE"},
+                capture_output=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, f"{threads} threads\n{result.stderr.decode(errors='replace')}")
+            outputs.append(result.stdout)
+        self.assertEqual(*outputs)
+
+    def test_agilent_tune_mix_matches_independent_mass_charge_and_ccs(self):
+        """Measure three held-out ions using a single-field nitrogen calibration."""
+        engine = UniDecIM(ignore_args=True, silent=True)
+        _require_native_executable(engine)
+        fixture = REVIEWED_CONFIGS / "agilent_tune_mix" / "traces.csv"
+        traces = np.loadtxt(fixture, delimiter=",")
+        adduct_mass = 1.007276466621
+        gas_mass = 28.00615
+        mz_bin = 0.02
+        settings = {
+            "input": "input.dat", "output": "result", "imflag": 1, "twaveflag": 0,
+            "volt": 0, "press": 0, "pusher": 0, "gasmass": gas_mass,
+            # UniDec's Agilent mode absorbs sqrt(gas_mass) into the fitted slope.
+            "tnaught": 0.27927767618, "driftlength": 0.02618002118 * np.sqrt(gas_mass),
+            # A negative lower bound requests fixed output axes.
+            "adductmass": adduct_mass, "masslb": -500, "massub": 2500,
+            "startz": 1, "endz": 2, "massbins": 1,
+            "ccslb": 150, "ccsub": 350, "ccsbins": 0.5,
+            "poolflag": 0, "rawflag": 1, "numit": 0,
+            "mzsig": mz_bin, "dtsig": 0.04, "msig": 0, "zzsig": 0, "csig": 0,
+        }
+        # Lee et al. Table 1 identifies [M+H]+; Stow et al. Table 2 gives CCS.
+        for nominal_mz, reference_mz, reference_ccs in (
+            (622, 622.0290, 202.96), (922, 922.0098, 243.64), (1222, 1221.9906, 282.20),
+        ):
+            with self.subTest(mz=nominal_mz), tempfile.TemporaryDirectory(prefix="unidec-tune-mix-") as directory:
+                root = Path(directory)
+                config = root / "conf.dat"
+                config.write_text("".join(f"{key} {value}\n" for key, value in settings.items()), encoding="ascii")
+
+                mz, time, intensity = traces[traces[:, 0] == nominal_mz, 1:].T
+                # Place each measured arrival bin on a common, zero-filled m/z grid.
+                mz_indices = np.rint(mz / mz_bin).astype(int)
+                mz_start = mz_indices.min() - 1
+                mz_axis = np.arange(mz_start, mz_indices.max() + 2) * mz_bin
+                mz_grid, time_grid = np.meshgrid(mz_axis, time, indexing="ij")
+                intensity_grid = np.zeros_like(mz_grid)
+                intensity_grid[mz_indices - mz_start, np.arange(len(time))] = intensity
+                np.stack((mz_grid, time_grid, intensity_grid), axis=-1).astype(np.float32).tofile(root / "input.dat")
+                result = subprocess.run(
+                    [str(Path(engine.config.UniDecPath).resolve()), config.name],
+                    cwd=root, capture_output=True, text=True, env={**os.environ, "OMP_NUM_THREADS": "1"},
+                )
+                self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+
+                mass, mass_intensity = np.loadtxt(root / "result_mass.txt", unpack=True)
+                ccs, ccs_intensity = np.loadtxt(root / "result_ccs.txt", unpack=True)
+                charge_grid = np.fromfile(root / "result_massgrid.bin", dtype=np.float32).reshape(len(mass), 2)
+                self.assertGreater(mass_intensity.sum(), 0)
+                self.assertGreater(ccs_intensity.sum(), 0)
+                self.assertGreater(charge_grid[:, 0].sum(), charge_grid[:, 1].sum())
+                # Forward interpolation preserves the mass centroid. Allow
+                # the source's m/z offset and half of the input m/z bin.
+                mass_tolerance = reference_mz * 25e-6 + mz_bin / 2
+                mass_centroid = np.average(mass, weights=mass_intensity)
+                self.assertAlmostEqual(mass_centroid, reference_mz - adduct_mass, delta=mass_tolerance)
+                # Allow 1% for comparison of single-field and stepped-field measurements.
+                ccs_centroid = np.average(ccs, weights=ccs_intensity)
+                self.assertAlmostEqual(ccs_centroid, reference_ccs, delta=reference_ccs * 0.01)
+
+    def test_ubiquitin_im_reconstructs_measured_charge_states(self):
+        """Recover four charges from a shared measured m/z and arrival-time grid."""
+        engine = UniDecIM(ignore_args=True, silent=True)
+        _require_native_executable(engine)
+        fixture = REVIEWED_CONFIGS / "ubiquitin_im" / "field_3.npz"
+        with np.load(fixture) as data:
+            mz, time, intensity = data["mz"], data["arrival_time_ms"], data["intensity"]
+
+        reference_mass = 8564.8
+        first_charge, last_charge = 5, 13
+        adduct_mass = 1.007276466621
+        settings = {
+            "input": "input.dat", "output": "result", "imflag": 1, "twaveflag": 0,
+            "volt": 287.5, "press": 2.0448, "temp": 299.575 - 273.15,
+            "gasmass": 4.002602, "pusher": 0, "driftlength": 0.45, "tnaught": 0,
+            "startz": first_charge, "endz": last_charge, "adductmass": adduct_mass,
+            "masslb": -7000, "massub": 10300, "massbins": 5,
+            "ccslb": 500, "ccsub": 3500, "ccsbins": 5,
+            "poolflag": 0, "rawflag": 1, "numit": 75, "mzsig": 1.5, "dtsig": 0.12,
+            # Couple adjacent charges by mass across the full arrival-time window.
+            "msig": 0, "zzsig": 1, "csig": -1, "zout": -1,
+        }
+        with tempfile.TemporaryDirectory(prefix="unidec-ubiquitin-im-") as directory:
+            root = Path(directory)
+            config_path = root / "conf.dat"
+            config_path.write_text("".join(f"{key} {value}\n" for key, value in settings.items()), encoding="ascii")
+            mz_grid, time_grid = np.meshgrid(mz, time, indexing="ij")
+            np.stack((mz_grid, time_grid, intensity), axis=-1).astype(np.float32).tofile(root / "input.dat")
+            result = subprocess.run(
+                [str(Path(engine.config.UniDecPath).resolve()), config_path.name],
+                cwd=root, capture_output=True, text=True, env={**os.environ, "OMP_NUM_THREADS": "1"},
+            )
+            self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+
+            mass, abundance = np.loadtxt(root / "result_mass.txt", unpack=True)
+            self.assertGreater(abundance.max(), 0)
+            apex_mass = mass[np.argmax(abundance)]
+            self.assertAlmostEqual(apex_mass, reference_mass, delta=15)
+            n_charges = last_charge - first_charge + 1
+            charge_grid = np.fromfile(root / "result_mzgrid.bin", dtype=np.float32).reshape(len(mz), len(time), n_charges)
+            for charge in (7, 8, 9, 10):
+                with self.subTest(charge=charge):
+                    expected_mz = reference_mass / charge + adduct_mass
+                    by_charge = charge_grid[np.abs(mz - expected_mz) < 4].sum(axis=(0, 1))
+                    self.assertGreater(by_charge[charge - first_charge], by_charge.sum() / 2)
+
+            ccs = np.loadtxt(root / "result_ccs.txt", usecols=0)
+            calibration = UniDecConfig()
+            calibration.config_import(str(config_path))
+            # Independent stepped-field fits from the authors' 295 K worksheets.
+            for charge, t0, expected_ccs in (
+                (7, 2.45297731, 1328.62), (8, 1.78411126, 1562.19), (10, 0.84428926, 1891.28),
+            ):
+                with self.subTest(ccs_charge=charge):
+                    charge_slice = np.fromfile(root / f"result_zout_{charge}.bin", dtype=np.float32)
+                    profile = charge_slice.reshape(len(mass), len(ccs))[np.abs(mass - apex_mass) <= 35].sum(axis=0)
+                    self.assertGreater(profile.max(), 0)
+                    peak_bins = profile >= profile.max() / 2
+                    apparent_ccs = np.average(ccs[peak_bins], weights=profile[peak_bins])
+                    # Remove the measured extra-tube delay after the common native run.
+                    corrected_ccs = apparent_ccs - _linear_ccs_reference(reference_mass, charge, t0, calibration)
+                    self.assertAlmostEqual(corrected_ccs, expected_ccs, delta=0.025 * expected_ccs)
+
     def test_agilent_vp3_traces_match_published_ccs(self):
         """Convert two measured VP3 traces using Ryan et al. Tables S4 and S6A."""
         engine = UniDecIM(ignore_args=True, silent=True)
@@ -554,6 +725,8 @@ class TestBundledNativeWorkflows(unittest.TestCase):
             _require_native_executable(engine)
             engine.open_file(spectrum.name, directory, silent=True)
             engine.process_data(silent=True)
+            config_path = Path(engine.config.confname)
+            config_path.write_text(config_path.read_text(encoding="utf-8"), encoding="utf-8", newline="\r\n")
 
             result = subprocess.run(
                 [engine.config.UniDecPath, engine.config.confname],
@@ -785,6 +958,50 @@ class TestBundledNativeWorkflows(unittest.TestCase):
             np.testing.assert_allclose(single[2][:, 2], double[2][:, 2], rtol=1e-5, atol=1e-6)
             self.assertEqual(len(single[3]), len(double[3]))
             np.testing.assert_allclose(single[3], double[3], rtol=0, atol=engine.config.massbins / 2)
+
+    def test_popc_native_results_agree_across_thread_counts(self):
+        with tempfile.TemporaryDirectory(prefix="unidec-popc-threads-") as directory:
+            spectrum = copy_unidec_example(Path(directory), "POPC_Nanodiscs.txt")
+            engine = UniDec(ignore_args=True, silent=True)
+            _require_native_executable(engine)
+            # Opening only the spectrum uses the defaults that expose order-dependent pruning.
+            engine.open_file(spectrum.name, directory, silent=True)
+            config = engine.config
+            config.poolflag = 1
+            config.rawflag = 1
+            config.netflag = 0
+            engine.process_data(silent=True)
+
+            paths = [Path(filename) for filename in (
+                config.massdatfile, config.fitdatfile, config.mzgridfile, config.massgridfile,
+            )]
+            outputs = []
+            for threads in (1, 28):
+                for path in [*paths, Path(config.errorfile)]:
+                    path.unlink(missing_ok=True)
+                result = subprocess.run(
+                    [config.UniDecPath, config.confname, "-nthreads", str(threads)],
+                    capture_output=True, text=True, timeout=120,
+                    env={**os.environ, "OMP_DYNAMIC": "FALSE"},
+                )
+                output = result.stdout + result.stderr
+                if "OpenMP is unavailable" in output:
+                    _require_native(False, "Packaged native executable does not support OpenMP")
+                self.assertEqual(result.returncode, 0, output)
+                self.assertIn(f"Number of Threads: {threads}", output)
+
+                checksums = {}
+                for path in paths:
+                    data = path.read_bytes()
+                    self.assertTrue(data, path.name)
+                    checksums[path.name] = hashlib.sha256(data).hexdigest()
+                summary = Path(config.errorfile).read_text().splitlines()
+                checksums["fit summary"] = [line for line in summary if not line.startswith("time =")]
+                outputs.append(checksums)
+
+            for name, expected in outputs[0].items():
+                with self.subTest(output=name):
+                    self.assertEqual(outputs[1][name], expected)
 
     def test_aqpz_im_native_outputs_match_imported_axis_dimensions(self):
         """The packaged executable must produce a complete, internally consistent IM result set."""

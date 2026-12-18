@@ -10,15 +10,21 @@ has additional instructions in `unidec/AGENTS.md`.
   changed.
 - `tests/` contains unit, GUI-launch, workflow, and native-build tests. Put
   UniDec regression coverage there and follow its `unittest` style.
-- `PublicScripts/` may import reusable package APIs, but package code must not
-  import from or depend on `PublicScripts/` or the repository-level `Scripts/`
-  tree. Tests importing either script tree are script tests and must remain
+- `public/PublicScripts/` (a sibling subtree at the repository root) may import
+  reusable package APIs, but package code must not import from or depend on it
+  or the repository-level `Scripts/` tree. Tests importing either script tree are script tests and must remain
   outside automatic public-package testing.
 - Use the package's configured interpreter. Install development dependencies
   from this directory with `python -m pip install -e ".[dev]"` only when a
-  prepared environment is unavailable. For `PublicScripts/` work, use
-  `python -m pip install -e ".[scripts]"`, or `.[dev,scripts]` when both are
-  needed; specialized scripts may still require vendor runtimes.
+  prepared environment is unavailable. 
+
+## Documentation
+
+Keep the top-level package README focused on what UniDec does, installation,
+getting started, and release notes. Put detailed workflows and API behavior in
+the relevant guides or reference pages under `docs/`. Put debugging procedures
+in the contributor documentation. Keep development-only feature details in
+development plans until they are ready for public documentation.
 
 ## Cross-Layer Changes
 

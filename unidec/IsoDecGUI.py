@@ -57,24 +57,6 @@ class IsoDecPres(UniDecPres):
         self.eng.config.initialize()
         self.view.import_config_to_gui()
 
-    def on_open(self, e=None):
-        """
-        Open dialog for file opening
-        :param e: unused space for event
-        :return: None
-        """
-        dlg = wx.FileDialog(self.view, "Choose a data file in x y list, mzML, or Thermo Raw format", '', "", "*.*")
-        if dlg.ShowModal() == wx.ID_OK:
-            self.view.SetStatusText("Opening", number=5)
-            filename = dlg.GetFilename()
-            print("Opening: ", filename)
-            if os.path.splitext(filename)[1] == ".zip":
-                print("Can't open zip, try Load State.")
-                return
-            dirname = dlg.GetDirectory()
-            self.on_open_file(filename, dirname)
-        dlg.Destroy()
-
     def on_open_file(self, filename, directory=None, skipengine=False, refresh=False, **kwargs):
         """
         Opens a file. Run self.eng.open_file.
@@ -97,8 +79,11 @@ class IsoDecPres(UniDecPres):
         if not skipengine:
             # Open File in Engine
             self.top_path = os.path.join(directory, filename)
+            previous_reader = getattr(self.isodeceng, "reader", None)
             self.eng.open_file(filename, directory, refresh=refresh, isodeceng=self.isodeceng,
                                simple_output=True, **kwargs)
+            if getattr(self.isodeceng, "reader", None) not in (None, previous_reader):
+                self.match_isodec_adduct_polarity()
 
         self.sequence_path = Path(self.eng.config.udir) / "seq.fasta" if self.eng.config.udir else None
         self._load_sequence()
@@ -220,10 +205,17 @@ class IsoDecPres(UniDecPres):
         self.view.SetStatusText("Data Prep Done", number=5)
         pass
 
+    def match_isodec_adduct_polarity(self):
+        """Match the IsoDec adduct sign to the file polarity set by the engine."""
+        idconfig = self.eng.config.idconfig
+        if self.eng.config.polarity == "Negative":
+            idconfig.adductmass = -abs(idconfig.adductmass)
+        elif self.eng.config.polarity == "Positive":
+            idconfig.adductmass = abs(idconfig.adductmass)
+
     def translate_config(self):
+        # IsoDec keeps its own adduct mass and reads verbose from the parent UniDec config.
         self.isodeceng.config = self.eng.config.idconfig
-        self.isodeceng.config.adductmass = self.eng.config.adductmass
-        self.isodeceng.config.verbose = self.eng.config.verbose
 
     def on_unidec_button(self, e=None):
         """
@@ -494,7 +486,7 @@ class IsoDecPres(UniDecPres):
         if plot is None:
             plot = self.view.plot1
 
-        if self.eng.config.adductmass > 0:
+        if self.eng.config.idconfig.adductmass > 0:
             sign = "+"
         else:
             sign = "-"
@@ -557,51 +549,6 @@ class IsoDecPres(UniDecPres):
                 label = str(np.round(pint[i], 2))
                 plot.addtext(label, pmasses[i], mval * 0.06 + pint[i], vlines=False, nopaint=True)
         plot.repaint()
-
-    def on_paste_spectrum(self, e=None):
-        """
-        Gets spectum from the clipboard, writes it to a new file, and then opens that new file.
-        :param e: unused space for event
-        :return: None
-        """
-        try:
-            wx.TheClipboard.Open()
-            do = wx.TextDataObject()
-            wx.TheClipboard.GetData(do)
-            wx.TheClipboard.Close()
-            text = do.GetText()
-            text = text.splitlines()
-            data = []
-            fname = "PastedSpectrum_" + str(time.strftime("%Y_%b_%d_%H_%M_%S")) + ".txt"
-            for t in text:
-                if ".RAW" in t:
-                    print(t)
-                    fname = os.path.splitext(t)[0] + ".txt"
-                line = t.split()
-                if len(line) == 2:
-                    try:
-                        mz = float(line[0])
-                        i = float(line[1])
-                        data.append([mz, i])
-                    except (ValueError, TypeError):
-                        pass
-            data = np.array(data)
-            if len(data) > 0:
-                if os.getcwd() == self.eng.config.UniDecDir:
-                    topdir = os.path.dirname(os.getcwd())
-                else:
-                    topdir = os.path.dirname(os.path.dirname(os.getcwd()))
-                newdir = os.path.join(topdir, "UniDecPastedSpectra")
-                if not os.path.isdir(newdir):
-                    os.mkdir(newdir)
-                np.savetxt(os.path.join(newdir, fname), data)
-                print("Saved Pasted Spectrum as File:", fname, " in directory:", newdir)
-                self.on_open_file(fname, newdir, refresh=True)
-            else:
-                print("Paste failed, got: ", data)
-        except Exception as e:
-            print(e)
-            wx.MessageBox("Unable to open the clipboard", "Error")
 
     def on_batch(self, e=None):
         print("Batch Processing")
@@ -675,16 +622,16 @@ class IsoDecPres(UniDecPres):
         self.eng.config.isomode = 0
         # min and maxmz cannot be negative
         try:
-            if self.eng.config.minmz < 0:
+            if self.eng.config.minmz is None or self.eng.config.minmz < 0:
                 print("Min m/z cannot be negative")
-                self.eng.config.minmz = ""
+                self.eng.config.minmz = None
                 found_problem = True
         except:
             pass
         try:
-            if self.eng.config.maxmz < 0:
+            if self.eng.config.maxmz is None or self.eng.config.maxmz < 0:
                 print("Max m/z cannot be negative")
-                self.eng.config.maxmz = ""
+                self.eng.config.maxmz = None
                 found_problem = True
         except:
             pass
@@ -763,7 +710,7 @@ class IsoDecPres(UniDecPres):
             found_problem = True
 
         # Adduct mass should be close to 1.007276 or its negative
-        if abs(abs(self.eng.config.adductmass) - 1.007276) > 0.01:
+        if abs(abs(self.eng.config.idconfig.adductmass) - 1.007276) > 0.01:
             print("Adduct Mass is not close to 1.007276. Are you sure?")
             found_warning = True
 

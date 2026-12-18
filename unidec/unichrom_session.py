@@ -1,20 +1,18 @@
 """Managed, headless open boundary for UniChrom chromatograms."""
 
 import json
-from pathlib import Path
 import tempfile
-import threading
 import time
-import uuid
 from datetime import datetime, timezone
 
 import numpy as np
 
+from unidec._session_base import _SessionBase
 from unidec.modules.ChromEng import ChromEngine
 from unidec.run_manifest import RunManifestHistory
 
 
-class UniChromSession:
+class UniChromSession(_SessionBase):
     """Open one raw chromatogram while keeping its derived HDF5 project managed."""
 
     MAX_RESULT_PEAKS = 100
@@ -23,50 +21,10 @@ class UniChromSession:
         self.engine = engine or ChromEngine()
         if working_directory is None:
             working_directory = tempfile.mkdtemp(prefix="unichrom-session-")
-        self.working_directory = Path(working_directory).resolve()
-        self.working_directory.mkdir(parents=True, exist_ok=True)
-        if allowed_input_roots is None:
-            allowed_input_roots = (self.working_directory,)
-        self.allowed_input_roots = tuple(Path(root).resolve() for root in allowed_input_roots)
-        if not self.allowed_input_roots:
-            raise ValueError("At least one allowed input root is required")
-        invalid_roots = [root for root in self.allowed_input_roots if not root.is_dir()]
-        if invalid_roots:
-            raise ValueError(f"Input roots must be existing directories: {invalid_roots}")
-
-        self.session_id = uuid.uuid4().hex
-        self.status = "empty"
-        self.revision = 0
-        self.operation_id = 0
-        self.last_error = None
+        super().__init__(working_directory, allowed_input_roots)
         self._source = None
         self._managed_project = None
-        self._lock = threading.Lock()
-        self._stage_revision = {"process": None, "deconvolve": None, "pick_peaks": None}
         self._run_history = RunManifestHistory()
-
-    @staticmethod
-    def _is_within(path, root):
-        try:
-            path.relative_to(root)
-            return True
-        except ValueError:
-            return False
-
-    def _input_path(self, path):
-        resolved = Path(path).resolve()
-        if not any(self._is_within(resolved, root) for root in self.allowed_input_roots):
-            raise ValueError(f"Path is outside the permitted input roots: {resolved}")
-        return resolved
-
-    def _output_path(self, path):
-        candidate = Path(path)
-        if not candidate.is_absolute():
-            candidate = self.working_directory / candidate
-        resolved = candidate.resolve()
-        if not self._is_within(resolved, self.working_directory):
-            raise ValueError(f"Path is outside the working directory: {resolved}")
-        return resolved
 
     @staticmethod
     def _axis_summary(values):
@@ -112,8 +70,9 @@ class UniChromSession:
         return self._state()
 
     def _manifest_workload(self):
+        scans = self.engine.fullscans
         return {
-            "scan_count": int(np.asarray(self.engine.fullscans).size),
+            "scan_count": 0 if scans is None else int(np.asarray(scans).size),
             "window_count": len(self.engine.data.spectra),
         }
 
@@ -171,27 +130,11 @@ class UniChromSession:
         except ValueError as error:
             return self._failure("invalid_parameters", error, set_error=False)
 
-    def _failure(self, code, message, operation_id=None, set_error=True):
-        error = {"code": code, "message": str(message)}
-        if operation_id is not None:
-            error["operation_id"] = operation_id
-        if set_error:
-            self.last_error = error
-            self.status = "error"
-        return {"ok": False, "error": error, "state": self._state()}
-
-    def _invalidate_results(self):
-        for stage in self._stage_revision:
-            self._stage_revision[stage] = None
-
     def open_chromatogram(self, path):
         """Open an allowed raw source and create an empty managed HDF5 project."""
-        if not self._lock.acquire(blocking=False):
+        operation_id = self._begin_mutation()
+        if operation_id is None:
             return self._failure("busy", "Another session mutation is running", set_error=False)
-        self.operation_id += 1
-        operation_id = self.operation_id
-        self.status = "running"
-        self.last_error = None
         try:
             try:
                 source = self._input_path(path)
@@ -228,12 +171,9 @@ class UniChromSession:
         both bounds must be finite and increasing. They select window start
         times. Each window requests a full interval of length ``width``.
         """
-        if not self._lock.acquire(blocking=False):
+        operation_id = self._begin_mutation()
+        if operation_id is None:
             return self._failure("busy", "Another session mutation is running", set_error=False)
-        self.operation_id += 1
-        operation_id = self.operation_id
-        self.status = "running"
-        self.last_error = None
         try:
             if self._managed_project is None:
                 return self._failure("no_chromatogram", "Open a chromatogram before creating windows",
@@ -273,12 +213,9 @@ class UniChromSession:
         Call ``create_time_windows`` again to apply new window settings to
         the spectra in the managed project.
         """
-        if not self._lock.acquire(blocking=False):
+        operation_id = self._begin_mutation()
+        if operation_id is None:
             return self._failure("busy", "Another session mutation is running", set_error=False)
-        self.operation_id += 1
-        operation_id = self.operation_id
-        self.status = "running"
-        self.last_error = None
         try:
             if self._managed_project is None:
                 return self._failure("no_chromatogram", "Open a chromatogram before setting parameters",
@@ -306,12 +243,9 @@ class UniChromSession:
         if stage != "all":
             return self._failure("invalid_stage", "UniChrom currently supports only stage='all'",
                                  set_error=False)
-        if not self._lock.acquire(blocking=False):
+        operation_id = self._begin_mutation()
+        if operation_id is None:
             return self._failure("busy", "Another session mutation is running", set_error=False)
-        self.operation_id += 1
-        operation_id = self.operation_id
-        self.status = "running"
-        self.last_error = None
         started = time.perf_counter()
         started_at = datetime.now(timezone.utc).isoformat()
 

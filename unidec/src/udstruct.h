@@ -39,7 +39,16 @@
     #include <io.h>
 #endif
 
-#include "hdf5.h"
+#ifndef UNIDEC_NO_HDF5
+    #include "hdf5.h"
+#else
+    // Without HDF5, Config.file_id is never used. Keep it the same size
+    // as HDF5's own hid_t (int64_t since HDF5 1.10) so the struct layout
+    // seen by the Python ctypes wrapper does not change.
+    #include <stdint.h>
+    typedef int64_t hid_t;
+#endif
+#include "udcompat.h"
 
 typedef struct Input Input;
 
@@ -151,7 +160,7 @@ struct Config {
     int poolflag;
     int manualflag;
     float intthresh;
-    float reserved_peakshape; // Preserve the shared-library Config layout.
+    int meta_fast; // Reuse the reserved slot to preserve the shared-library Config layout.
     int fixedmassaxis;
     int isotopemode;
     int filetype;
@@ -173,7 +182,7 @@ struct Config {
     float tcal4;
     int twaveflag;
     float hmass;
-    float to;
+    float tnaught;
     float len;
     float edc;
     float nativeccsub;
@@ -181,7 +190,7 @@ struct Config {
     int baselineflag;
     int noiseflag;
     int zout;
-    int metamode;
+    int active_index;
     float minmz;
     float maxmz;
     float mzres;
@@ -222,6 +231,10 @@ struct Config {
     int suppression_satellite;
     float suppression_percent;
     int suppression_startit;
+    float chromsig;
+    // UniDecNet (unidecnet.c): 1 replaces the iterative fit with the trained net
+    int netflag;
+    char netfile[500];
 };
 
 typedef struct Spectrum Spectrum;
@@ -245,5 +258,6 @@ UDSTRUCT_EXPORTS Config LoadConfig(Config config, const char *filename);
 UDSTRUCT_EXPORTS void PrintHelp();
 UDSTRUCT_EXPORTS Spectrum InitSpectrum();
 UDSTRUCT_EXPORTS void FreeSpectrum(Spectrum spec);
+UDSTRUCT_EXPORTS int ConfigSize(void);
 
 #endif //UDSTRUCT_H

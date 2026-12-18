@@ -69,10 +69,10 @@ static int mirrored_scan_UniChrom(int scan, const int scan_count)
 
 
 static int initialize_fft_UniChrom(UniChromFFT *context, const int size[3],
-                                   const float dtsig, const int zero_padding)
+                                   const float chromsig, const int zero_padding)
 {
     memset(context, 0, sizeof(*context));
-    const int64_t padding = (int64_t)ceilf(3.0f * dtsig);
+    const int64_t padding = (int64_t)ceilf(3.0f * chromsig);
     const int64_t padded_scan_count = (int64_t)size[2] + 2 * padding;
     const int64_t real_length = padded_scan_count * size[0];
     const int64_t spectrum_length = padded_scan_count * (size[0] / 2 + 1);
@@ -249,9 +249,9 @@ static int make_kernel_fft_UniChrom(fftwf_complex *kernel_fft,
     }
     for (int scan = context->padded_scan_count - 1; scan >= 0; scan--) {
         const float scan_peak = context->padded_scan_count == 1 ? 1.0f :
-            mzpeakshape(0, (float)scan, config.dtsig, config.psfun) +
+            mzpeakshape(0, (float)scan, config.chromsig, config.psfun) +
             mzpeakshape((float)context->padded_scan_count, (float)scan,
-                        config.dtsig, config.psfun);
+                        config.chromsig, config.psfun);
         for (int mz = 0; mz < size[0]; mz++) {
             context->real_work[(size_t)scan * size[0] + mz] =
                 scan_peak * context->real_work[mz];
@@ -281,7 +281,7 @@ static void normalize_kernel_fft_UniChrom(fftwf_complex *kernel_fft,
 
 
 static void make_allowed_grid_UniChrom(const Config config,
-                                       const float *mz_axis, const float *mz_sum,
+                                       const float *mz_axis, const float *mz_support,
                                        const int mz_count, char *allowed)
 {
     for (int mz = 0; mz < mz_count; mz++) {
@@ -290,7 +290,7 @@ static void make_allowed_grid_UniChrom(const Config config,
             const float mass = calcmass(mz_axis[mz], charge, config.adductmass);
             const float native_limit = nativecharge(mass, 0);
             allowed[index2D(config.numz, mz, charge_index)] =
-                mz_sum[mz] > config.intthresh &&
+                mz_support[mz] > config.intthresh &&
                 mass > config.masslb && mass < config.massub &&
                 (float)charge < native_limit + config.nativezub &&
                 (float)charge > native_limit + config.nativezlb;
@@ -309,6 +309,19 @@ static void clear_disallowed_UniChrom(float *cube, const char *allowed,
             if (!allowed[i] || !isfinite(scan_data[i]) || scan_data[i] < 0) {
                 scan_data[i] = 0;
             }
+        }
+    }
+}
+
+
+static void clear_missing_samples_UniChrom(float *cube, const float *observed,
+                                            const int point_count, const int charge_count,
+                                            const float threshold)
+{
+    #pragma omp parallel for schedule(static) if(point_count >= UNICHROM_OMP_MIN_LENGTH)
+    for (int point = 0; point < point_count; point++) {
+        if (!(observed[point] > threshold)) {
+            memset(cube + (size_t)point * charge_count, 0, (size_t)charge_count * sizeof(float));
         }
     }
 }
@@ -533,7 +546,7 @@ static void write_outputs_UniChrom(const Config config, const float *cube,
         write_attr_int(config.file_id, group, "length_mz", mz_count);
         write_attr_int(config.file_id, group, "length_mass", mass_count);
         write_attr_float(config.file_id, group, "mzsig", config.mzsig);
-        write_attr_float(config.file_id, group, "dtsig", config.dtsig);
+        write_attr_float(config.file_id, group, "chromsig", config.chromsig);
     }
     set_got_grids(config.file_id);
     UNICHROM_PROFILE_END(output_hdf5);
@@ -631,8 +644,8 @@ int run_chromatogram(int argc, char *argv[], Config config)
                                       "unichromzeropad", 0);
     const int scan_count = int_attr(config.file_id, "/ms_dataset", "num", 0);
     if (scan_count < 1 || config.numz < 1 ||
-        !(config.dtsig > 0) || !isfinite(config.dtsig)) {
-        fprintf(stderr, "Invalid UniChrom scan, charge, or dtsig configuration\n");
+        !(config.chromsig > 0) || !isfinite(config.chromsig)) {
+        fprintf(stderr, "Invalid UniChrom scan, charge, or chromsig configuration\n");
         H5Fclose(config.file_id);
         return 2;
     }
@@ -649,7 +662,7 @@ int run_chromatogram(int argc, char *argv[], Config config)
     UNICHROM_PROFILE_START(preprocess);
     printf("UniChrom: processing and linearizing %d spectra\n", scan_count);
     for (int scan = 0; scan < scan_count; scan++) {
-        config.metamode = scan;
+        config.active_index = scan;
         config.silent = 1;
         process_data(argc, argv, config);
     }
@@ -670,24 +683,36 @@ int run_chromatogram(int argc, char *argv[], Config config)
     const int scan_length = mz_count * config.numz;
     const int cube_length = scan_length * scan_count;
     float *mz_axis = calloc((size_t)mz_count, sizeof(float));
-    float *mz_sum = calloc((size_t)mz_count, sizeof(float));
+    float *mz_support = calloc((size_t)mz_count, sizeof(float));
     float *observed = fftwf_malloc((size_t)observed_length * sizeof(float));
     float *charge_axis = calloc((size_t)config.numz, sizeof(float));
     char *allowed = calloc((size_t)scan_length, sizeof(char));
     int *allowed_offsets = NULL;
     int *allowed_charges = NULL;
-    if (mz_axis == NULL || mz_sum == NULL || observed == NULL ||
+    if (mz_axis == NULL || mz_support == NULL || observed == NULL ||
         charge_axis == NULL || allowed == NULL) {
         fprintf(stderr, "Unable to allocate UniChrom input arrays\n");
         goto cleanup_inputs_UniChrom;
     }
     mh5readfile1d(config.file_id, "/ms_dataset/mz_axis", mz_axis);
-    mh5readfile1d(config.file_id, "/ms_dataset/mz_sum", mz_sum);
     mh5readfile1d(config.file_id, "/ms_dataset/mz_grid", observed);
+    const int charge_smoothing_requested = config.zsig != 0 && config.numit != 0;
+    if (charge_smoothing_requested && config.intthresh != 0) {
+        // Keep a shared neighborhood entry whenever any scan meets the threshold.
+        memcpy(mz_support, observed, (size_t)mz_count * sizeof(float));
+        for (int scan = 1; scan < scan_count; scan++) {
+            const float *scan_observed = observed + (size_t)scan * mz_count;
+            for (int mz = 0; mz < mz_count; mz++) {
+                mz_support[mz] = fmaxf(mz_support[mz], scan_observed[mz]);
+            }
+        }
+    } else {
+        mh5readfile1d(config.file_id, "/ms_dataset/mz_sum", mz_support);
+    }
     for (int charge = 0; charge < config.numz; charge++) {
         charge_axis[charge] = (float)(config.startz + charge);
     }
-    make_allowed_grid_UniChrom(config, mz_axis, mz_sum, mz_count, allowed);
+    make_allowed_grid_UniChrom(config, mz_axis, mz_support, mz_count, allowed);
 
     int allowed_count = 0;
     for (int i = 0; i < scan_length; i++) { allowed_count += allowed[i] != 0; }
@@ -720,7 +745,7 @@ int run_chromatogram(int argc, char *argv[], Config config)
     printf("UniChrom dimensions: %d chromatography x %d m/z x %d charge (%d cells)\n",
            scan_count, mz_count, config.numz, cube_length);
     printf("UniChrom peak widths: chromatography %g scans, m/z %g (internal sigma units)\n",
-           config.dtsig, config.mzsig);
+           config.chromsig, config.mzsig);
 
     float *blur = fftwf_malloc((size_t)cube_length * sizeof(float));
     float *scratch = fftwf_malloc((size_t)cube_length * sizeof(float));
@@ -763,6 +788,7 @@ int run_chromatogram(int argc, char *argv[], Config config)
     }
     const int batched_mean_blur = unidec_blur.numclose == 3 &&
                                   unidec_blur.log_blur != NULL && scan_count > 1;
+    const int mask_charge_smoothing = charge_smoothing_requested && unidec_blur.numclose > 1;
 
 #ifdef _OPENMP
     const int fft_thread_count = omp_get_max_threads();
@@ -782,7 +808,7 @@ int run_chromatogram(int argc, char *argv[], Config config)
         fftwf_plan_with_nthreads(fft_thread_count);
     }
 #endif
-    if (!initialize_fft_UniChrom(&fft_context, size, config.dtsig,
+    if (!initialize_fft_UniChrom(&fft_context, size, config.chromsig,
                                  zero_padding)) {
         goto cleanup_processing_UniChrom;
     }
@@ -860,6 +886,12 @@ int run_chromatogram(int argc, char *argv[], Config config)
         regularizer_tick = unichrom_profile_time();
 #endif
         if (unidec_blur.numclose > 1) {
+            // The neighborhood indexes are shared across scans. Zero-valued inputs
+            // give missing neighbors the same treatment as the ragged scan mask.
+            if (mask_charge_smoothing) {
+                clear_missing_samples_UniChrom(blur, observed, observed_length,
+                                               config.numz, config.intthresh);
+            }
             if (batched_mean_blur) {
                 blur_it_mean_three_batches(&unidec_blur, scratch, blur, scan_count, config.zerolog);
             } else {
@@ -872,6 +904,10 @@ int run_chromatogram(int argc, char *argv[], Config config)
                 }
             }
             float *swap = blur; blur = scratch; scratch = swap;
+            if (mask_charge_smoothing) {
+                clear_missing_samples_UniChrom(blur, observed, observed_length,
+                                               config.numz, config.intthresh);
+            }
         }
 #ifdef UNICHROM_PROFILE
         profile_blur += unichrom_profile_time() - regularizer_tick;
@@ -1132,6 +1168,10 @@ int run_chromatogram(int argc, char *argv[], Config config)
         fftwf_free(batch_real);
         fftwf_free(batch_spectrum);
         clear_disallowed_UniChrom(scratch, allowed, scan_count, scan_length);
+        if (mask_charge_smoothing) {
+            clear_missing_samples_UniChrom(scratch, observed, observed_length,
+                                           config.numz, config.intthresh);
+        }
         output_cube = scratch;
 #ifdef UNICHROM_PROFILE
         fprintf(stderr, "UniChrom profile output.plan       %.6f s\n", profile_output_plan);
@@ -1168,7 +1208,7 @@ cleanup_processing_UniChrom:
     fftwf_free(sensitivity);
     free(nztab); free(smoothing_sums);
 cleanup_inputs_UniChrom:
-    free(mz_axis); free(mz_sum); fftwf_free(observed);
+    free(mz_axis); free(mz_support); fftwf_free(observed);
     free(charge_axis); free(allowed);
     free(allowed_offsets); free(allowed_charges);
 cleanup_file_UniChrom:

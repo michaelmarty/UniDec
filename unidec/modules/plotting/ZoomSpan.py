@@ -4,39 +4,10 @@ from matplotlib.patches import Rectangle
 from unidec.modules.plotting.ZoomCommon import *
 
 
-class ZoomSpan(ZoomCommon):
-    """
-    Expansion of matplotlib embed in wx example by John Bender and Edward
-    Abraham. For current wx embedding examples, see
-    https://matplotlib.org/stable/gallery/user_interfaces/embedding_in_wx4_sgskip.html
+class _SpanSelector(ZoomCommon):
+    """Shared canvas interaction for horizontal span selectors."""
 
-    This version allows the user to zoom in on the figure using either
-    a span selector or a box selector. You can also set a persistent span
-    selector that acts as cursor references on top of whatever is plotted
-
-    ZoomSpan based on matplotlib.widgets.SpanSelector
-    CursorSpan based on matplotlib.widgets.SpanSelector
-    BoxZoom based on matplotlib.widgets.RectangleSelector
-
-    Brian J. Soher, Duke University, 20 October, 2010
-
-
-    Select a min/max range of the x or y axes for a matplotlib Axes
-
-    Example usage::
-
-        axes = subplot(111)
-        axes.plot(x, y)
-
-        def onselect(vmin, vmax):
-            print(vmin, vmax)
-
-        span = ZoomSpan(axes, onselect, 'horizontal')
-
-      onmove_callback is an optional callback that will be called on mouse move
-      with the span range
-
-    """
+    _rectangle_defaults = {}
 
     def __init__(self, axes, onselect,
                  parent=None,
@@ -44,28 +15,11 @@ class ZoomSpan(ZoomCommon):
                  useblit=False,
                  rectprops=None,
                  onmove_callback=None):
-        """
-        Create a span selector in axes.  When a selection is made, clear
-        the span and call onselect with
-
-          onselect(vmin, vmax)
-
-        If minspan is not None, ignore events smaller than minspan
-
-        The span rect is drawn with rectprops; default
-          rectprops = dict(facecolor='red', alpha=0.5)
-
-        set the visible attribute to False if you want to turn off
-        the functionality of the span selector
-
-
-        """
         super().__init__()
         if rectprops is None:
             rectprops = dict(facecolor='yellow', alpha=0.2)
 
         self.parent = parent
-        self.pad = 0.0001
         self.axes = None
         self.canvas = None
         self.visible = True
@@ -106,6 +60,7 @@ class ZoomSpan(ZoomCommon):
             self.rect.append(Rectangle((0, 0), 0, 1,
                                        transform=trans,
                                        visible=False,
+                                       **self._rectangle_defaults,
                                        **self.rectprops))
 
         if not self.useblit:
@@ -113,12 +68,12 @@ class ZoomSpan(ZoomCommon):
                 axes.add_patch(rect)
 
     def ignore(self, event):
-        """return True if event should be ignored"""
-        return event.inaxes not in self.axes or not self.visible or event.button != 1
+        return event.inaxes not in self.axes or not self.visible
 
     def press(self, event):
         """on button press event"""
-        if self.ignore(event): return
+        if self.ignore(event):
+            return
         self.buttonDown = True
 
         for axes, rect in zip(self.axes, self.rect):
@@ -131,60 +86,43 @@ class ZoomSpan(ZoomCommon):
         self.pressv = event.xdata
         return False
 
-    def release(self, event):
-        """on button release event"""
-        if self.pressv is None or (self.ignore(event) and not self.buttonDown): return
+    def _finish_drag(self, event):
+        if self.pressv is None or (self.ignore(event) and not self.buttonDown):
+            return False
         self.buttonDown = False
 
         for rect in self.rect:
             rect.set_visible(False)
+        return True
 
-        # left-click in place resets the x-axis
-        if event.xdata == self.pressv:
-            # x0,y0,x1,y1=GetMaxes(event.inaxes)
-            x0, y0, x1, y1 = self.data_lims
-            for axes in self.axes:
-                axes.set_xlim(x0, x1)
-                axes.set_ylim(y0, y1 + y1 * 0.03)
-                ResetVisible(axes)
-            self.canvas.draw()
-            return
-
-        vmin = self.pressv
-        vmax = event.xdata or self.prev[0]
-
-        if vmin > vmax: vmin, vmax = vmax, vmin
-        span = vmax - vmin
-        if self.minspan is not None and span < self.minspan: return
-
+    def _reset_view(self):
+        x0, y0, x1, y1 = self.data_lims
         for axes in self.axes:
-            # axes.set_xlim((self.pressv, event.xdata))
-            axes.set_xlim((vmin, vmax))
-            # Autoscale Y
-            xmin, ymin, xmax, ymax = GetMaxes(axes, xmin=vmin, xmax=vmax)
-            axes.set_ylim((ymin, ymax))
+            axes.set_xlim(x0, x1)
+            axes.set_ylim(y0, y1 + y1 * 0.03)
+            ResetVisible(axes)
         self.canvas.draw()
 
-        value = 0.0
-        if self.onselect is not None and event.inaxes.lines != []:
-            # gather the values to report in a selection event
-            value = []
-            x0, y0, x1, y1 = event.inaxes.dataLim.bounds
-            dat = event.inaxes.lines[0].get_ydata()
-            npts = len(dat)
-            indx = int(round((npts - 1) * (event.xdata - x0) / (x1 - x0)))
-            if indx > (npts - 1): indx = npts - 1
-            if indx < 0: indx = 0
-            for line in event.inaxes.lines:
-                dat = line.get_ydata()
-                if indx < len(dat):
-                    value.append(dat[indx])
-            if value == []: value = 0.0
+    def _span_bounds(self, event):
+        vmin = self.pressv
+        vmax = event.xdata or self.prev[0]
+        if vmin > vmax:
+            vmin, vmax = vmax, vmin
+        return vmin, vmax
 
-            self.onselect(vmin, vmax, value, 0, 0)  # zeros are for consistency with box zoom
-
-        self.pressv = None
-        return False
+    @staticmethod
+    def _line_values(event):
+        axes = event.inaxes
+        x0, _, x1, _ = axes.dataLim.bounds
+        npts = len(axes.lines[0].get_ydata())
+        index = int(round((npts - 1) * (event.xdata - x0) / (x1 - x0)))
+        index = max(0, min(index, npts - 1))
+        values = []
+        for line in axes.lines:
+            data = line.get_ydata()
+            if index < len(data):
+                values.append(data[index])
+        return values or 0.0
 
     def update(self):
         """draw using newfangled blit or oldfangled draw depending on useblit"""
@@ -202,39 +140,96 @@ class ZoomSpan(ZoomCommon):
     def onmove(self, event):
         self.on_newxy(event.xdata, event.ydata)
 
-        #'on motion notify event'
         if self.pressv is None or self.ignore(event):
             return
-        x, y = event.xdata, event.ydata
-        self.prev = x, y
+        self.prev = event.xdata, event.ydata
 
-        minv, maxv = x, self.pressv
-        if minv > maxv: minv, maxv = maxv, minv
+        minv, maxv = event.xdata, self.pressv
+        if minv > maxv:
+            minv, maxv = maxv, minv
         for rect in self.rect:
             rect.set_x(minv)
             rect.set_width(maxv - minv)
 
-        value = 0.0
         if self.onmove_callback is not None and event.inaxes.lines != []:
-            vmin = self.pressv
-            value = []
-            vmax = event.xdata or self.prev[0]
-            x0, y0, x1, y1 = event.inaxes.dataLim.bounds
-            dat = event.inaxes.lines[0].get_ydata()
-            npts = len(dat)
-            indx = int(round((npts - 1) * (event.xdata - x0) / (x1 - x0)))
-            if indx > (npts - 1): indx = npts - 1
-            if indx < 0: indx = 0
-            for line in event.inaxes.lines:
-                dat = line.get_ydata()
-                if indx < len(dat):
-                    value.append(dat[indx])
-            if value == []: value = 0.0
-
-            if vmin > vmax: vmin, vmax = vmax, vmin
-            self.onmove_callback(vmin, vmax, value, 0, 0)  # zeros are for consistency with box zoom
+            vmin, vmax = self._span_bounds(event)
+            value = self._line_values(event)
+            self.onmove_callback(vmin, vmax, value, 0, 0)  # zeros for consistency with box zoom
 
         self.update()
+        return False
+
+
+class ZoomSpan(_SpanSelector):
+    """
+    Expansion of matplotlib embed in wx example by John Bender and Edward
+    Abraham. For current wx embedding examples, see
+    https://matplotlib.org/stable/gallery/user_interfaces/embedding_in_wx4_sgskip.html
+
+    This version allows the user to zoom in on the figure using either
+    a span selector or a box selector. You can also set a persistent span
+    selector that acts as cursor references on top of whatever is plotted
+
+    ZoomSpan based on matplotlib.widgets.SpanSelector
+    CursorSpan based on matplotlib.widgets.SpanSelector
+    BoxZoom based on matplotlib.widgets.RectangleSelector
+
+    Brian J. Soher, Duke University, 20 October, 2010
+
+
+    Select a min/max range of the x or y axes for a matplotlib Axes
+
+    Example usage::
+
+        axes = subplot(111)
+        axes.plot(x, y)
+
+        def onselect(vmin, vmax):
+            print(vmin, vmax)
+
+        span = ZoomSpan(axes, onselect, 'horizontal')
+
+      onmove_callback is an optional callback that will be called on mouse move
+      with the span range
+
+    """
+
+    def __init__(self, axes, onselect,
+                 parent=None,
+                 minspan=None,
+                 useblit=False,
+                 rectprops=None,
+                 onmove_callback=None):
+        self.pad = 0.0001
+        super().__init__(axes, onselect, parent, minspan, useblit, rectprops, onmove_callback)
+
+    def ignore(self, event):
+        return super().ignore(event) or event.button != 1
+
+    def release(self, event):
+        """Zoom both axes to the selected range or reset on a click."""
+        if not self._finish_drag(event):
+            return
+
+        if event.xdata == self.pressv:
+            self._reset_view()
+            return
+
+        vmin, vmax = self._span_bounds(event)
+        if self.minspan is not None and vmax - vmin < self.minspan:
+            return
+
+        for axes in self.axes:
+            axes.set_xlim((vmin, vmax))
+            _, ymin, _, ymax = GetMaxes(axes, xmin=vmin, xmax=vmax)
+            axes.set_ylim((ymin, ymax))
+        self.canvas.draw()
+
+        if self.onselect is not None and event.inaxes.lines != []:
+            value = self._line_values(event)
+            self.onselect(vmin, vmax, value, 0, 0)  # zeros for consistency with box zoom
+
+        self.pressv = None
         return False
 
     def zoomout(self, event=None):

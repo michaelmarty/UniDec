@@ -6,7 +6,6 @@ import time
 
 import numpy as np
 import wx
-from pubsub import pub
 
 from unidec.GUniDec import UniDecApp as UniDecMSApp
 from unidec.modules import IMEng
@@ -14,6 +13,7 @@ import unidec.modules.IM_functions as IM_func
 import unidec.modules.IM_windows as IM_wind
 from unidec.modules import IM_mainwindow
 import unidec.tools as ud
+from unidec.modules.unidec_parameters import IM_MZ_BINS, IM_TWAVE_GAS_MASS
 
 
 class UniDecIMApp(UniDecMSApp):
@@ -25,10 +25,6 @@ class UniDecIMApp(UniDecMSApp):
             self, "UniDec IM: Ion Mobility-Mass Spectrometry", self.eng.config
         )
 
-        pub.subscribe(self.on_integrate, "integrate")
-        pub.subscribe(self.on_smash, "smash")
-        pub.subscribe(self.on_get_mzlimits, "mzlimits")
-        pub.subscribe(self.on_left_click, "left_click")
 
         self.recent_files = self.read_recent()
         self.cleanup_recent_file(self.recent_files)
@@ -36,7 +32,7 @@ class UniDecIMApp(UniDecMSApp):
         self.on_load_default(0)
         self.eng.config.imflag = 1
         if self.eng.config.mzbins == 0:
-            self.eng.config.mzbins = 1
+            self.eng.config.mzbins = IM_MZ_BINS
         self.import_config()
 
         path = kwargs.get("path", self.infile)
@@ -261,7 +257,6 @@ class UniDecIMApp(UniDecMSApp):
     on_score2 = on_score
     on_score_window = on_score
     on_score_label = on_score
-    on_score_FDR = on_score
 
     def on_pdf_report(self, e=None):
         self.view.on_save_figure_pdf(e)
@@ -274,25 +269,11 @@ class UniDecIMApp(UniDecMSApp):
             self.eng.config.gasmass = 4.002602
             print("Using Linear Cell")
         elif self.eng.config.twaveflag > 0:
-            self.eng.config.gasmass = 28.0134
+            self.eng.config.gasmass = IM_TWAVE_GAS_MASS
             print("Using Travelling Wave")
         else:
             print("Error: Unsupported twaveflag.", self.eng.config.twaveflag)
-        self.remake_mainwindow(self.view.tabbed)
-
-    def remake_mainwindow(self, tabbed=None):
-        iconfile = self.view.icon_path
-        wx.GetApp().Yield()
-        self.view.on_exit()
-        self.view = IM_mainwindow.IMMainwindow(
-            self,
-            "UniDec IM: Ion Mobility-Mass Spectrometry",
-            self.eng.config,
-            iconfile=iconfile,
-            tabbed=tabbed,
-        )
-        self.view.Show()
-        self.view.import_config_to_gui()
+        self.view.controls.update_calibration_fields()
 
     def on_gen_html_report(self, e=None):
         plots = [

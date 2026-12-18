@@ -66,19 +66,98 @@ class TestNativeBuild(unittest.TestCase):
             self.assertAlmostEqual(restored.minratio, 0.25)
             self.assertEqual(Path(os.fsdecode(restored.fwhmfile)), path.parent / "fwhm.dat")
 
+    def test_native_text_loader_scopes_im_width_and_reads_canonical_ccs(self):
+        from unidec.modules.unidecwrapper import Config, unideclib
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "conf.dat")
+            unideclib.LoadConfig.argtypes = [Config, ctypes.c_char_p]
+            unideclib.LoadConfig.restype = Config
+            for imflag, width in ((1, 3.), (0, 1.)):
+                with self.subTest(imflag=imflag):
+                    path.write_text("ccssig 3\ncsig 5\npsfunz 0\n"
+                                    f"imflag {imflag}\ntwaveflag 0\n"
+                                    "ubnativeccs 150\nlbnativeccs -150\n"
+                                    "nativeccsub 999\nnativeccslb -999\n",
+                                    encoding="ascii")
+                    config = Config()
+                    unideclib.SetDefaultConfig(ctypes.byref(config))
+                    restored = unideclib.LoadConfig(config, os.fsencode(path))
+                    self.assertAlmostEqual(restored.csig, width / 2.35482, places=6)
+                    # Canonical names win over the legacy aliases, as in Python.
+                    self.assertEqual((restored.nativeccsub, restored.nativeccslb), (999, -999))
+
+    def test_native_text_loader_reads_peak_shapes_as_exact_keys(self):
+        from unidec.modules.unidecwrapper import Config, unideclib
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "conf.dat")
+            unideclib.LoadConfig.argtypes = [Config, ctypes.c_char_p]
+            unideclib.LoadConfig.restype = Config
+            for lines in (("psfun 1", "psfunz 2"), ("psfunz 2", "psfun 1")):
+                with self.subTest(lines=lines):
+                    path.write_text("\n".join((*lines, "psfun_extra 0", "psfunz_extra 0", "")),
+                                    encoding="ascii")
+                    config = Config()
+                    unideclib.SetDefaultConfig(ctypes.byref(config))
+                    restored = unideclib.LoadConfig(config, os.fsencode(path))
+                    self.assertEqual((restored.psfun, restored.zpsfun), (1, 2))
+
+    def test_native_loaders_read_peak_threshold_normalization(self):
+        source = Path(__file__).resolve().parents[1] / "unidec" / "src"
+        # Native peak detection for scoring uses normthresh in text and HDF5 runs.
+        self.assertRegex(source.joinpath("udstruct.c").read_text(encoding="utf-8"),
+                         r'strcmp\(x, "normthresh"\) == 0\) \{ config\.normthresh = strtol')
+        self.assertIn('"normthresh", config.normthresh', source.joinpath("h5io.c").read_text(encoding="utf-8"))
+
+    def test_python_native_config_maps_peak_shapes_and_automatic_bounds(self):
+        from unidec.modules.unidecwrapper import py_to_c_config
+
+        config = UniDecConfig()
+        config.psfun = 1
+        config.psfunz = 2
+        config.maxmz = 523.5
+        native = py_to_c_config(config)
+        self.assertEqual((native.psfun, native.zpsfun), (1, 2))
+        self.assertEqual((native.minmz, native.maxmz), (-1.0, 523.5))
+
     def test_native_hdf5_loader_declares_persistence_settings(self):
         source = Path(__file__).resolve().parents[1] / "unidec" / "src" / "h5io.c"
         text = source.read_text(encoding="utf-8")
 
         self.assertIn('"variablepw", config.variablepw', text)
         self.assertIn('"minratio", config.minratio', text)
-        legacy_psfunz = 'config.zpsfun = int_attr(file_id, "/config", "zpsfn", config.zpsfun);'
-        canonical_psfunz = 'config.zpsfun = int_attr(file_id, "/config", "psfunz", config.zpsfun);'
-        self.assertIn(legacy_psfunz, text)
-        self.assertIn(canonical_psfunz, text)
-        self.assertLess(text.index(legacy_psfunz), text.index(canonical_psfunz))
+        # Canonical attributes win. Legacy aliases are read only as fallbacks.
+        self.assertIn('"psfunz", int_attr(file_id, "/config", "zpsfn"', text)
+        self.assertRegex(text, r'"nativeccsub",\s*float_attr\(file_id, "/config", "ubnativeccs"')
+        self.assertRegex(text, r'"nativeccslb",\s*float_attr\(file_id, "/config", "lbnativeccs"')
+        for key in ("ccssig", "zsig"):
+            self.assertRegex(text, rf'"{key}",\s*float_attr\(file_id, "/config", "csig"')
         input_source = source.with_name("udio.c").read_text(encoding="utf-8")
         self.assertIn('strjoin(config->dataset, "/fwhm", fwhmdat)', input_source)
+
+    def test_native_text_loader_scopes_cd_and_uccd_keys(self):
+        from unidec.modules.unidecwrapper import Config, unideclib
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "conf.dat")
+            unideclib.LoadConfig.argtypes = [Config, ctypes.c_char_p]
+            unideclib.LoadConfig.restype = Config
+            cases = (
+                ("zsig 0\ncdzsig -0.5\nchromsig 2.5\nzzsig 1\ncdmsflag 2\n", 0, -0.5, 2.5),
+                ("zsig 5\ncdzsig -0.5\ndtsig 2.5\ncdmsflag 2\n", 5, -0.5, 0),
+                ("zsig 5\ncdzsig 1\nchromsig 2.5\ncdmsflag 1\n", 5, 1, 0),
+                ("zsig 0\ncdzsig -0.5\nchromsig 2.5\nccssig 3\nzzsig 1\nimflag 1\ncdmsflag 2\n", 3, 1, 0),
+            )
+            for source, width, smoothing, chrom_width in cases:
+                with self.subTest(source=source):
+                    path.write_text(source, encoding="ascii")
+                    config = Config()
+                    unideclib.SetDefaultConfig(ctypes.byref(config))
+                    restored = unideclib.LoadConfig(config, os.fsencode(path))
+                    self.assertAlmostEqual(restored.csig, width / 2.35482, places=6)
+                    self.assertEqual(restored.zsig, smoothing)
+                    self.assertAlmostEqual(restored.chromsig, chrom_width / 2.35482, places=6)
 
     def test_native_background_windows_are_symmetric(self):
         source = Path(__file__).resolve().parents[1] / "unidec" / "src" / "UD_dataproc.c"
@@ -267,6 +346,35 @@ class TestNativeBuild(unittest.TestCase):
             stats = dict(line.split(" = ") for line in (root / "result_error.txt").read_text().splitlines())
             self.assertEqual(int(stats["iterations"]), 0)
             self.assertAlmostEqual(float(stats["error"]), np.sum(data[:, 1] ** 2))
+
+    def test_aggressive_baseline_fits_a_short_spectrum(self):
+        import numpy as np
+
+        config = UniDecConfig()
+        config.initialize_system_paths()
+        executable = Path(os.environ.get("UNIDEC_TEST_EXECUTABLE", config.UniDecPath))
+        intensities = np.array([1, 1, 1, 3, 1, 1, 1])
+        with tempfile.TemporaryDirectory(prefix="unidec-aggressive-baseline-") as directory:
+            root = Path(directory)
+            np.savetxt(root / "input.dat", np.column_stack((np.arange(197, 204), intensities)))
+            path = root / "conf.dat"
+            path.write_text(
+                "input input.dat\noutput result\nnumit 3\nstartz 2\nendz 3\n"
+                "adductmass 0\nlinflag 4\nmzsig 1\npoolflag 0\nrawflag 0\n"
+                "masslb 390\nmassub 615\nmassbins 1\naggressive 2\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [str(executable), str(path)], cwd=root, capture_output=True, text=True,
+                timeout=30, env=dict(os.environ, OMP_NUM_THREADS="1"),
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            baseline = np.fromfile(root / "result_baseline.bin", dtype=np.float32)
+            np.testing.assert_allclose(baseline, np.ones_like(intensities))
+            fit = np.fromfile(root / "result_fitdat.bin", dtype=np.float32)
+            self.assertTrue(np.isfinite(fit).all())
+            stats = dict(line.split(" = ") for line in (root / "result_error.txt").read_text().splitlines())
+            self.assertAlmostEqual(float(stats["error"]), np.sum((fit - intensities) ** 2), delta=1e-6)
 
     def test_in_process_wrapper_rejects_invalid_fwhm_arrays(self):
         import numpy as np
