@@ -36,12 +36,6 @@ jobs:
             executable: unideclinux
             library: libunideclib.so
             deployment_target: ""
-          - name: macOS Intel
-            os: macos-15-intel
-            artifact: native-macos-intel
-            executable: unidecmac
-            library: libunideclib.dylib
-            deployment_target: "11.0"
           - name: macOS ARM64
             os: macos-15
             artifact: native-macos-arm64
@@ -356,20 +350,15 @@ jobs:
       - name: Restore current Linux x64 native binaries
         run: cp native-artifacts/linux-x64/unideclinux native-artifacts/linux-x64/libunideclib.so unidec/bin/
 
-      - name: Download macOS Intel native binaries
-        uses: actions/download-artifact@v8
-        with:
-          name: native-macos-intel
-          path: native-artifacts/macos-intel
-
       - name: Download macOS ARM64 native binaries
         uses: actions/download-artifact@v8
         with:
           name: native-macos-arm64
           path: native-artifacts/macos-arm64
 
-      - name: Restore current macOS Intel native binaries
-        run: cp native-artifacts/macos-intel/* unidec/bin/
+      # macOS Intel is no longer supported; the universal wheel and sdist carry the ARM64 build.
+      - name: Restore current macOS ARM64 native binaries
+        run: cp native-artifacts/macos-arm64/* unidec/bin/
 
       - name: Verify assembled native binaries
         run: |
@@ -432,9 +421,6 @@ jobs:
           linux_arm_binaries = {
               name: (Path('native-artifacts/linux-arm64') / name).read_bytes() for name in linux_names
           }
-          macos_intel_binaries = {
-              name: (Path('native-artifacts/macos-intel') / name).read_bytes() for name in macos_names
-          }
           macos_arm_binaries = {
               name: (Path('native-artifacts/macos-arm64') / name).read_bytes() for name in macos_names
           }
@@ -446,7 +432,7 @@ jobs:
           linux_arm_wheel, = Path('distpypi').glob('*-none-manylinux_*_aarch64.whl')
           sdist, = Path('distpypi').glob('*.tar.gz')
           with zipfile.ZipFile(universal_wheel) as archive:
-              for name, source in (linux_x64_binaries | macos_intel_binaries | x64_binaries).items():
+              for name, source in (linux_x64_binaries | macos_arm_binaries | x64_binaries).items():
                   packaged = archive.read(f'unidec/bin/{name}')
                   if packaged != source:
                       raise RuntimeError(f'Universal wheel has a stale native binary: {name}')
@@ -455,7 +441,7 @@ jobs:
                   if not mode & 0o111:
                       raise RuntimeError(f'Wheel executable bit is missing: {name}')
           with zipfile.ZipFile(windows_arm_wheel) as archive:
-              for name, source in (linux_x64_binaries | macos_intel_binaries | arm_binaries).items():
+              for name, source in (linux_x64_binaries | macos_arm_binaries | arm_binaries).items():
                   packaged = archive.read(f'unidec/bin/{name}')
                   if packaged != source:
                       raise RuntimeError(f'Windows ARM64 wheel has a stale native binary: {name}')
@@ -484,7 +470,7 @@ jobs:
                   if not mode & 0o111:
                       raise RuntimeError(f'Wheel executable bit is missing: {name}')
           with tarfile.open(sdist, 'r:gz') as archive:
-              for name, source in (linux_x64_binaries | macos_intel_binaries | x64_binaries).items():
+              for name, source in (linux_x64_binaries | macos_arm_binaries | x64_binaries).items():
                   member, = (item for item in archive if item.name.endswith(f'/unidec/bin/{name}'))
                   if archive.extractfile(member).read() != source:
                       raise RuntimeError(f'Source distribution has a stale native binary: {name}')

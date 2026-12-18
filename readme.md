@@ -58,7 +58,8 @@ Activate it with `venv\Scripts\Activate.ps1` in Windows PowerShell, or
 The `gui` extra installs wxPython, which is required by `gunidec` and `unidecim`.
 For command-line and Python API use without the GUI, install `UniDec` without
 the extra. Windows ARM64 wheel installation is tested with Python 3.14. The
-portable Windows download already includes wxPython.
+portable Windows download already includes wxPython. On macOS, the wheels
+support Apple silicon (ARM64) only; Intel Macs are no longer supported.
 
 To install from a source checkout instead:
 
@@ -250,7 +251,8 @@ The native source and [CMake project](unidec/src/CMakeLists.txt) are in
 high-level libraries, and single-precision FFTW or Intel MKL.
 
 From the UniDec repository root, run `bash ./build_native.sh` on Linux or
-macOS. For an Intel oneAPI build on Windows, run `build_native_intel.bat`.
+macOS (Apple silicon; Intel Macs are not tested or supported). For an Intel
+oneAPI build on Windows, run `build_native_intel.bat`.
 That wrapper uses Ninja and the Visual Studio C++ build tools. For a direct
 CMake build, configure with any dependency paths or toolchain options your
 environment requires, then build:
@@ -358,6 +360,8 @@ Fixed some issues with UniChrom chromatographic smoothing. Fixed m/z binning and
 Fixed problems with blank settings in the GUI and with carrying settings over when opening new data or creating a new MetaUniDec project. Also fixed UniChrom defaults and MetaUniDec CSV import.
 
 Expanded unit testing to cover more real datasets, older UniDec and MetaUniDec files, and workflows that run without the GUI.
+
+Dropped support for Intel (x86_64) Macs. Published packages now include only the Apple silicon (ARM64) engine for macOS, and macOS testing runs only on Apple silicon. Homebrew no longer provides prebuilt packages for Intel Macs, and GitHub is retiring its Intel Mac build machines.
 
 ### v.9.0.2
 

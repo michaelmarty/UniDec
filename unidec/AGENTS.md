@@ -8,8 +8,9 @@ This file applies to `public/UniDec/unidec/`, including the C/C++ engine in
 - CMake requires version 3.25, HDF5 C/HL, and single-precision FFTW or MKL;
   OpenMP is optional.
 - Keep declarations, definitions, command dispatch, and CMake source lists in
-  sync. Maintain portable C11/C++ across Windows, Linux, macOS, x64, and ARM64,
-  guarding platform-specific behavior explicitly.
+  sync. Maintain portable C11/C++ across Windows and Linux (x64 and ARM64) and
+  macOS (ARM64 only; Intel Macs are not supported), guarding platform-specific
+  behavior explicitly.
 - Use existing CMake options such as `UNIDEC_ENABLE_OPENMP` and
   `UNIDEC_REQUIRE_INTELLLVM`; never hard-code a local toolchain.
 - Treat array-size, HDF5-type, signedness, and narrowing warnings as possible
