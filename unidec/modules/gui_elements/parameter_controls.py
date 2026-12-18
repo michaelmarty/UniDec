@@ -101,7 +101,11 @@ class ParameterCheckBox(wx.CheckBox):
 class ParameterRadioBox(wx.RadioBox):
     def load(self, config):
         try:
-            self.SetSelection(self.selection_type(getattr(config, self.spec.attribute)))
+            selection = self.selection_type(getattr(config, self.spec.attribute))
+            # Check the range here: wx only raises for a bad index in some builds (not macOS).
+            if not 0 <= selection < self.GetCount():
+                raise ValueError(f"{self.spec.attribute} selection {selection} is out of range")
+            self.SetSelection(selection)
         except (TypeError, ValueError, OverflowError, wx.PyAssertionError):
             if self.fallback is None:
                 raise
