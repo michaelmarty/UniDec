@@ -412,7 +412,8 @@ try:
             assert controls.ctlccsbins.GetToolTip() is None
         if uses_unidec_or_cd_panel:
             assert hasattr(controls, "ctlorbimode") == is_unidec
-            assert hasattr(controls, "ctlnetflag") == is_unidec
+            # The UniDecNet checkbox appears only when the native build includes the net.
+            assert hasattr(controls, "ctlnetflag") == (is_unidec and config.net_available())
         if is_unidec or is_im:
             bindings.append((controls.ctlaccelvolt, config, "detectoreffva"))
         if is_cd:
@@ -628,20 +629,28 @@ try:
         config.batchflag = 0
         controls.import_config_to_gui()
         if is_unidec:
-            checkboxes = (controls.ctlorbimode, controls.ctlnetflag)
+            has_net = hasattr(controls, "ctlnetflag")
             original_flags = config.orbimode, config.netflag
             config.orbimode, config.netflag = 2, 0
             controls.import_config_to_gui()
-            assert tuple(box.GetValue() for box in checkboxes) == (True, False)
+            assert controls.ctlorbimode.GetValue() is True
+            if has_net:
+                assert controls.ctlnetflag.GetValue() is False
             for batchflag in (1, 2):
                 config.batchflag = batchflag
-                checkboxes[0].SetValue(False)
-                checkboxes[1].SetValue(True)
+                controls.ctlorbimode.SetValue(False)
+                if has_net:
+                    controls.ctlnetflag.SetValue(True)
                 controls.import_config_to_gui()
-                assert tuple(box.GetValue() for box in checkboxes) == (False, True)
+                assert controls.ctlorbimode.GetValue() is False
+                if has_net:
+                    assert controls.ctlnetflag.GetValue() is True
             controls.export_gui_to_config()
-            assert (config.orbimode, config.netflag) == (0, 1)
-            assert type(config.orbimode) is type(config.netflag) is int
+            assert config.orbimode == 0
+            assert type(config.orbimode) is int
+            if has_net:
+                assert config.netflag == 1
+                assert type(config.netflag) is int
             config.batchflag = 0
             config.orbimode, config.netflag = original_flags
             controls.import_config_to_gui()
