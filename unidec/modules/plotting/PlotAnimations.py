@@ -161,7 +161,6 @@ class AnimationWindow(wx.Frame):
         try:
             if self.pks is not None:
                 self.refresh_plot()
-                self.add_peaks()
                 return
             self.pos %= len(self.datalist)
             newdata = self.datalist[self.pos]
@@ -174,8 +173,6 @@ class AnimationWindow(wx.Frame):
                 ylim = self.plot.subplot1.get_ylim()
                 line.set_data(newdata[:, 0], newdata[:, 1])
 
-                self.plot.subplot1.set_title(title)
-
                 autoflag = self.ctlautoscale.GetValue()
                 if autoflag:
                     self.plot.subplot1.set_autoscale_on(True)
@@ -184,7 +181,6 @@ class AnimationWindow(wx.Frame):
                 else:
                     self.plot.subplot1.set_xlim(xlim)
                     self.plot.subplot1.set_ylim(ylim)
-                self.plot.repaint()
 
             else:
                 # 2D plot
@@ -195,8 +191,10 @@ class AnimationWindow(wx.Frame):
                 if not autoflag:
                     self.plot.subplot1.set_xlim(xlim)
                     self.plot.subplot1.set_ylim(ylim)
-                self.plot.add_title(title)
-                self.plot.repaint()
+            self.plot.subplot1.set_title(title)
+            # Keep the canvas repaint from restoring limits from the previous frame.
+            self.plot.zoomvals = [*self.plot.subplot1.get_xlim(), *self.plot.subplot1.get_ylim()]
+            self.plot.repaint()
         except Exception as e:
             self.animation._stop()
             print(e)
@@ -238,11 +236,11 @@ class AnimationWindow(wx.Frame):
             self.plot.plotrefreshtop(newdata[:, 0], newdata[:, 1], title, self.xlabel, "Intensity", "", self.config,
                                      test_kda=self.testkda)
             self.plot.add_title(title)
-            if self.pks is not None:
-                self.add_peaks()
         else:
             self.plot.contourplot(newdata, self.config, xlab=self.xlabel, title=title)
             self.plot.add_title(title)
+        if self.pks is not None:
+            self.add_peaks()
 
     def on_next(self, e):
         """
@@ -314,9 +312,9 @@ class AnimationWindow(wx.Frame):
 
     def on_save_fig(self, e=None):
         path = FileDialogs.save_file_dialog()
+        if path is None:
+            return
         base, ext = os.path.splitext(path)
-        # self.init()
-        # self.save_fig(base,ext)
         for i in range(0, len(self.datalist)):
             self.on_next(None)
             self.save_fig(base, ext)

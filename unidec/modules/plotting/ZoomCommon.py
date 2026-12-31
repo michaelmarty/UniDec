@@ -1,4 +1,5 @@
 import numpy as np
+from matplotlib.collections import PathCollection
 from matplotlib.transforms import Bbox, TransformedBbox
 
 
@@ -11,6 +12,8 @@ def GetMaxes(axes, xmin=None, xmax=None):
 
         # Drop all Nones from xdat
         filtered = np.array([[x, y] for x, y in zip(xdat, ydat) if x is not None])
+        if filtered.size == 0:
+            continue
         xdat = filtered[:, 0]
         ydat = filtered[:, 1]
 
@@ -28,13 +31,16 @@ def GetMaxes(axes, xmin=None, xmax=None):
             pass
 
     for p in axes.collections:
-        try:
-            xys = np.array(p.get_paths()[0].vertices)
-        except IndexError:
-            break
         offsets = p.get_offsets()
-        if len(offsets) > 1:
+        if len(offsets) > 1 or (isinstance(p, PathCollection) and p.get_offset_transform() is axes.transData):
             xys = np.array(offsets)
+        else:
+            paths = p.get_paths()
+            if not paths:
+                continue
+            xys = np.array(paths[0].vertices)
+        if not xys.size:
+            continue
         ydat = xys[:, 1]
         xdat = xys[:, 0]
         if xmin is not None and xmax is not None:
@@ -97,25 +103,23 @@ def GetMaxes(axes, xmin=None, xmax=None):
         yvals.append([np.amin(ydat), np.amax(ydat)])
         xvals.append([np.amin(xdat), np.amax(xdat)])
 
-    if len(yvals) != 0 and len(xvals) != 0:
+    if yvals:
         ymin = np.amin(np.ravel(yvals))
         ymax = np.amax(np.ravel(yvals))
         if xmin is None or xmax is None:
             xmin = np.amin(np.ravel(xvals))
             xmax = np.amax(np.ravel(xvals))
-
-        if xmin > xmax: xmin, xmax = xmax, xmin
-        if ymin > ymax: ymin, ymax = ymax, ymin
-        if xmin == xmax: xmax = xmin * 1.0001
-        if ymin == ymax: ymax = ymin * 1.0001
-
-        out = [xmin, ymin, xmax, ymax]
     else:
-        out = axes.dataLim.bounds
-
-    # set_clipping(axes)
-    # print("GetMaxes", out)
-    return out
+        xmin, ymin, xmax, ymax = axes.dataLim.extents
+        if not np.all(np.isfinite([xmin, ymin, xmax, ymax])):
+            xmin, ymin, xmax, ymax = axes.viewLim.extents
+        ymin, ymax = sorted((ymin, ymax))
+    xmin, xmax = sorted((xmin, xmax))
+    if xmin == xmax:
+        xmax += abs(xmin) * 0.0001 or 0.0001
+    if ymin == ymax:
+        ymax += abs(ymin) * 0.0001 or 0.0001
+    return [xmin, ymin, xmax, ymax]
 
 
 def set_clipping(axes):
@@ -203,11 +207,6 @@ def GetStart(axes):
     ymin = np.amin(outputs[:, 1])
     xmax = np.amax(outputs[:, 2])
     ymax = np.amax(outputs[:, 3])
-
-    if xmin > xmax: xmin, xmax = xmax, xmin
-    if ymin > ymax: ymin, ymax = ymax, ymin
-    if xmin == xmax: xmax = xmin * 1.0001
-    if ymin == ymax: ymax = ymin * 1.0001
 
     out = [xmin, ymin, xmax, ymax]
     return out

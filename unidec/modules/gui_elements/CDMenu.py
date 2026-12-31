@@ -267,16 +267,6 @@ class CDMenu(_PresetHandlers, _SpectrumFileMenu):
         label, help_text = self.parent.plot_layout_menu_text(self.parent.tabbed)
         self.menufliptabbed = self.advancedmenu.Append(wx.ID_ANY, label, help_text)
         self.parent.Bind(wx.EVT_MENU, self.pres.on_flip_tabbed, self.menufliptabbed)
-        self.advancedmenu.AppendSeparator()
-        self.gpumenu = wx.Menu()
-        self.gpumenu.Append(603, "Exe", "Uses Exe", wx.ITEM_RADIO)
-        self.gpumenu.Append(601, "Py", "Uses Python", wx.ITEM_RADIO)
-        # self.gpumenu.Append(602, "CuPy", "Turns on GPU Acceleration with Python", wx.ITEM_RADIO)
-
-        self.parent.Bind(wx.EVT_MENU, self.menu_601_602, id=601)
-        # self.parent.Bind(wx.EVT_MENU, self.menu_601_602, id=602)
-        self.parent.Bind(wx.EVT_MENU, self.menu_601_602, id=603)
-        self.advancedmenu.AppendSubMenu(self.gpumenu, 'EXE Mode')
 
         # Experimental Menu
         self.menuundo = self.experimentalmenu.Append(wx.ID_ANY, "Undo Parameter Change\tCtrl+Z",
@@ -407,26 +397,6 @@ class CDMenu(_PresetHandlers, _SpectrumFileMenu):
             self.config.intscale = "Square Root"
         print(self.config.intscale)
         self.pres.on_replot()
-
-    def menu_601_602(self, event):
-        """
-        Menu function to adjust the intensity scale.
-        :param event: wx Event
-        :return: None
-        """
-        event_id = event.GetId()
-        exemode = True
-        if event_id == 601:
-            # gpumode = False
-            exemode = False
-        # if event_id == 602:
-        #    gpumode = True
-        #    exemode = False
-        if event_id == 603:
-            # gpumode = False
-            exemode = True
-        print("Exe Mode:", exemode)
-        self.pres.on_exe_mode(exemode)
 
     def on_reset(self, event):
         wx.MessageBox("Reset to Factory Default", "Info", wx.OK | wx.ICON_INFORMATION)

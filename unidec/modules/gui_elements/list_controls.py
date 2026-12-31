@@ -4,7 +4,7 @@ from copy import deepcopy
 import wx
 import wx.lib.mixins.listctrl as listmix
 
-import unidec.tools as ud
+from unidec.modules.plotting.color_utils import get_luminance
 from unidec.modules.gui_elements.file_drop import WindowFileDropTarget
 
 
@@ -44,7 +44,7 @@ def show_delete_menu(control):
 
 
 def set_row_text_colour(control, row, background):
-    luminance = ud.get_luminance(background, type=2)
+    luminance = get_luminance(background, type=2)
     foreground = wx.Colour(250, 250, 250) if luminance < 135 else wx.Colour(0, 0, 0)
     control.SetItemTextColour(row, col=foreground)
 
@@ -63,7 +63,7 @@ def choose_row_colour(control, row):
     col = wx.Colour(int(col[0]), int(col[1]), int(col[2]), alpha=int(col.alpha))
     data = wx.ColourData()
     data.SetColour(col)
-    color = data
+    color = col
     dlg = wx.ColourDialog(None, data=data)
     if dlg.ShowModal() == wx.ID_OK:
         color = deepcopy(dlg.GetColourData().GetColour())
@@ -85,7 +85,7 @@ class CollectorFileListCtrl(EditableListCtrl):
             self.SetItem(index, 2, str(row[2]))
             try:
                 self.SetItem(index, 3, str(row[3]))
-            except (ValueError, TypeError):
+            except (IndexError, ValueError, TypeError):
                 self.SetItem(index, 3, self.default_last_column)
             self.SetItemData(index, i)
             if colors is not None:
@@ -113,6 +113,8 @@ class ListPanel(wx.Panel):
 
     def fill_down(self, column, selected_only=False):
         row = self.list.GetFirstSelected()
+        if row == wx.NOT_FOUND:
+            return
         value = self.list.GetItem(row, col=column).GetText()
         if selected_only:
             for _ in range(1, self.list.GetSelectedItemCount()):
@@ -171,8 +173,8 @@ class MarkerDialog(wx.Dialog):
         sizer = wx.BoxSizer(wx.VERTICAL)
         sizer.Add(panel, proportion=1, flag=wx.ALL | wx.EXPAND, border=5)
         self.SetSizer(sizer)
-        self.ShowModal()
+        return self.ShowModal()
 
     def on_close_cancel(self, e):
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)
+        self.Destroy()

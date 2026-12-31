@@ -98,23 +98,13 @@ def linearize_2d(xvals, yvals, igrid, binsize):
     lastpoint = math.floor(xvals[len(xvals) - 1] / binsize) * binsize
     intx = np.arange(firstpoint, lastpoint, binsize)
     iout = np.zeros((len(intx), len(yvals)))
-    shape = igrid.shape
-    for i in range(0, shape[0]):
-        if intx[0] < xvals[i] < intx[len(intx) - 1]:
-            index = ud.nearest(intx, xvals[i])
-            # iout[index]+=C[i]
-            if intx[index] == xvals[i]:
-                iout[index] += igrid[i]
-            if intx[index] < xvals[i] and index < shape[0] - 1:
-                index2 = index + 1
-                interpos = ud.linear_interpolation(intx[index], intx[index2], xvals[i])
-                iout[index] += (1 - interpos) * igrid[i]
-                iout[index2] += interpos * igrid[i]
-            if intx[index] > xvals[i] and index > 0:
-                index2 = index - 1
-                interpos = ud.linear_interpolation(intx[index], intx[index2], xvals[i])
-                iout[index] += (1 - interpos) * igrid[i]
-                iout[index2] += interpos * igrid[i]
+    for i, intensity in enumerate(igrid):
+        if intx[0] < xvals[i] < intx[-1]:
+            upper = np.searchsorted(intx, xvals[i])
+            lower = upper - 1
+            fraction = ud.linear_interpolation(intx[lower], intx[upper], xvals[i])
+            iout[lower] += (1 - fraction) * intensity
+            iout[upper] += fraction * intensity
 
     xout, yout = np.meshgrid(intx, yvals, indexing='ij')
     return xout, yout, iout

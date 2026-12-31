@@ -3,7 +3,9 @@
 //
 
 #include "udcore.h"
+#include "udfastmath.h"
 
+#include <float.h>
 #include <limits.h>
 #ifdef _OPENMP
 #include <omp.h>
@@ -16,73 +18,75 @@
 //
 //............
 
-void check_ratios(const Config config, const Input inp, char * barr, const int numclose,
-              const int *__restrict closeind,
-              const float *__restrict blur) {
-    const int lengthmz = config.lengthmz;
-    const int numz = config.numz;
-    const float minratio = config.minratio;
-    if (minratio <= 0) { return; }
+// Unused. Commented out in case it is needed again.
+// void check_ratios(const Config config, const Input inp, char * barr, const int numclose,
+//               const int *__restrict closeind,
+//               const float *__restrict blur) {
+//     const int lengthmz = config.lengthmz;
+//     const int numz = config.numz;
+//     const float minratio = config.minratio;
+//     if (minratio <= 0) { return; }
+//
+//     #pragma omp parallel for schedule(auto)
+//     for (int i = 0; i < lengthmz * numz; i++) {
+//         if (barr[i] == 1) {
+//             int goodsigfound=0;
+//             const float mzsig = inp.fwhmlist[i%lengthmz];
+//             const float siglb = mzsig * minratio;
+//             const float sigub = mzsig / minratio;
+//             for (int k = 0; k < numclose; k++) {
+//                 const int newindex = closeind[index2D(numclose, i, k)];
+//                 if (newindex != -1 && newindex != i) {
+//                     const float tempsig = inp.fwhmlist[newindex % lengthmz];
+//                     if (tempsig >= siglb && tempsig <= sigub) {
+//                         goodsigfound = 1;
+//                         break;
+//                     }
+//                 }
+//             }
+//             if (goodsigfound == 0) {
+//                 barr[i] = 0;
+//             }
+//         }
+//     }
+// }
 
-    #pragma omp parallel for schedule(auto)
-    for (int i = 0; i < lengthmz * numz; i++) {
-        if (barr[i] == 1) {
-            int goodsigfound=0;
-            const float mzsig = inp.fwhmlist[i%lengthmz];
-            const float siglb = mzsig * minratio;
-            const float sigub = mzsig / minratio;
-            for (int k = 0; k < numclose; k++) {
-                const int newindex = closeind[index2D(numclose, i, k)];
-                if (newindex != -1 && newindex != i) {
-                    const float tempsig = inp.fwhmlist[newindex % lengthmz];
-                    if (tempsig >= siglb && tempsig <= sigub) {
-                        goodsigfound = 1;
-                        break;
-                    }
-                }
-            }
-            if (goodsigfound == 0) {
-                barr[i] = 0;
-            }
-        }
-    }
-}
-
-void adjust_ratios(const Config config, char * barr, const int numclose,
-              const int * closeind,
-              float * blur) {
-    const int lengthmz = config.lengthmz;
-    const int numz = config.numz;
-    const float minratio = config.minratio;
-    if (minratio <= 0) { return; }
-
-    // Later cells use the adjusted values of earlier neighbors.
-    for (int i = 0; i < lengthmz * numz; i++) {
-        if (barr[i] == 1) {
-            const float peak = blur[i];
-            const float lowerbound = peak * minratio;
-            const float upperbound = peak / minratio;
-            int goodfound = 0;
-            if (peak == 0) {
-                barr[i] = 0;
-                continue;
-            }
-            for (int k = 0; k < numclose; k++) {
-                const int newindex = closeind[index2D(numclose, i, k)];
-                if (newindex != -1 && newindex != i) {
-                    const float temp = blur[newindex];
-                    if (temp >= lowerbound && temp <= upperbound) {
-                        goodfound = 1;
-                        break;
-                    }
-                }
-            }
-            if (goodfound == 0) {
-                blur[i] *= minratio;
-            }
-        }
-    }
-}
+// Unused. Commented out in case it is needed again.
+// void adjust_ratios(const Config config, char * barr, const int numclose,
+//               const int * closeind,
+//               float * blur) {
+//     const int lengthmz = config.lengthmz;
+//     const int numz = config.numz;
+//     const float minratio = config.minratio;
+//     if (minratio <= 0) { return; }
+//
+//     // Later cells use the adjusted values of earlier neighbors.
+//     for (int i = 0; i < lengthmz * numz; i++) {
+//         if (barr[i] == 1) {
+//             const float peak = blur[i];
+//             const float lowerbound = peak * minratio;
+//             const float upperbound = peak / minratio;
+//             int goodfound = 0;
+//             if (peak == 0) {
+//                 barr[i] = 0;
+//                 continue;
+//             }
+//             for (int k = 0; k < numclose; k++) {
+//                 const int newindex = closeind[index2D(numclose, i, k)];
+//                 if (newindex != -1 && newindex != i) {
+//                     const float temp = blur[newindex];
+//                     if (temp >= lowerbound && temp <= upperbound) {
+//                         goodfound = 1;
+//                         break;
+//                     }
+//                 }
+//             }
+//             if (goodfound == 0) {
+//                 blur[i] *= minratio;
+//             }
+//         }
+//     }
+// }
 
 
 void ApplyBlur(const Config *config, const IntraDecon *intra, float *output, const float *input) {
@@ -127,80 +131,94 @@ void blur_it(const IntraDecon *intra, float * newblur, const float * blur) {
     }
 }
 
+// The mean of the logs does not depend on their base, so the mean blur works in base 2.
+enum { MEAN_BLUR_BLOCK = 256 };
+
+static void mean_blur_logs(float *logs, const float *blur, const int length) {
+    int any = 0;
+    for (int i = 0; i < length; i++) { any |= blur[i] > 0; }
+    if (!any) {
+        for (int i = 0; i < length; i++) { logs[i] = -INFINITY; }
+        return;
+    }
+    #pragma omp simd
+    for (int i = 0; i < length; i++) { logs[i] = ud_log2(blur[i]); }
+}
+
+// PrepareBlur() gives missing neighbors a -INFINITY weight, so a missing
+// neighbor and a zero intensity both select the floor value.
+static void mean_blur_cells(const IntraDecon *intra, float *output, const float *logs,
+                            const int first, const int length, const float floor_log2) {
+    const int numclose = intra->numclose;
+    const float scale = 1.0f / (float) numclose;
+    const char *mask = intra->barr + first;
+    float means[MEAN_BLUR_BLOCK];
+
+    if (memchr(mask, 1, (size_t) length) == NULL) {
+        memset(output, 0, (size_t) length * sizeof(float));
+        return;
+    }
+    for (int i = 0; i < length; i++) {
+        if (mask[i] != 1) {
+            means[i] = -INFINITY;
+            continue;
+        }
+        const size_t row = (size_t) (first + i) * numclose;
+        const int *indices = intra->closeind + row;
+        const float *weights = intra->closearray + row;
+        float sum = 0;
+        for (int k = 0; k < numclose; k++) {
+            const float term = logs[indices[k]] + weights[k];
+            sum += term > -INFINITY ? term : floor_log2;
+        }
+        means[i] = sum * scale;
+    }
+    #pragma omp simd
+    for (int i = 0; i < length; i++) { output[i] = ud_exp2(means[i]); }
+}
+
 //Charge state smooth using a mean filter of the log
 void blur_it_mean(const IntraDecon *intra, float * newblur, const float * blur, const float zerolog) {
     if (intra->numclose == 1) {
         const size_t len = (size_t) intra->ln * sizeof(float);
         memcpy(newblur, blur, len);
     } else {
+        const float floor_log2 = zerolog * UD_LOG2E;
+        const int ln = intra->ln;
         #pragma omp parallel for schedule(auto)
-        for (int i = 0; i < intra->ln; i++) {
-            intra->log_blur[i] = blur[i] > 0 ? (float)log((double)blur[i]) : -INFINITY;
+        for (int first = 0; first < ln; first += MEAN_BLUR_BLOCK) {
+            const int length = ln - first < MEAN_BLUR_BLOCK ? ln - first : MEAN_BLUR_BLOCK;
+            mean_blur_logs(intra->log_blur + first, blur + first, length);
         }
-
         #pragma omp parallel for schedule(auto)
-        for (int i = 0; i < intra->ln; i++) {
-            float temp = 0;
-            if (intra->barr[i] == 1) {
-                const size_t row_start = (size_t) i * intra->numclose;
-                const int *indices = intra->closeind + row_start;
-                const float *log_weights = intra->closearray + row_start;
-                for (int k = 0; k < intra->numclose; k++) {
-                    const int neighbor = indices[k];
-                    if (neighbor != -1 && intra->log_blur[neighbor] != -INFINITY && log_weights[k] != -INFINITY) {
-                        temp += intra->log_blur[neighbor] + log_weights[k];
-                    }
-                    else { temp += zerolog; }
-                }
-                temp = (float)exp((double)(temp / (float)intra->numclose));
-            }
-            newblur[i] = temp;
+        for (int first = 0; first < ln; first += MEAN_BLUR_BLOCK) {
+            const int length = ln - first < MEAN_BLUR_BLOCK ? ln - first : MEAN_BLUR_BLOCK;
+            mean_blur_cells(intra, newblur + first, intra->log_blur, first, length, floor_log2);
         }
     }
 }
 
-// Shared-grid mean blur for three neighborhood slots.
-// Keep the same double libm calls and float accumulation order as blur_it_mean.
-static inline float mean_blur_log_term(const float log_value, const float log_weight, const float zerolog)
-{
-    return log_value != -INFINITY ? log_value + log_weight : zerolog;
-}
-
+// Shared-grid mean blur for several scans, using the same cell operations as blur_it_mean.
 void blur_it_mean_three_batches(const IntraDecon *intra, float *output, const float *input,
                                 const int batch_count, const float zerolog)
 {
-    float empty_sum = 0;
-    for (int k = 0; k < 3; k++) { empty_sum += zerolog; }
-    const float empty_value = (float)exp((double)(empty_sum / 3.0f));
+    const float floor_log2 = zerolog * UD_LOG2E;
+    const int ln = intra->ln;
 
     // Each worker completes a scan before reusing its private log buffer.
     #pragma omp parallel for schedule(static)
     for (int batch = 0; batch < batch_count; batch++) {
-        const size_t offset = (size_t)batch * intra->ln;
-        const float *blur = input + offset;
-        float *newblur = output + offset;
+        const size_t offset = (size_t)batch * ln;
         int worker = 0;
 #ifdef _OPENMP
         worker = omp_get_thread_num();
 #endif
-        float *logs = intra->log_blur + (size_t)worker * (intra->ln + 1);
-        logs[intra->ln] = -INFINITY;
-        for (int i = 0; i < intra->ln; i++) {
-            logs[i] = blur[i] > 0 ? (float)log((double)blur[i]) : -INFINITY;
-        }
-        for (int i = 0; i < intra->ln; i++) {
-            float value = 0;
-            if (intra->barr[i] == 1) {
-                const size_t row = (size_t)i * 3;
-                const int *indices = intra->closeind + row;
-                const float *weights = intra->closearray + row;
-                float sum = 0;
-                sum += mean_blur_log_term(logs[indices[0]], weights[0], zerolog);
-                sum += mean_blur_log_term(logs[indices[1]], weights[1], zerolog);
-                sum += mean_blur_log_term(logs[indices[2]], weights[2], zerolog);
-                value = sum == empty_sum ? empty_value : (float)exp((double)(sum / 3.0f));
-            }
-            newblur[i] = isfinite(value) ? value : 0;
+        float *logs = intra->log_blur + (size_t)worker * (ln + 1);
+        logs[ln] = -INFINITY;
+        mean_blur_logs(logs, input + offset, ln);
+        for (int first = 0; first < ln; first += MEAN_BLUR_BLOCK) {
+            const int length = ln - first < MEAN_BLUR_BLOCK ? ln - first : MEAN_BLUR_BLOCK;
+            mean_blur_cells(intra, output + offset + first, logs, first, length, floor_log2);
         }
     }
 }
@@ -213,6 +231,7 @@ void blur_it_hybrid1(const IntraDecon *intra, const int lengthmz, const int numz
         const size_t len = (size_t) lengthmz * numz * sizeof(float);
         memcpy(newblur, blur, len);
     } else {
+        const float floor_log2 = zerolog * UD_LOG2E;
         #pragma omp parallel for schedule(auto)
         for (int i = 0; i < lengthmz; i++) {
             for (int j = 0; j < numz; j++) {
@@ -231,9 +250,10 @@ void blur_it_hybrid1(const IntraDecon *intra, const int lengthmz, const int numz
                             if (neighbor != -1) {
                                 temp3 = blur[neighbor] * weights[neighbor_offset];
                             }
-                            if (temp3 > 0) { temp2 += logf(temp3); } else { temp2 += zerolog; }
+                            const float term = ud_log2(temp3);
+                            temp2 += term > -INFINITY ? term : floor_log2;
                         }
-                        temp += expf(temp2 / (float) intra->zlength) * intra->mdist[n];
+                        temp += ud_exp2(temp2 / (float) intra->zlength) * intra->mdist[n];
                     }
                 }
                 newblur[grid_index] = temp;
@@ -251,6 +271,7 @@ void blur_it_hybrid2(const IntraDecon *intra, const int lengthmz, const int numz
         const size_t len = (size_t) lengthmz * numz * sizeof(float);
         memcpy(newblur, blur, len);
     } else {
+        const float floor_log2 = zerolog * UD_LOG2E;
         #pragma omp parallel for schedule(auto)
         for (int i = 0; i < lengthmz; i++) {
             for (int j = 0; j < numz; j++) {
@@ -269,10 +290,10 @@ void blur_it_hybrid2(const IntraDecon *intra, const int lengthmz, const int numz
                                 temp2 += blur[neighbor] * intra->zdist[k] * weights[neighbor_offset];
                             }
                         }
-                        if (temp2 > 0) { temp += logf(temp2); } // / (float)mlength);}
-                        else { temp += zerolog; }
+                        const float term = ud_log2(temp2);
+                        temp += term > -INFINITY ? term : floor_log2;
                     }
-                    temp = expf(temp / (float) intra->mlength);
+                    temp = ud_exp2(temp / (float) intra->mlength);
                 }
                 newblur[grid_index] = temp;
             }
@@ -411,7 +432,28 @@ void convolve_simp(const int lengthmz, const int maxlength, const int *__restric
                    const int variablepw) {
     // Keep float products and use extra precision for the sums so SIMD
     // reduction order has less effect on the float result.
-    if (speedyflag == 0) {
+    if (speedyflag == 0 && variablepw == 0) {
+        // Each kernel row holds the weights for one target in source order.
+        #pragma omp parallel for schedule(static)
+        for (int i = 0; i < lengthmz; i++) {
+            double cv = 0;
+            const int start = starttab[i];
+            const int count = endtab[i] - start + 1;
+            const float *weights = mzdist + (size_t) i * maxlength;
+            if (start >= 0 && endtab[i] < lengthmz) {
+                const float *sources = deltas + start;
+                #pragma omp simd reduction(+:cv)
+                for (int k = 0; k < count; k++) {
+                    cv += sources[k] * weights[k];
+                }
+            } else {
+                for (int k = 0; k < count; k++) {
+                    cv += deltas[fixk(start + k, lengthmz)] * weights[k];
+                }
+            }
+            denom[i] = (float)cv;
+        }
+    } else if (speedyflag == 0) {
         #pragma omp parallel for schedule(static)
         for (int i = 0; i < lengthmz; i++) {
             double cv = 0;
@@ -627,6 +669,35 @@ void softargmax(float *blur, const int lengthmz, const int numz, const float bet
                     blur[index2D(numz, i, j)] = 0;
                 }
             }
+    }
+}
+
+// softargmax() with the exponential that is identical on every platform.
+void softargmax_portable(float *blur, const int lengthmz, const int numz, const float beta) {
+    const float beta_log2 = beta * UD_LOG2E;
+    #pragma omp parallel for schedule(auto)
+    for (int i = 0; i < lengthmz; i++) {
+        float *row = blur + (size_t) i * numz;
+        float total = 0;
+        for (int j = 0; j < numz; j++) { total += row[j]; }
+
+        #pragma omp simd
+        for (int j = 0; j < numz; j++) { row[j] = ud_exp2(beta_log2 * row[j]); }
+
+        float exp_sum = 0;
+        float exp_min = 1.0f;
+        for (int j = 0; j < numz; j++) {
+            exp_sum += row[j];
+            if (row[j] < exp_min) { exp_min = row[j]; }
+        }
+
+        const float denom = exp_sum - exp_min * (float) numz;
+        const float factor = denom != 0 ? total / denom : 0;
+        if (factor > 0) {
+            for (int j = 0; j < numz; j++) { row[j] = (row[j] - exp_min) * factor; }
+        } else {
+            memset(row, 0, (size_t) numz * sizeof(float));
+        }
     }
 }
 
@@ -942,79 +1013,120 @@ void clip_minor_chargestates(float *blur, const int lengthmz, const int numz, co
 }
 
 
-static void point_smoothing_from_source(float *output, const float *source, float *sums,
-                                        const char *barr, const int lengthmz,
-                                        const int numz, const int width,
-                                        const int parallel_blocks) {
-    const float fwidth = (float) width;
-    if (output && source && sums) {
-        // Process small contiguous charge blocks. Each worker walks adjacent
-        // values in every m/z row while retaining independent rolling sums.
-        // A serial scan can traverse a full contiguous charge row. Small
-        // blocks remain useful when charges are distributed across workers.
-        const int charge_block_size = parallel_blocks ? 4 : numz;
-        const int num_blocks = (numz + charge_block_size - 1) / charge_block_size;
-        #pragma omp parallel for schedule(static) if(parallel_blocks)
-        for (int block = 0; block < num_blocks; block++) {
-            const int charge_start = block * charge_block_size;
-            int charge_end = charge_start + charge_block_size;
-            if (charge_end > numz) { charge_end = numz; }
+// Smooth every row for one range of charges.
+static void smooth_charges(float *output, const float *source, float *sums, const char *barr,
+                           const int lengthmz, const int numz, const int width,
+                           const int charge_start, const int charge_end) {
+    const float window = 1.0f + 2.0f * (float) width;
+    for (int j = charge_start; j < charge_end; j++) { sums[j] = 0; }
 
-            for (int j = charge_start; j < charge_end; j++) { sums[j] = 0; }
-
-            int initial_high = width + 1;
-            if (initial_high > lengthmz) { initial_high = lengthmz; }
-
-            for (int k = 0; k < initial_high; k++) {
-                const float *source_row = source + (size_t) k * numz;
-                #pragma omp simd
-                for (int j = charge_start; j < charge_end; j++) {
-                    sums[j] += source_row[j];
-                }
-            }
-
-            for (int i = 0; i < lengthmz; i++) {
-                float *output_row = output + (size_t) i * numz;
-                const float *source_row = source + (size_t) i * numz;
-                const char *mask_row = barr + (size_t) i * numz;
-                const int remove_index = i - width;
-                const int add_index = i + width + 1;
-                const float *remove_row = remove_index >= 0 ? source + (size_t) remove_index * numz : NULL;
-                const float *add_row = add_index < lengthmz ? source + (size_t) add_index * numz : NULL;
-
-                // Write the current average before advancing each rolling sum.
-                #pragma omp simd
-                for (int j = charge_start; j < charge_end; j++) {
-                    float sum = sums[j];
-                    output_row[j] = mask_row[j] == 1 ? sum / (1.0f + 2.0f * fwidth) : source_row[j];
-                    if (remove_row) { sum -= remove_row[j]; }
-                    if (add_row) { sum += add_row[j]; }
-                    sums[j] = sum;
-                }
-            }
+    const int last = width < lengthmz - 1 ? width : lengthmz - 1;
+    for (int k = 0; k <= last; k++) {
+        const float *source_row = source + (size_t) k * numz;
+        #pragma omp simd
+        for (int j = charge_start; j < charge_end; j++) {
+            sums[j] += source_row[j];
         }
     }
-}
 
-static void point_smoothing_impl(float *blur, float *scratch, float *sums,
-                                 const char *barr, const int lengthmz,
-                                 const int numz, const int width,
-                                 const int parallel_blocks) {
-    if (blur && scratch && sums) {
-        memcpy(scratch, blur, (size_t) lengthmz * numz * sizeof(float));
-        point_smoothing_from_source(blur, scratch, sums, barr, lengthmz,
-                                    numz, width, parallel_blocks);
+    for (int i = 0; i < lengthmz; i++) {
+        float *output_row = output + (size_t) i * numz;
+        const float *source_row = source + (size_t) i * numz;
+        const char *mask_row = barr + (size_t) i * numz;
+        const int remove_index = i - width;
+        const int add_index = i + width + 1;
+        const float *remove_row = remove_index >= 0 ? source + (size_t) remove_index * numz : NULL;
+        const float *add_row = add_index < lengthmz ? source + (size_t) add_index * numz : NULL;
+
+        // Write the current average before advancing each rolling sum.
+        #pragma omp simd
+        for (int j = charge_start; j < charge_end; j++) {
+            float sum = sums[j];
+            output_row[j] = mask_row[j] == 1 ? sum / window : source_row[j];
+            if (remove_row) { sum -= remove_row[j]; }
+            if (add_row) { sum += add_row[j]; }
+            sums[j] = sum;
+        }
     }
 }
 
 void point_smoothing(float *blur, float *scratch, float *sums, const char *barr, const int lengthmz,
                      const int numz, const int width) {
-    point_smoothing_impl(blur, scratch, sums, barr, lengthmz, numz, width, 1);
+    if (!blur || !scratch || !sums) { return; }
+    memcpy(scratch, blur, (size_t) lengthmz * numz * sizeof(float));
+    // Each worker walks adjacent charges in every m/z row with independent sums.
+    const int charge_block = 4;
+    #pragma omp parallel for schedule(static)
+    for (int start = 0; start < numz; start += charge_block) {
+        const int end = numz - start < charge_block ? numz : start + charge_block;
+        smooth_charges(blur, scratch, sums, barr, lengthmz, numz, width, start, end);
+    }
 }
 
 void point_smoothing_to_scratch(const float *blur, float *scratch, float *sums, const char *barr,
                                 const int lengthmz, const int numz, const int width) {
-    point_smoothing_from_source(scratch, blur, sums, barr, lengthmz, numz, width, 0);
+    if (!blur || !scratch || !sums) { return; }
+    smooth_charges(scratch, blur, sums, barr, lengthmz, numz, width, 0, numz);
+}
+
+// The block size depends only on the smoothing width, so the results do not
+// change with the number of threads. Wide windows use longer blocks to keep the
+// cost of starting each rolling sum small.
+static int smoothing_block_rows(const int width) {
+    return width <= 128 ? 1024 : width < INT_MAX / 8 ? 8 * width : INT_MAX;
+}
+
+int point_smoothing_block_count(const int lengthmz, const int width) {
+    return (lengthmz - 1) / smoothing_block_rows(width) + 1;
+}
+
+// Smooth rows row_start to row_end - 1. The sums start from a full window at
+// row_start, so blocks are independent. They are double because the rounding
+// left behind by float sums is amplified by the mean blur and shifts minor peaks.
+static void smooth_row_block(float *output, const float *source, double *sums, const char *barr,
+                             const int lengthmz, const int numz, const int width,
+                             const int row_start, const int row_end) {
+    const float window = 1.0f + 2.0f * (float) width;
+    for (int j = 0; j < numz; j++) { sums[j] = 0; }
+
+    const int first = row_start > width ? row_start - width : 0;
+    const int last = width < lengthmz - 1 - row_start ? row_start + width : lengthmz - 1;
+    for (int k = first; k <= last; k++) {
+        const float *source_row = source + (size_t) k * numz;
+        #pragma omp simd
+        for (int j = 0; j < numz; j++) { sums[j] += source_row[j]; }
+    }
+
+    for (int i = row_start; i < row_end; i++) {
+        float *output_row = output + (size_t) i * numz;
+        const float *source_row = source + (size_t) i * numz;
+        const char *mask_row = barr + (size_t) i * numz;
+        const float *remove_row = i >= width ? source + (size_t) (i - width) * numz : NULL;
+        const float *add_row = width < lengthmz - 1 - i ? source + (size_t) (i + width + 1) * numz : NULL;
+
+        // Write the current average before advancing each rolling sum.
+        #pragma omp simd
+        for (int j = 0; j < numz; j++) {
+            double sum = sums[j];
+            output_row[j] = mask_row[j] == 1 ? (float) sum / window : source_row[j];
+            if (remove_row) { sum -= remove_row[j]; }
+            if (add_row) { sum += add_row[j]; }
+            sums[j] = sum;
+        }
+    }
+}
+
+void point_smoothing_blocks(const float *blur, float *scratch, double *sums, const char *barr,
+                            const int lengthmz, const int numz, const int width) {
+    const int block_rows = smoothing_block_rows(width);
+    const int block_count = point_smoothing_block_count(lengthmz, width);
+    #pragma omp parallel for schedule(static)
+    for (int block = 0; block < block_count; block++) {
+        const int start = block * block_rows;
+        const int end = lengthmz - start < block_rows ? lengthmz : start + block_rows;
+        smooth_row_block(scratch, blur, sums + (size_t) block * numz, barr, lengthmz, numz, width,
+                         start, end);
+    }
 }
 
 
@@ -1181,11 +1293,16 @@ void SetLimits(const Config config, Input *inp) {
         //Determines the indexes of each test mass from mfile in m/z space
         int *testmasspos = malloc(sizeof(int) * config.mfilelen * config.numz);
         if (testmasspos) {
+            // Each end point also covers the half spacing beyond it. Masses past that are outside the data.
+            const int last = config.lengthmz - 1;
+            const float mzlow = last > 0 ? inp->dataMZ[0] - (inp->dataMZ[1] - inp->dataMZ[0]) / 2 : inp->dataMZ[0];
+            const float mzhigh = last > 0 ? inp->dataMZ[last] + (inp->dataMZ[last] - inp->dataMZ[last - 1]) / 2 : inp->dataMZ[last];
             for (int i = 0; i < config.mfilelen; i++) {
                 for (int j = 0; j < config.numz; j++) {
                     const float mztest = calcmz(inp->testmasses[i], inp->nztab[j], config.adductmass);
                        // (inp->testmasses[i] + config.adductmass * inp->nztab[j]) / (float) inp->nztab[j];
-                    testmasspos[index2D(config.numz, i, j)] = nearfast(inp->dataMZ, mztest, config.lengthmz);
+                    testmasspos[index2D(config.numz, i, j)] = mztest >= mzlow && mztest <= mzhigh
+                        ? nearfast(inp->dataMZ, mztest, config.lengthmz) : -1;
                 }
             }
             TestMassListLimit(config, inp, testmasspos);
@@ -1226,14 +1343,66 @@ void KillB(const float *I, char *B, const float intthresh, const int lengthmz, c
 // .......................
 
 
+// Same shapes as mzpeakshape(), with an exponential that is identical on every platform.
+static float core_peakshape(const float x, const float y, const float sig, const int psfun) {
+    if (sig == 0 || psfun < 0 || psfun > 2) { return mzpeakshape(x, y, sig, psfun); }
+    const float square = (x - y) * (x - y);
+    if (psfun == 0 || (psfun == 2 && y < x)) {
+        const float variance = psfun == 0 ? sig * sig : sig * sig * 0.180337f;
+        return ud_exp2(-UD_LOG2E * (square / (2.0f * variance)));
+    }
+    const float half_width = (sig / 2.0f) * (sig / 2.0f);
+    return half_width / (square + half_width);
+}
+
+
+// Return the same index as nearfast(), starting from the previous lower bracket.
+// Neighbor targets increase with m/z, so the bracket usually moves a few points.
+static inline int nearfast_from_hint(const float *axis, const float point, const int length, int *hint) {
+    const int last = length - 2;
+    int lower = *hint;
+    if (lower >= 0) {
+        for (int step = 0; step < 16; step++) {
+            if (lower < last && point >= axis[lower + 1]) { lower++; }
+            else if (lower > 0 && point < axis[lower]) { lower--; }
+            else {
+                *hint = lower;
+                return fabsf(point - axis[lower]) >= fabsf(point - axis[lower + 1]) ? lower + 1 : lower;
+            }
+        }
+    }
+    const int nearest = nearfast(axis, point, length);
+    *hint = nearest < last ? nearest : last;
+    return nearest;
+}
+
+
 void MakeSparseBlur(const int numclose, char *barr, const int *closezind,
                     const int *closemind, int *closeind, const float *closeval, float *closearray, const Config config, const Input *inp) {
     int lengthmz = config.lengthmz;
     int numz = config.numz;
     float molig = config.molig;
 
+    int workers = 1;
+#ifdef _OPENMP
+    workers = omp_get_max_threads();
+#endif
+    // Each worker keeps one search position per charge and neighbor.
+    const size_t hint_count = (size_t) numz * numclose;
+    int *hints = malloc((size_t) workers * hint_count * sizeof(int));
+    if (hints == NULL) {
+        UD_EPRINTF("Error allocating memory for neighbor search in MakeSparseBlur.\n");
+        UD_EXIT(11);
+        return;
+    }
+    for (size_t h = 0; h < (size_t) workers * hint_count; h++) { hints[h] = -1; }
+
     #pragma omp parallel for schedule(auto)
     for (int i = 0; i < lengthmz; i++) {
+        int *worker_hints = hints;
+#ifdef _OPENMP
+        worker_hints += (size_t) omp_get_thread_num() * hint_count;
+#endif
         for (int j = 0; j < numz; j++) {
             if (barr[index2D(numz, i, j)] == 1) {
                 //Reset the threshold if it is zero
@@ -1261,12 +1430,13 @@ void MakeSparseBlur(const int numclose, char *barr, const int *closezind,
                             closeind[index3D(numz, numclose, i, j, k)] = -1;
                             closearray[index3D(numz, numclose, i, j, k)] = 0;
                         } else {
-                            int ind = nearfast(inp->dataMZ, point, lengthmz);
+                            int ind = nearfast_from_hint(inp->dataMZ, point, lengthmz,
+                                                         &worker_hints[index2D(numclose, j, k)]);
                             float closepoint = inp->dataMZ[ind];
                             int newind = index2D(numz, ind, indz);
                             if (barr[newind] == 1 && fabsf(point - closepoint) < newthreshold) {
                                 closeind[index3D(numz, numclose, i, j, k)] = newind;
-                                closearray[index3D(numz, numclose, i, j, k)] = closeval[k] * mzpeakshape(
+                                closearray[index3D(numz, numclose, i, j, k)] = closeval[k] * core_peakshape(
                                                                                    point, closepoint, mzsig,
                                                                                    config.psfun);
                             } else {
@@ -1286,6 +1456,8 @@ void MakeSparseBlur(const int numclose, char *barr, const int *closezind,
             }
         }
     }
+
+    free(hints);
 
     // Apply pruning in the original grid order after the parallel neighbor search.
     if (config.manualflag == 0) {
@@ -1322,8 +1494,29 @@ static float mz_kernel_width(const Config *config, const Input *inp, const int i
     return width;
 }
 
+// Fixed-width rows are indexed by target so the convolution reads them in order.
+// Variable-width rows stay indexed by source because each source sets its own window.
 static void MakePeakShape2D(const Config config, Decon *decon, const Input *inp, const int makereverse) {
     int maxlength = decon->maxlength;
+
+    if (config.variablepw == 0) {
+        const float mzsig = fabsf(config.mzsig);
+        #pragma omp parallel for
+        for (int i = 0; i < config.lengthmz; i++) {
+            const int start = decon->starttab[i];
+            const size_t row = (size_t) i * maxlength;
+            for (int k = start; k <= decon->endtab[i]; k++) {
+                const int source = fixk(k, config.lengthmz);
+                // Skip targets outside the window of their source.
+                if (i < decon->starttab[source] || i > decon->endtab[source]) { continue; }
+                decon->mzdist[row + (k - start)] = core_peakshape(inp->dataMZ[source], inp->dataMZ[i], mzsig, config.psfun);
+                if (makereverse == 1) {
+                    decon->rmzdist[row + (k - start)] = core_peakshape(inp->dataMZ[i], inp->dataMZ[source], mzsig, config.psfun);
+                }
+            }
+        }
+        return;
+    }
 
     #pragma omp parallel for
     for (int i = 0; i < config.lengthmz; i++) {
@@ -1333,9 +1526,9 @@ static void MakePeakShape2D(const Config config, Decon *decon, const Input *inp,
         int end = decon->endtab[i];
         for (int j = start; j <= end; j++) {
             int j2 = fixk(j, config.lengthmz);
-            decon->mzdist[index2D(maxlength, i, j2 - start)] = mzpeakshape(inp->dataMZ[i], inp->dataMZ[j2], mzsig, config.psfun);
+            decon->mzdist[index2D(maxlength, i, j2 - start)] = core_peakshape(inp->dataMZ[i], inp->dataMZ[j2], mzsig, config.psfun);
             if (makereverse == 1) {
-                decon->rmzdist[index2D(maxlength, i, j2 - start)] = mzpeakshape(inp->dataMZ[j2], inp->dataMZ[i], mzsig, config.psfun);
+                decon->rmzdist[index2D(maxlength, i, j2 - start)] = core_peakshape(inp->dataMZ[j2], inp->dataMZ[i], mzsig, config.psfun);
             }
         }
     }
@@ -1348,8 +1541,8 @@ static void MakePeakShape1D(const Config config, Decon *decon, const float *data
     const float mzsig = fabsf(config.mzsig);
 
     for (int n = (int) -newrange; n < (int) newrange; n++) {
-        decon->mzdist[indexmod(config.lengthmz, 0, n)] = mzpeakshape(0, (float) n * binsize, mzsig, config.psfun);
-        if (makereverse == 1) { decon->rmzdist[indexmod(config.lengthmz, 0, n)] = mzpeakshape((float) n * binsize, 0, mzsig, config.psfun); }
+        decon->mzdist[indexmod(config.lengthmz, 0, n)] = core_peakshape(0, (float) n * binsize, mzsig, config.psfun);
+        if (makereverse == 1) { decon->rmzdist[indexmod(config.lengthmz, 0, n)] = core_peakshape((float) n * binsize, 0, mzsig, config.psfun); }
     }
     if (silent == 0) { UD_PRINTF("\nNotice: Assuming linearized data. \n\n"); }
 }
@@ -1376,7 +1569,9 @@ int SetStartsEnds(const Config config, const Input *inp, int *starttab, int *end
         point = inp->dataMZ[i] + window;
         if (point > inp->dataMZ[config.lengthmz - 1] && config.speedyflag == 0) {
             //end = config.lengthmz - 1 + (int)((point - inp->dataMZ[config.lengthmz - 1]) / (inp->dataMZ[config.lengthmz - 1] - inp->dataMZ[config.lengthmz - 2]));
-            end = config.lengthmz - 1 + nearfast(inp->dataMZ, 2 * inp->dataMZ[0] - point, config.lengthmz);
+            // Mirror the window about the last point, as the start is mirrored about the first.
+            const int last = config.lengthmz - 1;
+            end = 2 * last - nearfast(inp->dataMZ, 2 * inp->dataMZ[last] - point, config.lengthmz);
         } else {
             end = nearfast(inp->dataMZ, point, config.lengthmz);
         }
@@ -1449,6 +1644,16 @@ int SetUpPeakShape(Config config, Input inp, Decon *decon, const int silent, con
 }
 
 
+// NormSum() is built with relaxed arithmetic on Windows, which rounds differently.
+static void normalize_weights(float *weights, const int length) {
+    float sum = 0;
+    for (int i = 0; i < length; i++) { sum += weights[i]; }
+    if (sum > 0) {
+        for (int i = 0; i < length; i++) { weights[i] /= sum; }
+    }
+}
+
+
 int PrepareBlur(Config config, Input inp, IntraDecon *intra, const int silent) {
 	const int mean = config.zsig >= 0 && config.msig >= 0;
 	const double z_radius = mean ? config.zsig : 3 * fabsf(config.zsig) + 0.5;
@@ -1473,7 +1678,7 @@ int PrepareBlur(Config config, Input inp, IntraDecon *intra, const int silent) {
 		intra->mind[i] = i - (intra->mlength - 1) / 2;
 		if (config.msig != 0) {
 		    // intra->mdist[i] = expf(-(powf(((float) i - ((float) intra->mlength - 1) / 2.f), 2.f)) / (2.0f * config.msig * config.msig));
-		    intra->mdist[i] = Gaus((float) i, ((float) intra->mlength - 1) / 2.f, config.msig);
+		    intra->mdist[i] = core_peakshape((float) i, ((float) intra->mlength - 1) / 2.f, config.msig, 0);
 		}
 		else { intra->mdist[i] = 1; }
 	}
@@ -1486,7 +1691,7 @@ int PrepareBlur(Config config, Input inp, IntraDecon *intra, const int silent) {
 		intra->zind[i] = i - (intra->zlength - 1) / 2;
 		if (config.zsig != 0) {
 		    // intra->zdist[i] = expf(-(powf(((float) i - ((float) intra->zlength - 1) / 2.f), 2.f)) / (2.0f * config.zsig * config.zsig));
-		    intra->zdist[i] = Gaus((float) i, ((float) intra->zlength - 1) / 2.f, config.zsig);
+		    intra->zdist[i] = core_peakshape((float) i, ((float) intra->zlength - 1) / 2.f, config.zsig, 0);
 		}
 		else { intra->zdist[i] = 1; }
 		//printf("%f\n", zdist[i]);
@@ -1509,9 +1714,9 @@ int PrepareBlur(Config config, Input inp, IntraDecon *intra, const int silent) {
 		intra->closezind[k] = intra->zind[(int)k / intra->mlength];
 		intra->closeval[k] = intra->zdist[(int)k / intra->mlength] * intra->mdist[k % intra->mlength];
 	}
-	NormSum(intra->mdist, intra->mlength);
-	NormSum(intra->zdist, intra->zlength);
-	NormSum(intra->closeval, intra->numclose);
+	normalize_weights(intra->mdist, intra->mlength);
+	normalize_weights(intra->zdist, intra->zlength);
+	normalize_weights(intra->closeval, intra->numclose);
 
 	//Set up blur
 	MakeSparseBlur(intra->numclose, intra->barr, intra->closezind, intra->closemind, intra->closeind, intra->closeval, intra->closearray, config, &inp);
@@ -1521,8 +1726,9 @@ int PrepareBlur(Config config, Input inp, IntraDecon *intra, const int silent) {
 	if (config.zsig >= 0 && config.msig >= 0 && intra->numclose > 1) {
 		#pragma omp parallel for schedule(auto)
 		for (int i = 0; i < newlen; i++) {
-			const float weight = intra->closearray[i];
-			intra->closearray[i] = weight > 0 ? (float)log((double)weight) : -INFINITY;
+			intra->closearray[i] = ud_log2(intra->closearray[i]);
+			// The -INFINITY weight marks a missing neighbor, so any valid index will do.
+			if (intra->closeind[i] == -1) { intra->closeind[i] = 0; }
 		}
 	}
 
@@ -1545,46 +1751,47 @@ void SetUpBlur(Config config, Input inp, IntraDecon *intra, const int silent) {
 
 float Reconvolve(const Config config, Decon *decon, const char *barr) {
     float newblurmax = 0;
-    int maxlength = decon->maxlength;
-    if (config.speedyflag == 0) {
-        #pragma omp parallel for schedule(auto) reduction(max:newblurmax)
-        for (int i = 0; i < config.lengthmz; i++) {
-            int start = decon->starttab[i], end = decon->endtab[i];
-            convolution_source_bounds(i, config.lengthmz, maxlength, config.variablepw, &start, &end);
-            for (int j = 0; j < config.numz; j++) {
-                float cv = 0;
-                if (barr[index2D(config.numz, i, j)] == 1) {
-                    for (int k = start; k <= end; k++) {
-                        int k2 = fixk(k, config.lengthmz);
-                        const int offset = i - decon->starttab[k2];
-                        if (offset >= 0 && offset < maxlength && decon->blur[index2D(config.numz, k2, j)] != 0) {
-                            cv += decon->blur[index2D(config.numz, k2, j)] * decon->mzdist[index2D(maxlength, k2, offset)];
-                        }
-                    }
+    const int lengthmz = config.lengthmz;
+    const int numz = config.numz;
+    const int maxlength = decon->maxlength;
+
+    #pragma omp parallel for schedule(auto) reduction(max:newblurmax)
+    for (int i = 0; i < lengthmz; i++) {
+        const char *mask = barr + (size_t) i * numz;
+        float *__restrict output = decon->newblur + (size_t) i * numz;
+        memset(output, 0, (size_t) numz * sizeof(float));
+        if (memchr(mask, 1, (size_t) numz) == NULL) { continue; }
+
+        int start = decon->starttab[i], end = decon->endtab[i];
+        if (config.speedyflag == 0) {
+            convolution_source_bounds(i, lengthmz, maxlength, config.variablepw, &start, &end);
+        }
+        // Add one weighted source row at a time so adjacent charges stay contiguous.
+        for (int k = start; k <= end; k++) {
+            int source = k;
+            float weight;
+            if (config.speedyflag != 0) {
+                weight = decon->mzdist[indexmod(lengthmz, k, i)];
+            } else {
+                source = fixk(k, lengthmz);
+                if (config.variablepw == 0) {
+                    weight = decon->mzdist[(size_t) i * maxlength + (k - start)];
+                } else {
+                    const int offset = i - decon->starttab[source];
+                    if (offset < 0 || offset >= maxlength) { continue; }
+                    weight = decon->mzdist[(size_t) source * maxlength + offset];
                 }
-                decon->newblur[index2D(config.numz, i, j)] = cv;
-                if (cv > newblurmax) {
-                    newblurmax = cv;
-                }
+            }
+            if (weight == 0) { continue; }
+            const float *__restrict input = decon->blur + (size_t) source * numz;
+            #pragma omp simd
+            for (int j = 0; j < numz; j++) {
+                output[j] += input[j] * weight;
             }
         }
-    } else {
-        #pragma omp parallel for schedule(auto) reduction(max:newblurmax)
-        for (int i = 0; i < config.lengthmz; i++) {
-            for (int j = 0; j < config.numz; j++) {
-                float cv = 0;
-                if (barr[index2D(config.numz, i, j)] == 1) {
-                    for (int k = decon->starttab[i]; k <= decon->endtab[i]; k++) {
-                        if (decon->blur[index2D(config.numz, k, j)] != 0) {
-                            cv += decon->blur[index2D(config.numz, k, j)] * decon->mzdist[indexmod(config.lengthmz, k, i)];
-                        }
-                    }
-                }
-                decon->newblur[index2D(config.numz, i, j)] = cv;
-                if (cv > newblurmax) {
-                    newblurmax = cv;
-                }
-            }
+        for (int j = 0; j < numz; j++) {
+            if (mask[j] != 1) { output[j] = 0; }
+            if (output[j] > newblurmax) { newblurmax = output[j]; }
         }
     }
     return newblurmax;
@@ -1698,8 +1905,7 @@ void InterpolateTransform(const Config config, Decon *decon, const Input *inp) {
                         float y1 = blur[index2D(config.numz, index, j)];
                         float y2 = blur[index2D(config.numz, index2, j)];
                         float y3 = blur[index2D(config.numz, index2 + 1, j)];
-                        newval = clip(CubicInterpolate(y0, y1, y2, y3, mu), 0);
-                        //newval=CRSplineInterpolate(y0,y1,y2,y3,mu);
+                        newval = clip(CRSplineInterpolate(y0, y1, y2, y3, mu), 0);
                         //newval=LinearInterpolate(y1,y2,mu);
                         val += newval;
                         if (massgrid != NULL) { massgrid[index2D(config.numz, i, j)] = newval; }
@@ -1838,8 +2044,7 @@ void SmartTransform(const Config config, Decon *decon, const Input *inp) {
                             float y1 = blur[index2D(config.numz, index, j)];
                             float y2 = blur[index2D(config.numz, index2, j)];
                             float y3 = blur[index2D(config.numz, index2 + 1, j)];
-                            newval = clip(CubicInterpolate(y0, y1, y2, y3, mu), 0);
-                            //newval=clip(CRSplineInterpolate(y0,y1,y2,y3,mu), 0);
+                            newval = clip(CRSplineInterpolate(y0, y1, y2, y3, mu), 0);
                             //newval=clip(LinearInterpolate(y1,y2,mu),0);
                             val += newval;
                             if (massgrid != NULL) { massgrid[index2D(config.numz, i, j)] = newval; }
@@ -2020,36 +2225,39 @@ int interpolate_dd(const float *kernel_x, const float *kernel_y, const int kerne
     return newlen;
 }
 
-void cconv2fast(float *a, float *b, float *c, const int length) {
-    // We don't seem to have complex.h, unfortunately
-    // fftwf_complex is a double[2] of real (0) and imaginary (1)
-    const int complen = (length / 2) + 1;
-    fftwf_complex *A = fftwf_malloc(complen * sizeof(fftwf_complex));
-    fftwf_complex *B = fftwf_malloc(complen * sizeof(fftwf_complex));
-    fftwf_complex *C = fftwf_malloc(complen * sizeof(fftwf_complex));
+#ifndef UNIDEC_NO_FFTW
 
-    // Possible issue: create plan after we've created inputs (params)
-    fftwf_plan p1 = fftwf_plan_dft_r2c_1d(length, a, A, FFTW_ESTIMATE);
-    fftwf_plan p2 = fftwf_plan_dft_r2c_1d(length, b, B, FFTW_ESTIMATE);
-    fftwf_execute(p1);
-    fftwf_execute(p2);
-
-    // A * B = (ac - bd) + i(ad + bc)
-    for (int j = 0; j < complen; j++) {
-        C[j][0] = (A[j][0] * B[j][0]) - (A[j][1] * B[j][1]);
-        C[j][1] = (A[j][0] * B[j][1]) + (A[j][1] * B[j][0]);
-    }
-
-    fftwf_plan p3 = fftwf_plan_dft_c2r_1d(length, C, c, FFTW_ESTIMATE);
-    fftwf_execute(p3); // Will destroy input array C, but that's okay
-
-    fftwf_destroy_plan(p1);
-    fftwf_destroy_plan(p2);
-    fftwf_destroy_plan(p3);
-    fftwf_free(A);
-    fftwf_free(B);
-    fftwf_free(C);
-}
+// Unused. Commented out in case it is needed again.
+// void cconv2fast(float *a, float *b, float *c, const int length) {
+//     // We don't seem to have complex.h, unfortunately
+//     // fftwf_complex is a double[2] of real (0) and imaginary (1)
+//     const int complen = (length / 2) + 1;
+//     fftwf_complex *A = fftwf_malloc(complen * sizeof(fftwf_complex));
+//     fftwf_complex *B = fftwf_malloc(complen * sizeof(fftwf_complex));
+//     fftwf_complex *C = fftwf_malloc(complen * sizeof(fftwf_complex));
+//
+//     // Possible issue: create plan after we've created inputs (params)
+//     fftwf_plan p1 = fftwf_plan_dft_r2c_1d(length, a, A, FFTW_ESTIMATE);
+//     fftwf_plan p2 = fftwf_plan_dft_r2c_1d(length, b, B, FFTW_ESTIMATE);
+//     fftwf_execute(p1);
+//     fftwf_execute(p2);
+//
+//     // A * B = (ac - bd) + i(ad + bc)
+//     for (int j = 0; j < complen; j++) {
+//         C[j][0] = (A[j][0] * B[j][0]) - (A[j][1] * B[j][1]);
+//         C[j][1] = (A[j][0] * B[j][1]) + (A[j][1] * B[j][0]);
+//     }
+//
+//     fftwf_plan p3 = fftwf_plan_dft_c2r_1d(length, C, c, FFTW_ESTIMATE);
+//     fftwf_execute(p3); // Will destroy input array C, but that's okay
+//
+//     fftwf_destroy_plan(p1);
+//     fftwf_destroy_plan(p2);
+//     fftwf_destroy_plan(p3);
+//     fftwf_free(A);
+//     fftwf_free(B);
+//     fftwf_free(C);
+// }
 
 void complex_mult(const fftwf_complex *A, const fftwf_complex *B, fftwf_complex *product_ft, const int complen) {
     // A * B = (ac - bd) + i(ad + bc)
@@ -2059,107 +2267,187 @@ void complex_mult(const fftwf_complex *A, const fftwf_complex *B, fftwf_complex 
     }
 }
 
-void dd_deconv2(float *kernel_y, const float *data_y, const int length, float *output) {
-    // Create flipped point spread function kernel_star
-    float *kernel_star = calloc(length, sizeof(float));
-    // Create estimate for solution
-    float *estimate = calloc(length, sizeof(float));
-    // Allocate arrays for convolutions
-    float *conv1 = calloc(length, sizeof(float));
-    float *conv2 = calloc(length, sizeof(float));
-    if (conv1 && conv2 && estimate && kernel_star) {
-        for (int i = 0; i < length; i++) {
-            kernel_star[i] = kernel_y[length - i - 1];
-        }
-
-        for (int i = 0; i < length; i++) {
-            estimate[i] = data_y[i];
-        }
-
-        const int complen = (length / 2) + 1;
-        fftwf_complex *kernel_ft = fftwf_malloc(complen * sizeof(fftwf_complex));
-        fftwf_complex *kernel_star_ft = fftwf_malloc(complen * sizeof(fftwf_complex));
-        fftwf_complex *estimate_ft = fftwf_malloc(complen * sizeof(fftwf_complex));
-        fftwf_complex *conv1_ft = fftwf_malloc(complen * sizeof(fftwf_complex));
-        fftwf_complex *product_ft = fftwf_malloc(complen * sizeof(fftwf_complex));
-
-        // fftwf_MEASURE takes a few seconds and overwrites input arrays, so we use ESTIMATE
-        fftwf_plan pk = fftwf_plan_dft_r2c_1d(length, kernel_y, kernel_ft, FFTW_ESTIMATE); // for kernel_y
-        fftwf_plan pks = fftwf_plan_dft_r2c_1d(length, kernel_star, kernel_star_ft, FFTW_ESTIMATE); // for kernel_star
-        fftwf_plan p1 = fftwf_plan_dft_r2c_1d(length, estimate, estimate_ft, FFTW_ESTIMATE); // for estimate
-        fftwf_plan p2 = fftwf_plan_dft_r2c_1d(length, conv1, conv1_ft, FFTW_ESTIMATE); // for conv1
-        fftwf_plan p1r = fftwf_plan_dft_c2r_1d(length, product_ft, conv1, FFTW_ESTIMATE); // to conv1
-        fftwf_plan p2r = fftwf_plan_dft_c2r_1d(length, product_ft, conv2, FFTW_ESTIMATE); // to conv2
-
-        // We only need to do the transforms for kernel and kernel* once
-        fftwf_execute(pk);
-        fftwf_execute(pks);
-
-        // Perform iterations
-        int j = 0;
-        float diff = 1.0f;
-        while (j < 50 && diff > 0.0001) {
-            // Thresholds same as in Python
-            // Find new estimate
-            fftwf_execute(p1);
-            complex_mult(kernel_ft, estimate_ft, product_ft, complen);
-            fftwf_execute(p1r);
-            for (int k = 0; k < length; k++) {
-                // Match the magnitude of the inverse FFT used by Python DoubleDec.
-                const float magnitude = fabsf(conv1[k]);
-                conv1[k] = magnitude > 0.0f ? data_y[k] / magnitude : 0.0f;
-            }
-            // cconv2fast(conv1, kernel_star, conv2, length);
-            fftwf_execute(p2);
-            complex_mult(conv1_ft, kernel_star_ft, product_ft, complen);
-            fftwf_execute(p2r);
-            for (int k = 0; k < length; k++) {
-                conv2[k] = fabsf(conv2[k]) * estimate[k]; // Store new estimate in conv2
-            }
-            // Find how much the estimate changed
-            float sum_diff = 0.0f;
-            float sum_est = 0.0f;
-            for (int k = 0; k < length; k++) {
-                sum_diff += powf((estimate[k] - conv2[k]), 2.0f);
-                sum_est += estimate[k];
-            }
-            diff = sum_diff / sum_est;
-            // Set new estimate as estimate
-            for (int k = 0; k < length; k++) {
-                estimate[k] = conv2[k];
-            }
-            j++;
-        }
-
-        // estimate now contains our deconvolution
-        // Normalize and "return"
-        float estimate_max = 0.0f;
-        for (int i = 0; i < length; i++) {
-            if (estimate_max < estimate[i]) {
-                estimate_max = estimate[i];
-            }
-        }
-        for (int i = 0; i < length; i++) {
-            output[i] = estimate[i] / estimate_max;
-        }
-
-        // Free arrays
-        free(kernel_star);
-        free(estimate);
-        free(conv1);
-        free(conv2);
-        fftwf_destroy_plan(pk);
-        fftwf_destroy_plan(pks);
-        fftwf_destroy_plan(p1);
-        fftwf_destroy_plan(p2);
-        fftwf_destroy_plan(p1r);
-        fftwf_destroy_plan(p2r);
-        fftwf_free(kernel_ft);
-        fftwf_free(kernel_star_ft);
-        fftwf_free(estimate_ft);
-        fftwf_free(conv1_ft);
-        fftwf_free(product_ft);
+static double mass_row_area(const float *row, const int length)
+{
+    double area = ((double)row[0] + row[length - 1]) / 2;
+    for (int i = 1; i < length - 1; i++) {
+        area += row[i];
     }
+    // The common mass-bin width cancels in the ratio of integrals.
+    return area;
+}
+
+static int deconvolve_mass_rows(float *kernel, const int fft_length, const int row_length,
+                                const int row_count, const float *input, float *output,
+                                const int preserve_area)
+{
+    float *kernel_star = calloc((size_t)fft_length, sizeof(float));
+    float *estimate = calloc((size_t)fft_length, sizeof(float));
+    float *conv1 = calloc((size_t)fft_length, sizeof(float));
+    float *conv2 = calloc((size_t)fft_length, sizeof(float));
+    const int spectrum_length = fft_length / 2 + 1;
+    const size_t spectrum_bytes = (size_t)spectrum_length * sizeof(fftwf_complex);
+    fftwf_complex *kernel_ft = fftwf_malloc(spectrum_bytes);
+    fftwf_complex *kernel_star_ft = fftwf_malloc(spectrum_bytes);
+    fftwf_complex *estimate_ft = fftwf_malloc(spectrum_bytes);
+    fftwf_complex *conv1_ft = fftwf_malloc(spectrum_bytes);
+    fftwf_complex *product_ft = fftwf_malloc(spectrum_bytes);
+    fftwf_plan kernel_plan = NULL, reverse_kernel_plan = NULL, estimate_plan = NULL;
+    fftwf_plan ratio_plan = NULL, prediction_plan = NULL, correction_plan = NULL;
+    int success = 0;
+    if (!kernel_star || !estimate || !conv1 || !conv2 || !kernel_ft ||
+        !kernel_star_ft || !estimate_ft || !conv1_ft || !product_ft) {
+        goto cleanup;
+    }
+    // Circular reversal keeps the kernel maximum at index 0.
+    for (int i = 0; i < fft_length; i++) {
+        kernel_star[i] = kernel[(fft_length - i) % fft_length];
+    }
+    kernel_plan = fftwf_plan_dft_r2c_1d(fft_length, kernel, kernel_ft, FFTW_ESTIMATE);
+    reverse_kernel_plan = fftwf_plan_dft_r2c_1d(fft_length, kernel_star, kernel_star_ft, FFTW_ESTIMATE);
+    estimate_plan = fftwf_plan_dft_r2c_1d(fft_length, estimate, estimate_ft, FFTW_ESTIMATE);
+    ratio_plan = fftwf_plan_dft_r2c_1d(fft_length, conv1, conv1_ft, FFTW_ESTIMATE);
+    prediction_plan = fftwf_plan_dft_c2r_1d(fft_length, product_ft, conv1, FFTW_ESTIMATE);
+    correction_plan = fftwf_plan_dft_c2r_1d(fft_length, product_ft, conv2, FFTW_ESTIMATE);
+    if (!kernel_plan || !reverse_kernel_plan || !estimate_plan ||
+        !ratio_plan || !prediction_plan || !correction_plan) {
+        goto cleanup;
+    }
+    fftwf_execute(kernel_plan);
+    fftwf_execute(reverse_kernel_plan);
+
+    for (int scan = 0; scan < row_count; scan++) {
+        const float *row = input + (size_t)scan * row_length;
+        float *result = output + (size_t)scan * row_length;
+        const float peak = preserve_area ? Max(row, row_length) : 1;
+        if (preserve_area && peak == 0 && IsAllZero(row, row_length)) { continue; }
+        if (!(peak > 0) || !isfinite(peak)) { goto cleanup; }
+
+        memset(estimate, 0, (size_t)fft_length * sizeof(float));
+        for (int k = 0; k < row_length; k++) { estimate[k] = row[k] / peak; }
+
+        float diff = 1;
+        for (int iteration = 0; iteration < 50 && diff > 0.0001f; iteration++) {
+            fftwf_execute(estimate_plan);
+            complex_mult(kernel_ft, estimate_ft, product_ft, spectrum_length);
+            fftwf_execute(prediction_plan);
+            for (int k = 0; k < row_length; k++) {
+                const float magnitude = fabsf(conv1[k]);
+                conv1[k] = magnitude > 0 ? (row[k] / peak) / magnitude : 0;
+            }
+            memset(conv1 + row_length, 0, (size_t)(fft_length - row_length) * sizeof(float));
+            fftwf_execute(ratio_plan);
+            complex_mult(conv1_ft, kernel_star_ft, product_ft, spectrum_length);
+            fftwf_execute(correction_plan);
+
+            float sum_diff = 0, sum_estimate = 0;
+            for (int k = 0; k < fft_length; k++) {
+                const float updated = fabsf(conv2[k]) * estimate[k];
+                const float change = estimate[k] - updated;
+                sum_diff += change * change;
+                sum_estimate += estimate[k];
+                estimate[k] = updated;
+            }
+            diff = sum_diff / sum_estimate;
+        }
+
+        const double original = preserve_area ? mass_row_area(row, row_length) : 1;
+        const double recovered = preserve_area ? mass_row_area(estimate, row_length) : Max(estimate, fft_length);
+        if (!(original > 0 && recovered > 0) || !isfinite(original) || !isfinite(recovered)) {
+            goto cleanup;
+        }
+        const double scale = original / recovered;
+        for (int k = 0; k < row_length; k++) {
+            const double value = estimate[k] * scale;
+            if (!(value >= 0 && value <= FLT_MAX)) { goto cleanup; }
+            result[k] = (float)value;
+        }
+    }
+    success = 1;
+
+cleanup:
+    if (kernel_plan) { fftwf_destroy_plan(kernel_plan); }
+    if (reverse_kernel_plan) { fftwf_destroy_plan(reverse_kernel_plan); }
+    if (estimate_plan) { fftwf_destroy_plan(estimate_plan); }
+    if (ratio_plan) { fftwf_destroy_plan(ratio_plan); }
+    if (prediction_plan) { fftwf_destroy_plan(prediction_plan); }
+    if (correction_plan) { fftwf_destroy_plan(correction_plan); }
+    free(kernel_star);
+    free(estimate);
+    free(conv1);
+    free(conv2);
+    fftwf_free(kernel_ft);
+    fftwf_free(kernel_star_ft);
+    fftwf_free(estimate_ft);
+    fftwf_free(conv1_ft);
+    fftwf_free(product_ft);
+    return success;
+}
+
+void dd_deconv2(float *kernel_y, const float *data_y, const int length, float *output)
+{
+    if (!deconvolve_mass_rows(kernel_y, length, length, 1, data_y, output, 0)) {
+        UD_EPRINTF("DoubleDec failed to reconstruct the mass spectrum.\n");
+        UD_EXIT(11);
+    }
+}
+
+int doubledec_mass_grid(float *mass_grid, const int scan_count, const float *mass_axis,
+                        const int mass_count, const float *kernel_x, const float *kernel_y,
+                        const int kernel_count)
+{
+    float kernel_max = 0;
+    for (int i = 0; i < kernel_count; i++) {
+        if (!isfinite(kernel_x[i]) || !isfinite(kernel_y[i]) || kernel_y[i] < 0 ||
+            (i > 0 && kernel_x[i] <= kernel_x[i - 1])) {
+            return 0;
+        }
+        if (kernel_y[i] > kernel_max) { kernel_max = kernel_y[i]; }
+    }
+    if (kernel_max == 0) { return 0; }
+    if (mass_count == 1 || kernel_count == 1 || IsAllZero(mass_grid, scan_count * mass_count)) {
+        return 1;
+    }
+
+    const float mass_step = mass_axis[1] - mass_axis[0];
+    const float kernel_step = kernel_x[1] - kernel_x[0];
+    const float kernel_bins = (kernel_x[kernel_count - 1] - kernel_x[0]) / mass_step;
+    if (!(mass_step > 0 && isfinite(kernel_step) && (double)kernel_bins < INT_MAX - 1)) {
+        return 0;
+    }
+    float *resampled_x = NULL, *resampled_y = NULL;
+    const float *weights = kernel_y;
+    int weight_count = kernel_count;
+    if (mass_step > kernel_step) {
+        weight_count = integrate_dd(kernel_x, kernel_y, kernel_count, mass_axis,
+                                    mass_count, &resampled_x, &resampled_y);
+    } else if (mass_step < kernel_step) {
+        weight_count = interpolate_dd(kernel_x, kernel_y, kernel_count, mass_axis,
+                                      mass_count, &resampled_x, &resampled_y);
+    }
+    if (mass_step != kernel_step) { weights = resampled_y; }
+
+    int success = 0;
+    const int fft_length = weight_count > mass_count ? weight_count : mass_count;
+    float *kernel = calloc((size_t)fft_length, sizeof(float));
+    if (weights != NULL && kernel != NULL) {
+        int peak = 0;
+        for (int i = 1; i < weight_count; i++) {
+            if (weights[i] > weights[peak]) { peak = i; }
+        }
+        if (weights[peak] > 0 && isfinite(weights[peak])) {
+            for (int i = 0; i < weight_count; i++) {
+                const int offset = i >= peak ? i - peak : fft_length - (peak - i);
+                kernel[offset] = weights[i] / weights[peak];
+            }
+            success = deconvolve_mass_rows(kernel, fft_length, mass_count, scan_count,
+                                           mass_grid, mass_grid, 1);
+        }
+    }
+    free(kernel);
+    free(resampled_x);
+    free(resampled_y);
+    return success;
 }
 
 
@@ -2300,8 +2588,8 @@ void DoubleDecon(const Config *config, Decon *decon) {
     // printf("Copying results to Decon struct.\n");
     int lb = nearfast(data_x, config->masslb, true_length);
     if (data_x[lb] < config->masslb) lb++;
-    const int ub = nearfast(data_x, config->massub, true_length);
-    if (data_x[ub] > config->massub) lb--;
+    int ub = nearfast(data_x, config->massub, true_length);
+    if (data_x[ub] > config->massub) ub--;
     const int write_length = ub - lb + 1;
     if (write_length > decon->mlen) {
         // printf("Warning: new length exceeds previous mlen.\n");
@@ -2337,3 +2625,15 @@ void DoubleDecon(const Config *config, Decon *decon) {
     free(kernel_y_init);
 
 }
+
+#else // UNIDEC_NO_FFTW
+
+// Built without FFTW (UNIDEC_NO_FFTW). Only DoubleDec needs Fourier
+// transforms, so everything else works as usual. If DoubleDec is switched
+// on, stop with a clear message instead of skipping it silently.
+void DoubleDecon(const Config *config, Decon *decon) {
+    UD_EPRINTF("UniDec was built without FFTW support; DoubleDec is unavailable.\n");
+    UD_EXIT(16);
+}
+
+#endif // UNIDEC_NO_FFTW

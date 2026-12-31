@@ -7,7 +7,12 @@ import matplotlib as mpl
 from unidec.modules.plotting import PlottingWindow
 # noinspection PyUnresolvedReferences
 import unidec.tools as ud
-from unidec.modules.IM_functions import *
+from unidec.modules.IM_functions import (
+    calc_linear_dt,
+    calc_twave_dt_linear,
+    calc_twave_dt_log,
+    calc_twave_dt_power,
+)
 
 from unidec.modules.gui_elements.list_controls import EditableListCtrl, delete_rows, selected_rows, show_delete_menu
 from unidec.modules.gui_elements.parameter_controls import add_numeric_control, save_parameter_controls
@@ -276,8 +281,8 @@ class IMTools(wx.Dialog):
         :return: None
         """
         self.get_from_gui(e)
-        self.Destroy()
         self.EndModal(wx.ID_OK)
+        self.Destroy()
 
     def on_close_cancel(self, e):
         """
@@ -285,8 +290,8 @@ class IMTools(wx.Dialog):
         :param e: Unused event
         :return: None
         """
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)
+        self.Destroy()
 
     def load_to_gui(self, e):
         """
@@ -343,7 +348,8 @@ class IMTools(wx.Dialog):
             elif self.config.twaveflag == 3:
                 dts = np.array([calc_twave_dt_power(mass, z, ccs, self.config) for z in ztab])
             else:
-                print("Error: twaveflat value not supported. Value was:", self.config.twaveflag)
+                print("Error: twaveflag value not supported. Value was:", self.config.twaveflag)
+                break
             dtdat = np.unique(self.data3[:, 1])
             maxdt = np.amax(dtdat)
             mindt = np.amin(dtdat)
@@ -364,7 +370,7 @@ class IMTools(wx.Dialog):
         if self.config.twaveflag == 0:
             self.config.gasmass = 4.002602
             print("Using Linear Cell")
-        elif self.config.twaveflag > 0:
+        else:
             self.config.gasmass = IM_TWAVE_GAS_MASS
             print("Using Travelling Wave")
         self._rebuild_calibration_panel()
@@ -481,9 +487,10 @@ class IMToolExtract(wx.Dialog):
         :param e: Unused event
         :return: None
         """
+        self.get_from_gui(e)
         self.config.zout = self.zout
-        self.Destroy()
         self.EndModal(wx.ID_OK)
+        self.Destroy()
 
     def on_close_cancel(self, e):
         """
@@ -491,8 +498,8 @@ class IMToolExtract(wx.Dialog):
         :param e: Unused event
         :return: None
         """
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)
+        self.Destroy()
 
     def loadpeaks(self, e):
         """
@@ -548,7 +555,7 @@ class IMToolExtract(wx.Dialog):
         # 1D CCS projection
         zoutgrid = np.reshape(zoutgrid, (len(self.massdat), len(self.ccsdat)))
         ccsproj = np.sum(zoutgrid, axis=0)
-        self.plot2.plotrefreshtop(self.ccsdat[:, 0], ccsproj / np.amax(ccsproj), "CCS Extract",
+        self.plot2.plotrefreshtop(self.ccsdat[:, 0], ccsproj / (np.amax(ccsproj) or 1), "CCS Extract",
                                   r"CCS (${\AA}$$^2$)", "Normalized Intensity", "", self.config)
         # colormap = cm.get_cmap(self.config.peakcmap, len(outs))
         colormap = mpl.colormaps[self.config.peakcmap].resampled(len(outs))
@@ -558,7 +565,7 @@ class IMToolExtract(wx.Dialog):
             ccsext = zoutgrid[ud.nearest(self.massdat[:, 0], mass)]
             ccsmax = self.ccsdat[np.argmax(ccsext), 0]
             l[1] = ccsmax
-            self.plot2.plotadd(self.ccsdat[:, 0], ccsext / np.amax(ccsext), xcolors[i], '')
+            self.plot2.plotadd(self.ccsdat[:, 0], ccsext / (np.amax(ccsext) or 1), xcolors[i], '')
         self.plot2.repaint()
         # Update colors on mass list
         self.masspanel.list.populate(outs, colors=xcolors)

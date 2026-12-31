@@ -1,5 +1,4 @@
 import os
-from copy import deepcopy
 import numpy as np
 import wx
 from unidec.modules import unidecstructure
@@ -35,7 +34,7 @@ class FFTWindow(FFTWindowBase):
 
         if xvals is None:
             xvals = np.arange(0, len(datalist))
-        self.xvals = xvals
+        self.xvals = np.asarray(xvals)
 
         self.datalist = np.array(datalist)
         mins = []
@@ -147,34 +146,29 @@ class FFTWindow(FFTWindowBase):
         :return: None
         """
         try:
-
-            try:
-                self.binsize = float(self.ctlbinsize.GetValue())
-            except ValueError:
-                self.binsize = 1
-                self.ctlbinsize.SetValue(str(self.binsize))
-
-            try:
-                self.maxmz = float(self.ctlmaxmz.GetValue())
-                self.minmz = float(self.ctlminmz.GetValue())
-            except ValueError:
-                self.minmz = self.xlims[0]
-                self.maxmz = self.xlims[1]
-                self.ctlmaxmz.SetValue(str(self.maxmz))
-                self.ctlminmz.SetValue(str(self.minmz))
-
-            try:
-                self.diffrange[0] = float(self.ctlmin.GetValue())
-                self.diffrange[1] = float(self.ctlmax.GetValue())
-            except ValueError:
-                pass
-
-            try:
-                self.config.separation = float(self.ctlsep.GetValue())
-            except ValueError:
-                pass
+            self.binsize = float(self.ctlbinsize.GetValue())
         except ValueError:
-            print("Failed to get from gui")
+            self.binsize = 1
+            self.ctlbinsize.SetValue(str(self.binsize))
+
+        try:
+            self.maxmz = float(self.ctlmaxmz.GetValue())
+            self.minmz = float(self.ctlminmz.GetValue())
+        except ValueError:
+            self.minmz = self.xlims[0]
+            self.maxmz = self.xlims[1]
+            self.ctlmaxmz.SetValue(str(self.maxmz))
+            self.ctlminmz.SetValue(str(self.minmz))
+
+        try:
+            self.diffrange[:] = [float(self.ctlmin.GetValue()), float(self.ctlmax.GetValue())]
+        except ValueError:
+            pass
+
+        try:
+            self.config.separation = float(self.ctlsep.GetValue())
+        except ValueError:
+            pass
 
     def fft_process(self, e=None):
         maxes = []
@@ -246,13 +240,12 @@ class FFTWindow(FFTWindowBase):
 
 # Main App Execution
 if __name__ == "__main__":
-    datfile = "C:\\Data\\New\\POPC_D1T0-2m_ISTRAP\\20170207_P1D_POPC_ND_D1T0-2m_ISTRAP_RAMP_0_275_25_1_200.0.txt"
+    from argparse import ArgumentParser
 
-    data2 = np.loadtxt(datfile)
-    data3 = deepcopy(data2)
-    data3[:, 0] = data3[:, 0] - 100
-
-    datalist = [data2, data3]
+    parser = ArgumentParser(description="Compare FFT results for text spectra.")
+    parser.add_argument("spectra", nargs="+", help="Two-column m/z and intensity text files")
+    args = parser.parse_args()
+    datalist = [np.loadtxt(path) for path in args.spectra]
 
     app = wx.App(False)
     frame = FFTWindow(None, datalist)

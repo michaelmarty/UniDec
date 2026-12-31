@@ -25,6 +25,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+// The single-spectrum CLI wrote blank outputs for an all-zero input.
+#define UNIDEC_EXIT_NO_SIGNAL 51
+#define UNIDEC_EXIT_NO_SMOOTHING 52
+
 #ifdef UNIDEC_R
     #include <R_ext/Print.h>
     #include <R_ext/Error.h>

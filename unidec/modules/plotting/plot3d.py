@@ -179,7 +179,7 @@ class CubePlot(PlottingWindowBase):
         y_range = np.arange(0., ylen) / float(ylen - 1)
         z_range = np.arange(0., zlen) / float(zlen - 1)
 
-        xtics /= float(xlen - 1)
+        xtics = 1 - xtics / float(xlen - 1)
         ytics /= float(ylen - 1)
         ztics /= float(zlen - 1)
 
@@ -212,8 +212,8 @@ class CubePlot(PlottingWindowBase):
                 iso = self.isometric_projection(0, ytics[j], x_range[0])
                 iso2 = self.isometric_projection(0, ytics[j], x_range[0] + ticlen)
                 ax.plot([iso[0, 0], iso2[0, 0]], [iso[1, 0], iso2[1, 0]], color=col)
-                iso = self.isometric_projection(0, ytics[j], x_range[xlen - i - 1])
-                iso2 = self.isometric_projection(0, ytics[j], x_range[xlen - i - 1] - ticlen)
+                iso = self.isometric_projection(0, ytics[j], x_range[-1])
+                iso2 = self.isometric_projection(0, ytics[j], x_range[-1] - ticlen)
                 ax.plot([iso[0, 0], iso2[0, 0]], [iso[1, 0], iso2[1, 0]], color=col)
 
                 iso = self.isometric_projection(z_range[0], ytics[j], 0)
@@ -228,8 +228,8 @@ class CubePlot(PlottingWindowBase):
                 iso = self.isometric_projection(ztics[k], 1, x_range[0])
                 iso2 = self.isometric_projection(ztics[k], 1, x_range[0] + ticlen)
                 ax.plot([iso[0, 0], iso2[0, 0]], [iso[1, 0], iso2[1, 0]], color=col)
-                iso = self.isometric_projection(ztics[k], 1, x_range[xlen - i - 1])
-                iso2 = self.isometric_projection(ztics[k], 1, x_range[xlen - i - 1] - ticlen)
+                iso = self.isometric_projection(ztics[k], 1, x_range[-1])
+                iso2 = self.isometric_projection(ztics[k], 1, x_range[-1] - ticlen)
                 ax.plot([iso[0, 0], iso2[0, 0]], [iso[1, 0], iso2[1, 0]], color=col)
 
                 iso = self.isometric_projection(ztics[k], y_range[0], 0)
@@ -260,7 +260,7 @@ class CubePlot(PlottingWindowBase):
         x_range = np.arange(0., xlen) / float(xlen - 1)
         y_range = np.arange(0., ylen) / float(ylen - 1)
 
-        xtics /= float(xlen - 1)
+        xtics = 1 - xtics / float(xlen - 1)
         ytics /= float(ylen - 1)
         ztics /= float(zlen - 1)
 
@@ -273,16 +273,16 @@ class CubePlot(PlottingWindowBase):
         cutmax = 0.95
 
         for i in range(0, xticlen):
-            if cutmin <= xtics[xticlen - i - 1] <= cutmax:
-                iso2 = self.isometric_projection(0, y_range[0] - ticlen, xtics[xticlen - i - 1])
+            if cutmin <= xtics[i] <= cutmax:
+                iso2 = self.isometric_projection(0, y_range[0] - ticlen, xtics[i])
                 lab = xticlab[i]
                 if lab > 100:
                     lab = int(lab)
                 ax.text(iso2[0, 0], iso2[1, 0], str(lab), horizontalalignment="right", verticalalignment="top")
 
         for j in range(0, yticlen):
-            if cutmin <= ytics[j] <= cutmax and ytics[j] >= cutmin:
-                iso2 = self.isometric_projection(0, ytics[j], x_range[xlen - xticlen - 1] + ticlen)
+            if cutmin <= ytics[j] <= cutmax:
+                iso2 = self.isometric_projection(0, ytics[j], x_range[-1] + ticlen)
                 lab = yticlab[j]
                 if lab > 100:
                     lab = int(lab)
@@ -292,9 +292,7 @@ class CubePlot(PlottingWindowBase):
         for k in range(0, zticlen):
             if cutmin <= ztics[k] <= cutmax:
                 iso2 = self.isometric_projection(ztics[k], y_range[0] - ticlen, 0)
-                lab = zticlab[k]
-                if lab > 100 or True:
-                    lab = int(lab)
+                lab = int(zticlab[k])
                 ax.text(iso2[0, 0], iso2[1, 0], str(lab), horizontalalignment="left", verticalalignment="top")
 
     def isolines(self):

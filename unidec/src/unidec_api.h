@@ -71,8 +71,13 @@
 //     allocated is not released.
 //
 // - Building without HDF5
-//     With UNIDEC_NO_HDF5 defined, the entry points above work with FFTW
-//     only. Reading or writing HDF5 files then stops with error code 15.
+//     With UNIDEC_NO_HDF5 defined, the entry points above work without
+//     the HDF5 library. Reading or writing HDF5 files then stops with
+//     error code 15.
+//
+// - Building without FFTW
+//     With UNIDEC_NO_FFTW defined, everything except DoubleDec works.
+//     Switching DoubleDec on then stops with error code 16.
 //
 
 #ifndef UNIDEC_API_H

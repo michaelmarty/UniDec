@@ -64,7 +64,7 @@ int main(int argc, char *argv[])
 
 	if (argc > 2)
 	{
-		if (strcmp(argv[2], "-conv") == 0) { conv_main(argc, argv, config); return 0; }
+		if (strcmp(argv[2], "-conv") == 0) { return conv_main(argc, argv, config); }
 	}
 
 	if (config.netflag == 1 && (collection || config.imflag == 1 || config.cdmsflag != 0)) {

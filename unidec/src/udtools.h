@@ -35,9 +35,9 @@ void ApplyCutoff(float *array, const float cutoff, const int lengthmz);
 void NormMax(float *data, const int length);
 void NormSum(float *data, const int length);
 void Normalize(const int length, float *data, const float norm);
+int IsAllZero(const float *data, int length);
 
-int GetSize0(const float *array, int lines);
-int GetSize1(const float *array, int lines);
+int ValidateRectangularGrid(const float *mz, const float *second_axis, int length, int size[2]);
 void PullXY(float *mzext, float *dtext, const float *mzdat, const float *dtdat, const int *size);
 
 float ndis(const float x, const float y, const float sig);
@@ -68,7 +68,7 @@ int nearunsorted2D(const float *testmasses, const float *testtimes, float mz, fl
 
 float LinearInterpolate(const float y1, const float y2, const float mu);
 float LinearInterpolatePosition(const float x1, const float x2, const float x);
-float CubicInterpolate(const float y0, const float y1, const float y2, const float y3, const float mu);
+float CRSplineInterpolate(const float y0, const float y1, const float y2, const float y3, const float mu);
 
 
 static inline int index2D(const int ncols, const int r, const int c) {

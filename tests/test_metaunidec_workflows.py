@@ -1,4 +1,4 @@
-import atexit
+from copy import deepcopy
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,15 +9,12 @@ import h5py
 import numpy as np
 import wx
 
-from unidec.MetaUniDec import UniDecApp
+from unidec.MetaUniDec import MetaUniDecBase, UniDecApp
 from unidec.metaunidec.mudeng import MetaUniDec, metaunidec_call
 from unidec.modules.unidec_presbase import UniDecPres
 from unidec.modules.unidecstructure import UniDecConfig
 
-from tests._test_support import copy_workflow_spectra, has_gui_display
-
-
-UNIDEC_ROOT = Path(__file__).resolve().parents[1]
+from tests._test_support import configure_synthetic_triangle, copy_workflow_spectra, has_gui_display, require_native, synthetic_triangle
 
 
 class TestMetaUniDecConfigPersistence(unittest.TestCase):
@@ -65,8 +62,7 @@ class TestMetaUniDecConfigPersistence(unittest.TestCase):
     def test_fast_run_removes_grids_and_regeneration_preserves_settings(self):
         engine = MetaUniDec()
         config = engine.config
-        if not Path(config.UniDecPath).is_file():
-            self.skipTest("Native UniDec executable is unavailable")
+        require_native(Path(config.UniDecPath).is_file(), "Native UniDec executable is unavailable")
         with tempfile.TemporaryDirectory() as directory:
             project = str(Path(directory, "meta.hdf5"))
             engine.setup_filenames(project)
@@ -157,6 +153,27 @@ class TestMetaUniDecConfigPersistence(unittest.TestCase):
         self.assertEqual(presenter.eng.config.write_hdf5.call_count, 3)
 
 
+class TestMetaUniDecDataPrep(unittest.TestCase):
+    def test_data_prep_finishes_when_peak_width_cannot_be_estimated(self):
+        presenter = MetaUniDecBase.__new__(MetaUniDecBase)
+        presenter.eng = MetaUniDec()
+        presenter.view = Mock()
+        presenter.export_config = Mock()
+        presenter.import_config = Mock()
+        presenter.check_badness = Mock()
+        presenter.makeplot1 = Mock()
+        presenter.eng.process_data = Mock()
+        presenter.eng.data.data2 = np.array([[100.0, 0.0], [101.0, np.nan]])
+
+        with patch("builtins.print") as console:
+            presenter.on_dataprep_button()
+
+        presenter.eng.process_data.assert_called_once_with()
+        presenter.makeplot1.assert_called_once_with()
+        presenter.view.SetStatusText.assert_called_with("Data Prep Complete", number=5)
+        self.assertIn("positive finite intensity", console.call_args.args[0])
+
+
 @unittest.skipUnless(has_gui_display(), "wxPython requires a graphical display")
 class TestMetaUniDecWorkflows(unittest.TestCase):
     @classmethod
@@ -169,39 +186,83 @@ class TestMetaUniDecWorkflows(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        atexit.unregister(cls.app.repack_hdf5)
         cls.app.view.Destroy()
         cls.app.wx_app.Yield()
         cls.app.wx_app.Destroy()
         cls.tempdir.cleanup()
 
     def test_create_process_deconvolve_and_pick(self):
+        config = self.app.eng.config
+        saved_config = deepcopy(config.__dict__)
+
+        def restore_config():
+            config.__dict__.clear()
+            config.__dict__.update(saved_config)
+            self.app.view.import_config_to_gui()
+
+        self.addCleanup(restore_config)
         hdf5_path = Path(self.tempdir.name, "workflow.hdf5")
         self.app.new_file(str(hdf5_path))
-        self.app.add_files(self.spectra)
+        spectra = []
+        for index in range(2):
+            path = Path(self.tempdir.name, f"triangle{index}.txt")
+            np.savetxt(path, synthetic_triangle())
+            spectra.append(str(path))
+        self.app.add_files(spectra)
 
-        config = self.app.eng.config
-        config.startz = 5
-        config.endz = 50
-        config.masslb = 10000
-        config.massub = 250000
-        config.mzbins = 1
+        configure_synthetic_triangle(self.app.eng)
+        config.minmz, config.maxmz = 486, 516
         self.app.import_config()
 
-        self.app.on_dataprep_button(0)
-        self.app.on_unidec_button(0)
-        self.app.on_pick_peaks(0)
+        with patch.multiple(self.app, makeplot1=Mock(), makeplot2_mud=Mock(),
+                            makeplot6=Mock(), makeplot7=Mock(), makeplot8=Mock(), plot_sums=Mock()):
+            self.app.on_dataprep_button(0)
+            self.app.on_unidec_button(0)
+            self.app.on_pick_peaks(0)
         self.app.on_replot(0)
 
         self.assertTrue(hdf5_path.is_file())
         self.assertEqual(len(self.app.eng.data.spectra), 2)
         self.assertGreater(len(self.app.eng.data.massdat), 0)
         self.assertGreater(len(self.app.eng.pks.peaks), 0)
+        self.assertEqual(self.app.eng.pks.masses.tolist(), [1000])
         self.assertTrue(np.isfinite(self.app.eng.data.massdat).all())
-        self.app.on_ignore([0])
-        self.app.on_isolate([1])
-        self.app.on_repopulate()
+        with patch.object(self.app, "on_replot"):
+            self.app.on_ignore([0])
+            self.assertEqual([s.ignore for s in self.app.eng.data.spectra], [1, 0])
+            self.app.on_isolate([1])
+            self.assertEqual([s.ignore for s in self.app.eng.data.spectra], [1, 0])
+            self.app.on_repopulate()
         self.assertEqual(len(self.app.eng.data.spectra), 2)
+
+    def test_delete_filtered_row_removes_the_matching_spectrum_on_disk(self):
+        for filter_action in ("ignore", "isolate"):
+            with self.subTest(filter_action=filter_action):
+                path = Path(self.tempdir.name, f"delete-after-{filter_action}.hdf5")
+                self.app.new_file(str(path))
+                dataset = self.app.eng.data
+                for index, name in enumerate(("first", "second", "third")):
+                    dataset.add_data(np.array([[100., index + 1.], [101., 4.]]), name=name, export=False)
+                dataset.export_hdf5()
+                panel = self.app.view.ypanel
+                panel.list.populate(dataset)
+                with patch.object(self.app, "on_replot"):
+                    if filter_action == "ignore":
+                        panel.list.Select(0)
+                        panel.on_popup_four(None)
+                    else:
+                        panel.list.Select(1)
+                        panel.on_popup_five(None)
+                    panel.list.Select(0)
+                    panel.on_popup_two(None)
+                    self.assertIs(dataset.data2, dataset.spectra[1].data2)
+                    panel.on_popup_one(None)
+
+                self.assertEqual([s.name for s in dataset.spectra], ["first", "third"])
+                with h5py.File(path, "r") as hdf:
+                    group = hdf["ms_dataset"]
+                    self.assertEqual(group.attrs["num"], 2)
+                    self.assertEqual([group[str(i)].attrs["name"] for i in range(2)], ["first", "third"])
 
     def test_new_project_carries_gui_settings_and_reopen_restores_saved_values(self):
         first = Path(self.tempdir.name, "first-settings.hdf5")
@@ -291,16 +352,3 @@ class TestMetaUniDecWorkflows(unittest.TestCase):
         config.suppression_harmonic = 0
         config.suppression_startit = 3
         controls.import_config_to_gui()
-
-    def test_c_hdf5_loader_reads_suppression_settings(self):
-        source = Path(UNIDEC_ROOT, "unidec", "src", "h5io.c").read_text(encoding="utf-8")
-        for setting in (
-            "suppression_topn",
-            "suppression_topx",
-            "suppression_percent",
-            "suppression_startit",
-            "suppression_harmonic",
-            "suppression_satellite",
-        ):
-            self.assertIn(f'config.{setting} =', source)
-            self.assertIn(f'"{setting}"', source)

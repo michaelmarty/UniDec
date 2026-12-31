@@ -43,26 +43,15 @@ class WizardGrid(WizardGridBase):
         return current_value == 'None' or not current_value.strip()
 
     def get_data(self, e=None):
-        import_data = []
-        max_index = self.next_free_row()
-        if max_index > 0:
-            index = -1
-            while True:
-                cols = self.column_labels()
-                index += 1
-                if index == max_index:
-                    break
-
-                tmp = []
-                for c in cols:
-                    tmp.append(self.GetCellValue(index, c))
-                import_data.append(tmp)
-        return cols, import_data
+        cols = self.column_labels()
+        return cols, [
+            [self.GetCellValue(row, col) for col in cols]
+            for row in range(self.next_free_row())
+        ]
 
     def load_data(self, array):
-        for i, a in enumerate(array):
+        for row in array:
             index = self.next_free_row()
-            if index is not None:
-                for j, l in enumerate(a[:self.GetNumberCols()]):
-                    self.SetCellValue(index, j, str(l))
+            for col, value in enumerate(row[:self.GetNumberCols()]):
+                self.SetCellValue(index, col, str(value))
         self.AutoSizeColumns()

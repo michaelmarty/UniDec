@@ -3,7 +3,7 @@ import numpy as np
 import matplotlib as mpl
 
 from unidec.modules.gui_elements.list_controls import (
-    CollectorFileListCtrl, CollectorListPanel, DCDropTarget, EditableListCtrl, MarkerDialog,
+    CollectorFileListCtrl, CollectorListPanel, DCDropTarget, EditableListCtrl, MarkerDialog, selected_rows,
 )
 
 
@@ -22,30 +22,24 @@ class XValueListCtrl(EditableListCtrl):
 
     def populate(self, listctrldata, colors=None):
         self.DeleteAllItems()
-        for i in range(0, len(listctrldata)):
-            try:
-                index = self.InsertItem(10000, listctrldata[i][0])
-                self.SetItem(index, 1, listctrldata[i][1])
-                try:
-                    self.SetItem(index, 2, listctrldata[i][2])
-                    self.SetItem(index, 3, listctrldata[i][3])
-                except:
-                    pass
-                self.SetItemData(index, i)
-            except (ValueError, TypeError):
-                index = self.InsertItem(10000, listctrldata[i])
+        for i, row in enumerate(listctrldata):
+            if isinstance(row, str):
+                row = (row,)
+            index = self.InsertItem(i, str(row[0]))
+            for column, value in enumerate(row[1:4], start=1):
+                self.SetItem(index, column, str(value))
+            self.SetItemData(index, i)
 
     def add_line(self, val=0, marker='\u25CB'):
         try:
-            index = self.InsertItem(10000, marker)
-            self.SetItem(index, 1, str(int(val)))
-            self.SetItem(index, 2, str(int(val)))
-            self.SetItem(index, 3, "From File Above")
-        except:
-            index = self.InsertItem(10000, str('\u25CB'))
-            self.SetItem(index, 1, str(0))
-            self.SetItem(index, 2, str(0))
-            self.SetItem(index, 3, "From File Above")
+            value = str(int(val))
+        except (TypeError, ValueError, OverflowError):
+            value = "0"
+            marker = '\u25CB'
+        index = self.InsertItem(self.GetItemCount(), marker)
+        self.SetItem(index, 1, value)
+        self.SetItem(index, 2, value)
+        self.SetItem(index, 3, "From File Above")
 
     def get_list(self):
         count = self.GetItemCount()
@@ -106,8 +100,7 @@ class ListCtrlPanel(CollectorListPanel):
         elif list_type == "Y":
             self.list = YValueListCtrl(self, id_value, size=size, style=wx.LC_REPORT | wx.BORDER_NONE)
         else:
-            print("Error making ListCtrlPanel")
-            exit()
+            raise ValueError(f"Unknown UltraMeta list type: {list_type}")
         self.layout_list()
 
         self.popupID1 = wx.NewIdRef()
@@ -162,13 +155,13 @@ class ListCtrlPanel(CollectorListPanel):
         self.pres.load_x_from_peaks(index=item)
 
     def on_popup_seven(self, event):
-        item = self.list.GetFirstSelected()
+        selection = selected_rows(self.list)
+        if not selection:
+            return
         dlg = SelectMarker(self)
-        dlg.initialize_interface(self.markers)
-        self.list.SetItem(item, 0, dlg.textmarker)
-        num = self.list.GetSelectedItemCount()
-        for i in range(1, num):
-            item = self.list.GetNextSelected(item)
+        if dlg.initialize_interface(self.markers) != wx.ID_OK:
+            return
+        for item in selection:
             self.list.SetItem(item, 0, dlg.textmarker)
 
         self.pres.on_run()
@@ -181,7 +174,7 @@ class ListCtrlPanel(CollectorListPanel):
 class SelectMarker(MarkerDialog):
     def initialize_interface(self, mdkeys):
         self.mdkeys = mdkeys
-        self.show_markers(mdkeys)
+        return self.show_markers(mdkeys)
 
     def on_close(self, e):
         """
@@ -191,5 +184,5 @@ class SelectMarker(MarkerDialog):
         """
         id = e.GetId()
         self.textmarker = self.mdkeys[id]
-        self.Destroy()
         self.EndModal(wx.ID_OK)
+        self.Destroy()

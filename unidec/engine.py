@@ -7,12 +7,12 @@ import getopt
 import tempfile
 from copy import deepcopy
 import zipfile
-import fnmatch
 import io
 import numpy as np
 
 from unidec.modules import unidecstructure, peakstructure, MassFitter
 import unidec.tools as ud
+from unidec.modules import run_binary
 import unidec.modules.MassSpecBuilder as MSBuild
 from unidec.modules.unidec_enginebase import UniDecEngine
 from unidec.modules.plotting import plot1d
@@ -66,43 +66,34 @@ class UniDec(UniDecEngine):
         self.infile = None
         self.outfile = None
         self.configfile = None
-        opts = None
-        if "ignore_args" in kwargs:
-            ignore_args = kwargs["ignore_args"]
-        else:
-            ignore_args = False
-        if not ignore_args:
-            try:
-                opts, args = getopt.getopt(sys.argv[1:], "f:o:c:", ["file=", "out=", "config="])
-            except getopt.GetoptError as e:
-                print("Error in Argv. Likely unknown option: ", sys.argv, e)
-                print("Known options: -f, -o, -c")
+        if kwargs.get("ignore_args"):
+            return
+        try:
+            opts, args = getopt.getopt(sys.argv[1:], "f:o:c:", ["file=", "out=", "config="])
+        except getopt.GetoptError as e:
+            print("Error in Argv. Likely unknown option: ", sys.argv, e)
+            print("Known options: -f, -o, -c")
+            return
 
-            # print("ARGS:", args)
-            # print("KWARGS:", kwargs)
-            # print("OPTS:", opts)
-            if opts is not None:
-                for opt, arg in opts:
-                    if opt in ("-f", "--file"):
-                        self.infile = arg
-                        print("Opening File:", self.infile)
-                    if opt in ("-o", "--out"):
-                        self.outfile = arg
-                        print("Output File:", self.outfile)
-                    if opt in ("-c", "--config"):
-                        self.configfile = arg
-                        print("Config File:", self.configfile)
-            if ud.isempty(opts) or self.infile is None:
-                if len(args) > 0:
-                    maybe_file = args[0]
-                    ext = os.path.splitext(maybe_file)[1]
-                    if ext.lower()[1:] in ["mzml", "mzxml", "raw", "hdf5", "txt", "gz", "d"]:
-                        self.infile = maybe_file
-                        print("Opening File:", self.infile)
-            if self.infile is not None:
-                self.open_file(self.infile)
-                self.autorun()
-            pass
+        for opt, arg in opts:
+            if opt in ("-f", "--file"):
+                self.infile = arg
+                print("Opening File:", self.infile)
+            elif opt in ("-o", "--out"):
+                self.outfile = arg
+                print("Output File:", self.outfile)
+            else:
+                self.configfile = arg
+                print("Config File:", self.configfile)
+        if self.infile is None and args:
+            maybe_file = args[0]
+            ext = os.path.splitext(maybe_file)[1]
+            if ext.lower()[1:] in ["mzml", "mzxml", "raw", "hdf5", "txt", "gz", "d"]:
+                self.infile = maybe_file
+                print("Opening File:", self.infile)
+        if self.infile is not None:
+            self.open_file(self.infile)
+            self.autorun()
 
     def _load_raw_data(self, importer, time_range=None):
         """Load conventional MS data and return its cache path and contents."""
@@ -111,22 +102,26 @@ class UniDec(UniDecEngine):
             return self.config.output_file("rawdata.npz"), self.data.rawdata
         return self.config.outfname + "_rawdata.txt", self.data.rawdata
 
-    def _write_raw_cache(self, path, data):
-        """Write a managed raw cache without exposing a partial NPZ as valid."""
-        if not self.simple_output:
-            np.savetxt(path, data)
-            return
-        handle = tempfile.NamedTemporaryFile(dir=self.config.udir, suffix=".npz", delete=False)
+    def _write_raw_cache(self, path, data, source_key, modified_ns=None):
+        """Replace the raw snapshot atomically, preserving its age when the spectrum is unchanged."""
+        suffix = ".npz" if self.simple_output else ".txt"
+        handle = tempfile.NamedTemporaryFile(dir=self.config.udir, suffix=suffix, delete=False)
         temp_path = handle.name
         handle.close()
         try:
-            np.savez_compressed(
-                temp_path,
-                data=np.asarray(data),
-                unidec_rawdata_version=np.array(1),
-                mode=np.array("imms" if self.config.imflag else "ms"),
-                original_file=np.array(self.config.original_file),
-            )
+            if self.simple_output:
+                np.savez_compressed(
+                    temp_path,
+                    data=np.asarray(data),
+                    unidec_rawdata_version=np.array(1),
+                    mode=np.array("imms" if self.config.imflag else "ms"),
+                    original_file=np.array(self.config.original_file),
+                    source_key=np.array(source_key),
+                )
+            else:
+                np.savetxt(temp_path, data)
+            if modified_ns is not None:
+                os.utime(temp_path, ns=(modified_ns, modified_ns))
             os.replace(temp_path, path)
         finally:
             if os.path.exists(temp_path):
@@ -147,16 +142,29 @@ class UniDec(UniDecEngine):
         self.data.rawdata = data
         return original_file
 
-    def _raw_cache_matches(self, path):
+    def _compare_raw_cache(self, path, data, source_key):
+        """Return whether the cached spectrum and its source metadata match."""
         try:
+            if not self.simple_output:
+                same_data = np.array_equal(np.loadtxt(path, ndmin=2), data)
+                return same_data, same_data
             with np.load(path, allow_pickle=False) as cache:
-                return (
+                same_data = (
                     int(cache["unidec_rawdata_version"]) == 1
                     and str(cache["mode"]) == ("imms" if self.config.imflag else "ms")
                     and str(cache["original_file"]) == self.config.original_file
-                    and np.asarray(cache["data"]).ndim == 2
+                    and np.array_equal(cache["data"], data)
                 )
-        except (OSError, ValueError, KeyError, TypeError):
+                same_source = "source_key" in cache and str(cache["source_key"]) == source_key
+                return same_data, same_source
+        except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile):
+            return False, False
+
+    @staticmethod
+    def _output_predates_raw(output_path, raw_path):
+        try:
+            return os.stat(output_path).st_mtime_ns < os.stat(raw_path).st_mtime_ns
+        except OSError:
             return False
 
     def _restore_processed_data(self, refresh=False):
@@ -200,6 +208,7 @@ class UniDec(UniDecEngine):
         """
         tstart = time.perf_counter()
         self.pks = peakstructure.Peaks()
+        previous = self.data.rawdata
         self.data = unidecstructure.DataContainer()
         # Get the directory and file names
         if file_directory is None:
@@ -209,10 +218,7 @@ class UniDec(UniDecEngine):
         file_path = os.path.join(file_directory, file_name)
 
         if not os.path.exists(file_path):
-            try:
-                file_path = file_directory
-            except:
-                raise IOError("File path not found")
+            file_path = file_directory
         managed_cache_original = None
         if os.path.basename(file_path) == "rawdata.npz":
             managed_cache_original = self._load_managed_raw_cache(file_path)
@@ -260,7 +266,13 @@ class UniDec(UniDecEngine):
         self.config.default_file_names(s="" if self.simple_output else "_")
 
         curr_importer = None
+        source_key = ""
         if managed_cache_original is None:
+            source_stat = os.stat(file_path)
+            scan_window = None if time_range is None else tuple(
+                None if bound is None else float(bound) for bound in time_range
+            )
+            source_key = repr((source_stat.st_size, source_stat.st_mtime_ns, scan_window))
             # Import vendor readers only when a data file is opened. Their optional
             # dependencies add noticeable overhead to GUI startup.
             from UniDecImporter.ImporterFactory import ImporterFactory
@@ -276,16 +288,35 @@ class UniDec(UniDecEngine):
             print("Likely an error with data conversion")
             raise ImportError
 
-        if (not os.path.isfile(newname) or refresh or
-                (self.simple_output and not self._raw_cache_matches(newname))):
-            try:
-                self._write_raw_cache(newname, outputdata)
-            except Exception as e:
-                pass
+        spectrum_changed = False
+        if managed_cache_original is None:
+            same_data, same_source = self._compare_raw_cache(newname, outputdata, source_key)
+            snapshot_age = None
+            if not refresh:
+                if same_data:
+                    snapshot_age = os.stat(newname).st_mtime_ns
+                elif time_range is None and not os.path.isfile(newname):
+                    # Preserve older projects whose spectrum was processed before raw snapshots were saved.
+                    snapshot_age = source_stat.st_mtime_ns
+            spectrum_changed = snapshot_age is None
+            if refresh or not (same_data and same_source):
+                try:
+                    self._write_raw_cache(newname, outputdata, source_key, modified_ns=snapshot_age)
+                except OSError as error:
+                    print("Warning: could not update the raw spectrum cache:", error)
 
-        self._restore_processed_data(refresh=refresh)
+        # A changed raw snapshot is newer than the outputs left by the previous source or window.
+        raw_reference = newname if os.path.isfile(newname) else file_path
+        stale_input = self._output_predates_raw(self.config.infname, raw_reference)
+        self._restore_processed_data(refresh=refresh or spectrum_changed or stale_input)
 
         # Initialize Config
+        # Limits at the ends of the previous spectrum came from its data and removed nothing, so do not keep them
+        if not ud.isempty(previous):
+            if self.config.minmz == np.amin(previous[:, 0]):
+                self.config.minmz = None
+            if self.config.maxmz == np.amax(previous[:, 0]):
+                self.config.maxmz = None
         if self.configfile is not None:
             self.load_config(self.configfile)
             self.export_config()
@@ -300,7 +331,8 @@ class UniDec(UniDecEngine):
         if curr_importer is not None and isodeceng is None:
             curr_importer.close()
 
-        if load_results:
+        if (load_results and not (refresh or spectrum_changed or stale_input)
+                and not self._output_predates_raw(self.config.massdatfile, raw_reference)):
             self.unidec_imports(everything=True)
             self.pick_peaks()
 
@@ -408,7 +440,7 @@ class UniDec(UniDecEngine):
 
 
     def run_unidec(self, silent=False, efficiency=False):
-        """Run the native UniDec executable and import its output on success.
+        """Run the native UniDec executable and import complete outputs.
 
         Process the opened spectrum first to check preprocessing separately.
         The engine attempts preprocessing if ``config.procflag`` is clear.
@@ -420,8 +452,8 @@ class UniDec(UniDecEngine):
         Returns
         -------
         int
-            Zero on success or a nonzero validation or execution status.
-            Check ``last_run_diagnostic`` for diagnostic text when available.
+            Zero on success, 51 when an all-zero spectrum wrote blank outputs,
+            or another nonzero status on failure. Check ``last_run_diagnostic`` for details.
 
         Raises
         ------
@@ -464,7 +496,7 @@ class UniDec(UniDecEngine):
         self.data.mzgrid = np.array([])
         tstart = time.perf_counter()
 
-        out = ud.unidec_call(self.config, silent=silent)
+        out = run_binary.unidec_call(self.config, silent=silent)
         self.last_run_diagnostic = getattr(self.config, "last_native_diagnostic", None)
         self.last_run_stderr = getattr(self.config, "last_native_stderr", "")
 
@@ -472,8 +504,7 @@ class UniDec(UniDecEngine):
         self.config.runtime = (tend - tstart)
         if not silent:
             print("unidec run %.2gs" % self.config.runtime)
-        # Import Results if Successful
-        if out == 0:
+        if out in (0, run_binary.UNIDEC_EXIT_NO_SIGNAL):
             self.unidec_imports(efficiency)
             if not silent:
                 print("File Name: ", self.config.filename, "R Squared: ", self.config.error)
@@ -599,7 +630,7 @@ class UniDec(UniDecEngine):
         else:
             if self.config.massdatnormtop == 0:
                 self.config.massdatnormtop = np.amax(self.data.massdat[:, 1])
-            norm = np.amax(peaks[:, 1]) / self.config.massdatnormtop
+            norm = ud.safedivide1(np.amax(peaks[:, 1]), self.config.massdatnormtop)
 
         if norm == 0:
             norm = 1
@@ -607,7 +638,7 @@ class UniDec(UniDecEngine):
 
         peaks[:, 1] = peaks[:, 1] / norm
         self.data.massdat[:, 1] = self.data.massdat[:, 1] / norm
-        self.config.massdatnorm = self.config.massdatnormtop / np.amax(peaks[:, 1])
+        self.config.massdatnorm = ud.safedivide1(self.config.massdatnormtop, np.amax(peaks[:, 1]))
 
         self.pks = peakstructure.Peaks()
         self.pks.add_peaks(peaks, massbins=self.config.massbins)
@@ -639,14 +670,18 @@ class UniDec(UniDecEngine):
 
     def convolve_peaks(self):
         """
-        Convolve Peaks with Peak Shape
-        :return: None
+        Convolve peaks with the peak shape and return the individual spectra.
+        Return None when native convolution fails.
         """
         if self.config.cdmsflag == 1:
             convdata = ud.makeconvspecies(self.data.data2, self.pks, self.config)
         else:
             # TODO: There's no reason this shouldn't work for CD-MS data, but we'd need to include a write to _grid.bin
-            ud.unidec_call(self.config, conv=True)
+            status = run_binary.unidec_call(self.config, conv=True)
+            if status != 0:
+                self.pks.convolved = False
+                print("UniDec peak convolution failed with exit code", status)
+                return None
 
             convdata = np.fromfile(self.config.output_file("conv.bin"), dtype=self.config.dtype)
             xlen = len(self.data.data2)
@@ -753,7 +788,7 @@ class UniDec(UniDecEngine):
 
         Calculates the charge offset for each (mass,charge) point, creates a new axis of regularly spaced charge
         offsets (oaxis), and the interpolates a new grid of (mass, offset) from oaxis, which is output as outgrid.
-        :return: oxais, outgrid: offset axis (N) and offset grid (M x N)
+        :return: offset axis (N) and flattened offset grid in mass-major order
         """
         mgrid, zgrid = np.meshgrid(self.data.massdat[:, 0], np.array(self.data.ztab), indexing="ij")
         ogrid = ud.get_z_offset(mgrid, zgrid)
@@ -865,6 +900,9 @@ class UniDec(UniDecEngine):
 
             header = "Mass MassStdGuess AvgCharge StdDevCharge Height Area MassCentroid " \
                      "MassFWHM MassErrorBetweenZ DScore"
+            if e == "PostFit":
+                header = "Mass MassStdGuess AvgCharge StdDevCharge HeightFraction FitFWHM FitAreaFraction " \
+                         "MassCentroid MassFWHM MassErrorReplicate DScore"
             outfile = self.config.output_file("peakparam.dat")
             ud.dataexport(self.peakparams, outfile, header)
             if not silent:
@@ -980,54 +1018,44 @@ class UniDec(UniDecEngine):
             Archive and file I/O errors can propagate.
         """
         print("Loading Zip File:", load_path)
-        # Set up extensions
-        extension = "_rawdata."
-        # In zip file, search for correct files
-        zipf = zipfile.ZipFile(load_path)
-        msfile = None
-        for file_path in zipf.namelist():
-            if os.path.basename(file_path) == "rawdata.npz":
-                msfile = file_path
-                break
-            if fnmatch.fnmatch(file_path, '*' + extension + "*"):
-                msfile = file_path
+        suffix = "_rawdata.txt"
+        with zipfile.ZipFile(load_path) as zipf:
+            msfile = None
+            members = zipf.namelist()
+            for file_path in members:
+                if os.path.basename(file_path) == "rawdata.npz":
+                    msfile = file_path
+                    break
+                if file_path.endswith(suffix):
+                    msfile = file_path
+            if msfile is None:
+                print("Broken Save File. Unable to find _rawdata")
+                return False
 
-        # Set file and extension
-        header = None
-        short_cache = msfile is not None and os.path.basename(msfile) == "rawdata.npz"
-        cached_data = None
-        if short_cache:
-            with np.load(io.BytesIO(zipf.read(msfile)), allow_pickle=False) as cache:
-                cached_data = np.asarray(cache["data"])
-                original_file = str(cache["original_file"])
-            header = os.path.splitext(os.path.basename(original_file))[0]
-        elif msfile is not None:
-            header = msfile[:-10]
-        else:
-            print("Broken Save File. Unable to find _rawdata")
-            return False
+            short_cache = os.path.basename(msfile) == "rawdata.npz"
+            if short_cache:
+                with np.load(io.BytesIO(zipf.read(msfile)), allow_pickle=False) as cache:
+                    cached_data = np.asarray(cache["data"])
+                    original_file = str(cache["original_file"])
+                basename = os.path.splitext(os.path.basename(original_file))[0]
+            else:
+                basename = os.path.basename(msfile).removesuffix(suffix)
 
-        # Get directory, filename, and header
-        self.config.dirname = os.path.split(load_path)[0]
-        basename = header.rsplit(sep="_", maxsplit=1)[0]
-        print("Header:", basename, "Directory:", self.config.dirname)
-
-        # Setup default file names, unidecfile directory, and extract there
-        dirnew = os.path.join(self.config.dirname, basename + "_unidecfiles")
-        flag = os.path.isdir(dirnew)
-        if not flag:
-            os.mkdir(dirnew)
-        zipf.extractall(dirnew)
+            self.config.dirname = os.path.split(load_path)[0]
+            dirnew = os.path.join(self.config.dirname, basename + "_unidecfiles")
+            os.makedirs(dirnew, exist_ok=True)
+            # Restore the raw snapshot before the processed files that belong to it.
+            zipf.extract(msfile, dirnew)
+            zipf.extractall(dirnew, (name for name in members if name != msfile))
 
         # Copy data file from unidecfiles to directory above it
-        file_name = os.path.join(dirnew, basename + extension + "txt")
         filename2 = basename + ".txt"
         load_path = os.path.join(self.config.dirname, filename2)
-        print("Data file:", file_name, load_path)
+        print("Restored data file:", load_path)
         if short_cache:
             np.savetxt(load_path, cached_data)
         else:
-            shutil.copy(file_name, load_path)
+            shutil.copy(os.path.join(dirnew, msfile), load_path)
 
         # Open File
         self.open_file(filename2, self.config.dirname)
@@ -1608,38 +1636,5 @@ class UniDec(UniDecEngine):
         return newdata, isodists
 
 
-# Optional Run
 if __name__ == "__main__":
-    print("Running unidec Command Line")
-    eng = UniDec()
-
-    filename = "BSA.txt"
-    path = "bin/Example Data"
-    # files=["150611_ND_AmtB_05_100.txt"]
-    # files = ["0.txt"]  # ,"250313_AQPZ_POPC_100_imraw.txt"]
-    # files=["Traptavidin_20mer+B4F_new_40Colli.txt"]
-    # eng.read_hdf5()
-    # eng.config.mzbins = 1
-    # eng.config.psfun=2
-    # eng.config.peakwindow=2000.
-    # eng.process_data()
-    # eng.run_unidec(silent=False)
-    test1 = os.path.join(path, filename)
-    # test = "C:\\Python\\UniDec3\\TestSpectra\\test_imms.raw"
-    # test1 = "C:\\Users\\MartyLabsOfficePC\\OneDrive - University of Arizona\\Desktop\\20230816_Myoglobin 0666 ugmL 01.wiff"
-    # test1 = "C:\\Data\\Volker noisy protein spectra\\Protein+cov-binder_#212#141.txt"
-    dat = eng.open_file(test1, refresh=True)
-    eng.run_unidec()
-    exit()
-
-
-    newdat, isodists = eng.remove_isodists(dat)
-    import matplotlib.pyplot as plt
-    import isodec.plots as plots
-    plt.plot(dat[:, 0], dat[:, 1], label="Original")
-    plt.plot(newdat[:, 0], newdat[:, 1], label="No Isodists")
-    plots.cplot(isodists)
-    plt.ylim(0, np.amax(newdat[:, 1]))
-    plt.show()
-
-    exit()
+    UniDec()

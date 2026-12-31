@@ -10,12 +10,11 @@ from unidec.modules.hdf5_tools import get_dataset, replace_dataset
 
 def ofile_reader(path):
     oligos = []
-    for line in open(path):
-        if len(line) > 1:
-            a = np.array(line.split())
-            string = " ".join(a[4:])
-            oarray = np.array([a[0], a[1], a[2], a[3], string])
-            oligos.append(oarray)
+    with open(path) as stream:
+        for line in stream:
+            fields = line.split()
+            if fields:
+                oligos.append(fields[:4] + [" ".join(fields[4:])])
     return np.array(oligos)
 
 
@@ -34,6 +33,7 @@ class OligomerContainer:
             self.oligomasslist, self.oligonames = ud.make_all_matches(oligomerlist)
         else:
             self.oligomasslist, self.oligonames = ud.make_isolated_match(oligomerlist)
+        self.oligonames = np.asarray(self.oligonames, dtype=int).reshape(len(self.oligomasslist), len(oligomerlist))
         if minsites is not None:
             sums = np.sum(self.oligonames, axis=1)
             b1 = sums >= minsites
@@ -72,6 +72,18 @@ class DataContainer:
     Arrays start empty and stages can replace them.
     """
 
+    _HDF5_FIELDS = {
+        "ms_data": {
+            "rawdata": "raw_data_ms", "fitdat": "fit_data", "data2": "processed_data", "fwhmlist": "fwhm",
+            "massdat": "mass_data", "mzgrid": "mz_grid", "massgrid": "mass_grid", "ztab": "charges",
+            "baseline": "baseline",
+        },
+        "imms_data": {
+            "rawdata3": "raw_data_imms", "fitdat2d": "fit_data_2d", "data3": "processed_data_2d",
+            "massccs": "mass_ccs_grid", "ccsz": "ccs_charge_grid", "ccsdata": "ccs_data",
+        },
+    }
+
     def __init__(self):
         """
         Initialize DataContainer with empty arrays.
@@ -96,46 +108,18 @@ class DataContainer:
         self.tscore = 0
 
     def write_hdf5(self, file_name):
-        hdf = h5py.File(file_name, "a")
-        config_group = hdf.require_group("ms_data")
-        immsdata = hdf.require_group("imms_data")
-        replace_dataset(config_group, "raw_data_ms", data=self.rawdata)
-        replace_dataset(immsdata, "raw_data_imms", data=self.rawdata3)
-        replace_dataset(config_group, "fit_data", data=self.fitdat)
-        replace_dataset(immsdata, "fit_data_2d", data=self.fitdat2d)
-        replace_dataset(config_group, "processed_data", data=self.data2)
-        replace_dataset(config_group, "fwhm", data=self.fwhmlist)
-        replace_dataset(immsdata, "processed_data_2d", data=self.data3)
-        replace_dataset(config_group, "mass_data", data=self.massdat)
-        replace_dataset(config_group, "mz_grid", data=self.mzgrid)
-        replace_dataset(config_group, "mass_grid", data=self.massgrid)
-        replace_dataset(config_group, "charges", data=self.ztab)
-        replace_dataset(immsdata, "mass_ccs_grid", data=self.massccs)
-        replace_dataset(immsdata, "ccs_charge_grid", data=self.ccsz)
-        replace_dataset(immsdata, "ccs_data", data=self.ccsdata)
-        replace_dataset(config_group, "baseline", data=self.baseline)
-        hdf.close()
+        with h5py.File(file_name, "a") as hdf:
+            for name, fields in self._HDF5_FIELDS.items():
+                group = hdf.require_group(name)
+                for field, dataset in fields.items():
+                    replace_dataset(group, dataset, data=getattr(self, field))
 
     def read_hdf5(self, file_name):
-        hdf = h5py.File(file_name)
-        config_group = hdf.get("ms_data")
-        immsdata = hdf.get("imms_data")
-        self.rawdata = config_group.get("raw_data_ms")
-        self.rawdata3 = immsdata.get("raw_data_imms")
-        self.fitdat = config_group.get("fit_data")
-        self.fitdat2d = immsdata.get("fit_data_2d")
-        self.data2 = config_group.get("processed_data")
-        self.fwhmlist = get_dataset(config_group, "fwhm")
-        self.data3 = immsdata.get("processed_data_2d")
-        self.massdat = config_group.get("mass_data")
-        self.mzgrid = config_group.get("mz_grid")
-        self.massgrid = config_group.get("mass_grid")
-        self.ztab = config_group.get("charges")
-        self.massccs = immsdata.get("mass_ccs_grid")
-        self.ccsz = immsdata.get("ccs_charge_grid")
-        self.ccsdata = immsdata.get("ccs_data")
-        self.baseline = config_group.get("baseline")
-        hdf.close()
+        with h5py.File(file_name, "r") as hdf:
+            for name, fields in self._HDF5_FIELDS.items():
+                group = hdf.get(name)
+                for field, dataset in fields.items():
+                    setattr(self, field, get_dataset(group, dataset))
 
 
 class Chromatogram:
@@ -144,6 +128,7 @@ class Chromatogram:
         self.decondat = np.array([])
         self.ccsdat = np.array([])
         self.label = ""
+        self.auto_label = None
         self.color = "#000000"
         self.index = 0
         self.mzrange = [-1, -1]
@@ -162,7 +147,7 @@ class Chromatogram:
         out = [self.label, str(self.color), str(self.index), str(self.mzrange[0]), str(self.mzrange[1]),
                str(self.zrange[0]), str(self.zrange[1]), str(self.sum), str(self.ht), str(self.sarray[0])
             , str(self.sarray[1]), str(self.sarray[2]), str(self.sarray[3]), str(self.massrange[0]),
-               str(self.massrange[1]), str(self.massmode)]
+               str(self.massrange[1]), str(self.massmode), str(self.label == self.auto_label)]
         return out
 
 
@@ -184,8 +169,9 @@ class ChromatogramContainer:
                 label += "m/z: " + str(round(mzrange[0])) + "-" + str(round(mzrange[1]))
             if zrange is not None:
                 label += " z: " + str(round(zrange[0])) + "-" + str(round(zrange[1]))
-            if sarray is not None:
+            if sarray is not None and len(sarray) >= 4:
                 label += "Swoop m/z: " + str(round(sarray[0])) + " z: " + str(round(sarray[1]))
+            chrom.auto_label = label
 
         chrom.label = label
 
@@ -207,7 +193,7 @@ class ChromatogramContainer:
             chrom.massrange = massrange
             chrom.massmode = True
 
-        if sarray is not None and len(sarray) >= 2 and sarray[0] != -1 and sarray[1] != -1:
+        if sarray is not None and len(sarray) >= 4 and sarray[0] != -1 and sarray[1] != -1:
             chrom.sarray = sarray
             chrom.swoopmode = True
             chrom.massmode = False
@@ -218,11 +204,10 @@ class ChromatogramContainer:
             chrom.massmode = True
 
         # If label already exists, replace it
-        if label in [x.label for x in self.chromatograms]:
-            for i, x in enumerate(self.chromatograms):
-                if x.label == label:
-                    self.chromatograms[i] = chrom
-                    break
+        for i, existing in enumerate(self.chromatograms):
+            if existing.label == label:
+                self.chromatograms[i] = chrom
+                break
         else:
             # Add it if new
             if type(self.chromatograms) is np.ndarray:

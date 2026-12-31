@@ -5,7 +5,7 @@ import wx.grid
 #import matplotlib.cm as cm
 import matplotlib as mpl
 from matplotlib.colors import Normalize
-import unidec.tools as ud
+from unidec.modules.plotting.color_utils import get_luminance
 from copy import deepcopy
 from unidec import engine
 
@@ -52,12 +52,10 @@ def score_plots(eng):
             plt.title(
                 "Uniqueness : " + str(round(p.uscore * 100, 2)) + "\nFWHM: " + str(round(p.fscore * 100, 2))
             )
-            if True:
-                try:
-                    x = x - np.amin(x)
-                    x = x / np.amax(x)
-                except:
-                    pass
+            if x.size:
+                x = x - np.amin(x)
+                span = np.amax(x)
+                x = np.divide(x, span, out=np.zeros_like(x, dtype=float), where=span > 0)
             plt.plot(x, y)  # , color="k")
             plt.plot(x, zvals, color="k")
 
@@ -101,7 +99,7 @@ def score_plots2(eng, save=False):
     for k, p in enumerate(eng.pks.peaks):
         text = str(int(round(p.dscore * 100)))
         color = colormap(norm(p.dscore))
-        lum = ud.get_luminance(color)
+        lum = get_luminance(color)
         if lum > luminance_cutoff / 255.:
             #print(p.mass, lum, color)
             color = np.array(color) * 0.8
@@ -127,6 +125,7 @@ class ScoreListCtrl(wx.grid.Grid):
     def __init__(self, parent, id_value, pos=wx.DefaultPosition, size=wx.DefaultSize):  # , style=wx.LC_REPORT):
         wx.grid.Grid.__init__(self, parent, id_value, pos, size)  # , style=style)
         self.parent = parent
+        self.CreateGrid(1, 8)
         self.Bind(wx.EVT_KEY_DOWN, self.OnKey)
 
     def OnKey(self, event):
@@ -137,13 +136,16 @@ class ScoreListCtrl(wx.grid.Grid):
     def populate(self, pks):
         self.ClearGrid()
 
-        l = len(pks.peaks)
+        rows = len(pks.peaks) + 1
+        current_rows = self.GetNumberRows()
+        if current_rows < rows:
+            self.AppendRows(rows - current_rows)
+        elif current_rows > rows:
+            self.DeleteRows(rows, current_rows - rows)
 
         collabels = ["Mass", "Intensity", "DScore", "Uniqueness/Fit", "Peak Shape",
                      "Charge Dist.", "FWHM Penalties", "Limited Score (DScore without CSScore)"]
 
-        cl = len(collabels)
-        self.CreateGrid(l + 1, cl)
         w = 120
         for i, c in enumerate(collabels):
             self.SetCellValue(0, i, c)
@@ -174,7 +176,7 @@ class ScoreListCtrl(wx.grid.Grid):
                                   alpha=255)
 
                 self.SetCellBackgroundColour(i, cindex, color)
-                luminance = ud.get_luminance(color, type=2)
+                luminance = get_luminance(color, type=2)
                 if luminance < luminance_cutoff:
                     self.SetCellTextColour(i, cindex, white_text)
                 else:
@@ -189,16 +191,15 @@ class ScoreListCtrl(wx.grid.Grid):
         """Copies the current range of select cells to clipboard.
         """
         # Get number of copy rows and cols
-        if self.GetSelectionBlockTopLeft() == []:
+        blocks = self.GetSelectionBlockTopLeft()
+        if not len(blocks):
             rowstart = self.GetGridCursorRow()
             colstart = self.GetGridCursorCol()
             rowend = rowstart
             colend = colstart
         else:
-            rowstart = self.GetSelectionBlockTopLeft()[0][0]
-            colstart = self.GetSelectionBlockTopLeft()[0][1]
-            rowend = self.GetSelectionBlockBottomRight()[0][0]
-            colend = self.GetSelectionBlockBottomRight()[0][1]
+            rowstart, colstart = blocks[0]
+            rowend, colend = self.GetSelectionBlockBottomRight()[0]
 
         self.crows = rowend - rowstart + 1
         self.ccols = colend - colstart + 1

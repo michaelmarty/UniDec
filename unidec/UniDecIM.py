@@ -13,11 +13,14 @@ import unidec.modules.IM_functions as IM_func
 import unidec.modules.IM_windows as IM_wind
 from unidec.modules import IM_mainwindow
 import unidec.tools as ud
+from unidec.modules import run_binary
 from unidec.modules.unidec_parameters import IM_MZ_BINS, IM_TWAVE_GAS_MASS
 
 
 class UniDecIMApp(UniDecMSApp):
     """Presenter for the dedicated UniDec IM-MS workflow."""
+
+    dev_startup_name = "UniDecIM"
 
     def init(self, *args, **kwargs):
         self.eng = IMEng.UniDecIM(ignore_args=True)
@@ -226,7 +229,7 @@ class UniDecIMApp(UniDecMSApp):
             return
         dlg = IM_wind.IMTools(self.view)
         dlg.initialize_interface(self.eng.data.data3, self.eng.config)
-        if dlg.ShowModal() == 0:
+        if dlg.ShowModal() == wx.ID_OK:
             self.import_config(None)
         else:
             self.export_config()
@@ -238,7 +241,7 @@ class UniDecIMApp(UniDecMSApp):
         self.eng.config.zout = -1
         try:
             self.export_config(self.eng.config.confname)
-            ud.unidec_call(self.eng.config)
+            run_binary.unidec_call(self.eng.config)
             dlg = IM_wind.IMToolExtract(self.view)
             dlg.initialize_interface(
                 self.eng.data.massdat,

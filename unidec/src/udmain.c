@@ -15,6 +15,7 @@
 //
 
 #include "udmain.h"
+#include "udfastmath.h"
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -141,7 +142,8 @@ DeconSetup SetupDeconvolution(const Config config, const Input inp, Decon *decon
 		intra->smoothing_scratch = malloc((size_t)intra->ln * sizeof(float));
 	}
 	if (config.psig >= 1) {
-		intra->smoothing_sums = malloc((size_t)config.numz * sizeof(float));
+		const int blocks = point_smoothing_block_count(config.lengthmz, abs((int)config.psig));
+		intra->smoothing_sums = malloc((size_t)blocks * config.numz * sizeof(double));
 	}
 	if (config.zsig >= 0 && config.msig >= 0 && intra->numclose > 1) {
 		intra->log_blur = malloc((size_t)intra->ln * sizeof(float));
@@ -272,7 +274,7 @@ void RunIteration(const Config *config, Decon *decon, IntraDecon * intra, const 
 	if (config->beta > 0 && iterations > 0)
 	{
 		const double start = timings != NULL ? IterationWallTime() : 0;
-		softargmax(decon->blur, config->lengthmz, config->numz, config->beta/intra->betafactor);
+		softargmax_portable(decon->blur, config->lengthmz, config->numz, config->beta/intra->betafactor);
 		if (timings != NULL) { timings->softmax += IterationWallTime() - start; }
 		//printf("Beta %f\n", beta);
 		// softmax_peakwidth(config, decon, decon.blur, barr, config.beta/betafactor);
@@ -282,7 +284,7 @@ void RunIteration(const Config *config, Decon *decon, IntraDecon * intra, const 
 	if (config->psig >= 1 && iterations > 0)
 	{
 		const double start = timings != NULL ? IterationWallTime() : 0;
-		point_smoothing_to_scratch(decon->blur, intra->smoothing_scratch, intra->smoothing_sums, intra->barr,
+		point_smoothing_blocks(decon->blur, intra->smoothing_scratch, intra->smoothing_sums, intra->barr,
 			config->lengthmz, config->numz, abs((int)config->psig));
 		// Reuse the previous grid as scratch for the next operation.
 		float *previous_blur = decon->blur;
@@ -569,12 +571,28 @@ Decon MainDeconvolution(const Config config, const Input inp, const int silent)
 
 
 
+int check_1d_smoothing(const Config *config) {
+	if (config->netflag != 1 && config->zsig == 0 && config->msig == 0) {
+		UD_EPRINTF("Charge and mass smoothing cannot both be zero. Set at least one to a nonzero value.\n");
+		return UNIDEC_EXIT_NO_SMOOTHING;
+	}
+	return 0;
+}
+
 int run_unidec_core(Config config, Input inp, Decon *decon, const int verbose) {
+	const int status = check_1d_smoothing(&config);
+	if (status != 0) { return status; }
 	// Setup the inputs
 	SetupInputs(config, &inp, verbose);
 
 	//Run the main Deconvolution
+	// Treat subnormals the same way on every platform, then restore the caller's mode.
+	const uint64_t fp_mode = ud_get_fp_mode();
+	#pragma omp parallel
+	ud_set_fp_mode(ud_flush_subnormals(fp_mode));
 	*decon = MainDeconvolution(config, inp, config.silent);
+	#pragma omp parallel
+	ud_set_fp_mode(fp_mode);
 
 	// SetupInputs() allocated mtab and barr in this function's copy of inp,
 	// which the caller never sees. Decon keeps no pointer to them, so free
@@ -588,6 +606,8 @@ int run_unidec_core(Config config, Input inp, Decon *decon, const int verbose) {
 
 
 int run_unidec(int argc, char *argv[], Config config) {
+	const int status = check_1d_smoothing(&config);
+	if (status != 0) { return status; }
 	//Initialize
 	clock_t starttime;
 	starttime = clock();
@@ -606,6 +626,7 @@ int run_unidec(int argc, char *argv[], Config config) {
 	// File Inputs
 	Input inp = InitInputs();
 	ReadInputs(&config, &inp);
+	const int no_signal = config.active_index == -2 && IsAllZero(inp.dataInt, config.lengthmz);
 
 	if (verbose == 1) { UD_PRINTF("Read Inputs\n"); }
 
@@ -616,21 +637,26 @@ int run_unidec(int argc, char *argv[], Config config) {
 	run_unidec_core(config, inp, &decon, verbose);
 
 	//Write Everything
-	WriteDecon(config, &decon, &inp);
-	if (verbose == 1) { UD_PRINTF("Write Done\n"); }
+	const int wrote_decon = WriteDecon(config, &decon, &inp);
+	if (wrote_decon && verbose == 1) { UD_PRINTF("Write Done\n"); }
 
 	clock_t end = clock();
 	float totaltime = (float)(end - starttime) / CLOCKS_PER_SEC;
-	WriteGlobalOutputs(config, decon, totaltime);
+	const int wrote_outputs = wrote_decon && WriteGlobalOutputs(config, decon, totaltime);
 
 	//Free memory
 	FreeInputs(inp);
 	FreeDecon(decon);
-	if (owns_hdf5_file) { mh5closefile(config.file_id); }
+	const int closed = !owns_hdf5_file || mh5closefile(config.file_id);
+	if (!wrote_outputs || !closed) { return 1; }
 
 	//printf("Error in the Fit: %f\n", decon.error);
 
 	//Final Check that iterations worked and a reporter of the time consumed
 	if (config.silent == 0) { UD_PRINTF("Finished with %d iterations in %f seconds!\n\n", decon.iterations, totaltime); }
+	if (no_signal) {
+		UD_EPRINTF("Input intensities are all zero. Wrote blank spectrum outputs.\n");
+		return UNIDEC_EXIT_NO_SIGNAL;
+	}
 	return 0;
 }

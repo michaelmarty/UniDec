@@ -3,10 +3,10 @@ import wx.lib.agw.foldpanelbar as fpb
 from unidec.modules.gui_elements.fold_panels import add_section_content, caption_style
 import os
 import unidec.tools as ud
+from unidec.modules import denoiser
 import numpy as np
 import time
 import wx.lib.scrolledpanel as scrolled
-from unidec.modules.gui_elements.PlotControlsPanel import PlotControlsPanel
 from unidec.modules.gui_elements.parameter_controls import (
     NumericParameterCtrl, add_checkbox_control, add_choice_control, add_colormap_controls, add_dropdown_control,
     add_numeric_control, apply_adduct_polarity, save_parameter_controls,
@@ -45,11 +45,11 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
                 self.ud_bmp = wx.ArtProvider.GetBitmap(wx.ART_HELP_SETTINGS, wx.ART_TOOLBAR, tsize)
                 print(ex)
         except Exception as ex:
-            self.open_bmp = None
-            self.next_bmp = None
-            self.report_bmp = None
-            self.A_bmp = None
-            self.ud_bmp = None
+            self.open_bmp = wx.NullBitmap
+            self.next_bmp = wx.NullBitmap
+            self.report_bmp = wx.NullBitmap
+            self.A_bmp = wx.NullBitmap
+            self.ud_bmp = wx.NullBitmap
             print(ex)
 
         # ..........................
@@ -132,6 +132,14 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             self.imflag = 1
         else:
             self.imflag = 0
+
+        # The UniDecPrep denoiser checkbox appears only when the denoiser is installed (UNIDEC_PREP_DIR).
+        if self.config.imflag == 0 and denoiser.available():
+            self.ctldenoiseflag = add_checkbox_control(self.controls, panel1, "denoiseflag",
+                                                       "UniDecPrep Denoise (Experimental)")
+            self.parent.Bind(wx.EVT_CHECKBOX, self.update_denoise_controls, self.ctldenoiseflag)
+            sizercontrol1.Add(self.ctldenoiseflag, (i, 0), span=(1, 2), flag=wx.ALIGN_CENTER_VERTICAL)
+            i += 1
 
         self.ctlbackcheck = wx.CheckBox(panel1, label="Use Background Subtraction", style=wx.CHK_3STATE)
         self.parent.Bind(wx.EVT_CHECKBOX, self.on_backcheck, self.ctlbackcheck)
@@ -232,6 +240,13 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             self.ctlconvertflag.SetValue(True)
             gbox1b.Add(self.ctlconvertflag, (i, 0), span=(1, 2))
             i += 1
+
+        # Data processing controls that the UniDecPrep denoiser skips; grayed out while it is checked.
+        self.denoise_skipped_controls = [
+            getattr(self, name) for name in (
+                "ctlbackcheck", "ctlsmooth", "subtypectl", "ctlbuff", "ctlaccelvolt", "ctlintthresh",
+                "ctldatareductionpercent", "ctldatanorm", "ctlsmashflag", "ctlbinsize", "ctlbintype")
+            if hasattr(self, name)]
 
         panel1b.SetSizer(gbox1b)
         gbox1b.Fit(panel1b)
@@ -770,6 +785,8 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         self.update_flag = False
         if self.config.batchflag == 0:
 
+            if self.config.imflag == 0 and self.config.linflag not in range(self.ctlbintype.GetCount()):
+                self.config.linflag = 2
             if self.config.imflag == 1:
                 self.update_calibration_fields()
             for control in self.controls:
@@ -828,6 +845,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         except Exception as e:
             print("Error updating quick controls", e)
         # print("5: %.2gs" % (time.perf_counter() - tstart))
+        self.update_denoise_controls()
         self.Thaw()
 
     def export_gui_to_config(self, e=None):
@@ -954,6 +972,12 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             self.pres.on_smash_window(e)
             if len(self.config.smashlist) < 1:
                 self.ctlsmashflag.SetValue(False)
+
+    def update_denoise_controls(self, e=None):
+        """Grays out the data processing controls that the UniDecPrep denoiser skips while it is checked."""
+        denoising = hasattr(self, "ctldenoiseflag") and self.ctldenoiseflag.GetValue()
+        for control in self.denoise_skipped_controls:
+            control.Enable(not denoising)
 
     def on_mass_list(self, e):
         """
@@ -1191,7 +1215,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
                 try:
                     value = float(self.ctlbeta.GetValue())
                 except:
-                    valu = -1
+                    value = -1
                 if value == self.betasettings[0]:
                     self.ctlbselect.SetSelection(0)
                 elif value == self.betasettings[1]:

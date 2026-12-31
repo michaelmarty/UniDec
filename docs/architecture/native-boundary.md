@@ -1,6 +1,6 @@
 # Python-to-native boundary
 
-The normal Python engines launch the UniDec executable using an argument list. Conventional MS, IM-MS, and native CD-MS use `unidec.tools.unidec_call`. It passes an absolute text configuration path, sets the subprocess working directory to the configuration directory, and captures a diagnostic and numeric exit status. MetaUniDec and UniChrom call the same executable with an HDF5 project path and, where needed, a stage argument.
+The normal Python engines launch the UniDec executable using an argument list. Conventional MS, IM-MS, and native CD-MS use `unidec.modules.run_binary.unidec_call`. It passes an absolute text configuration path, sets the subprocess working directory to the configuration directory, and captures a diagnostic and numeric exit status. MetaUniDec and UniChrom call the same executable with an HDF5 project path and, where needed, a stage argument.
 
 ## Configuration and inputs
 

@@ -1,17 +1,24 @@
+from base64 import b64decode
 from contextlib import redirect_stdout
 from io import StringIO
 import tempfile
 import unittest
 import os
 from pathlib import Path
+import runpy
+import sys
 from unittest.mock import patch
 
 import h5py
+from lxml import html
 import numpy as np
 
 from unidec.engine import UniDec
+from unidec.metaunidec.mudeng import MetaUniDec
 from unidec.modules.IMEng import UniDecIM
 from unidec.modules import unidecstructure
+from unidec.modules.plotting.plot1d import Plot1dBase
+from unidec.modules.plotting.plot2d import Plot2dBase
 from unidec.modules.unidecstructure import DataContainer, UniDecConfig
 
 
@@ -19,14 +26,18 @@ class TestUniDecSystemPaths(unittest.TestCase):
     def test_executable_search_order_and_platform_defaults(self):
         package_dir = str(Path(unidecstructure.__file__).resolve().parents[1])
         platforms = (
-            ("Windows", "unidec.exe", "h5repack.exe", 'start "" ', os.path.dirname(package_dir)),
-            ("Darwin", "unidecmac", "h5repack", "open ", "/Applications/GUniDecMac.app/Contents/MacOS"),
-            ("Linux", "unideclinux", "h5repack", "gnome-open ", os.path.dirname(package_dir)),
+            ("Windows", "unidec.exe", 'start "" ', os.path.dirname(package_dir)),
+            ("Darwin", "unidecmac", "open ", "/Applications/GUniDecMac.app/Contents/MacOS"),
+            ("Linux", "unideclinux", "gnome-open ", os.path.dirname(package_dir)),
         )
-        for system, executable, repacker, open_command, last_dir in platforms:
+        # Without an engine, the presets still come from the package and the run uses PATH.
+        self.addCleanup(setattr, UniDecConfig, "_missing_engine_reported", UniDecConfig._missing_engine_reported)
+        for system, executable, open_command, last_dir in platforms:
+            UniDecConfig._missing_engine_reported = False
             directories = (os.path.join(package_dir, "bin"), package_dir, last_dir)
             candidates = [os.path.join(directory, executable) for directory in directories]
             for index, directory in enumerate((*directories, "")):
+                resources = directory or directories[0]
                 with self.subTest(system=system, directory=directory):
                     config = UniDecConfig()
                     config.system = system
@@ -35,26 +46,36 @@ class TestUniDecSystemPaths(unittest.TestCase):
                     with patch.dict(os.environ, {"MASSLYNX_RAW_DLL": "configured.dll"}):
                         with patch.object(os.path, "isfile", side_effect=existing.__contains__) as isfile:
                             with redirect_stdout(output):
-                                config.initialize_system_paths()
+                                with patch.object(unidecstructure.shutil, "which", return_value=None):
+                                    config.initialize_system_paths()
+                    checked = [call.args[0] for call in isfile.call_args_list]
 
-                    self.assertEqual([call.args[0] for call in isfile.call_args_list], candidates[:index + 1])
-                    self.assertEqual(config.UniDecDir, directory)
-                    self.assertEqual(config.defaultUnidecDir, directory)
+                    self.assertEqual(checked, candidates[:index + 1])
+                    self.assertEqual(config.UniDecDir, resources)
+                    self.assertEqual(config.defaultUnidecDir, resources)
                     self.assertEqual(config.UniDecName, executable)
                     self.assertEqual(config.defaultUnidecName, executable)
                     self.assertEqual(config.UniDecPath, os.path.join(directory, executable))
-                    self.assertEqual(config.h5repackfile, os.path.join(directory, repacker))
                     self.assertEqual(config.opencommand, open_command)
-                    self.assertEqual(config.presetdirCD, os.path.join(directory, "Presets", "CDMS"))
-                    fallback = f"Assuming {executable} is in system path.\n{package_dir}\n" if not directory else ""
-                    self.assertEqual(output.getvalue(), f"{fallback}\nUniDec Path: {config.UniDecPath}\n")
+                    self.assertEqual(config.presetdirCD, os.path.join(resources, "Presets", "CDMS"))
+                    if directory:
+                        self.assertEqual(output.getvalue(), f"\nUniDec Path: {config.UniDecPath}\n")
+                        continue
+                    fix = "Reinstall UniDec" if system == "Windows" else "Run build_native.sh"
+                    self.assertIn(f"The UniDec engine ({executable}) was not found. {fix}", output.getvalue())
+                    for found in (None, "/usr/local/bin/" + executable):  # Said once; never when PATH has it.
+                        with patch.object(os.path, "isfile", return_value=False), \
+                                patch.object(unidecstructure.shutil, "which", return_value=found), \
+                                redirect_stdout(StringIO()) as output:
+                            config.initialize_system_paths()
+                        self.assertNotIn("was not found", output.getvalue())
+                        UniDecConfig._missing_engine_reported = False
 
     def test_windows_dll_discovery_and_existing_override(self):
         package_dir = str(Path(unidecstructure.__file__).resolve().parents[1])
         directory = os.path.join(package_dir, "bin")
         for system, selected_dir, dll_exists, override, expected in (
             ("Windows", directory, True, None, os.path.join(directory, "MassLynxRaw.dll")),
-            ("Windows", "", True, None, "MassLynxRaw.dll"),
             ("Windows", directory, False, None, None),
             ("Windows", directory, True, "", ""),
             ("Linux", directory, True, None, None),
@@ -64,9 +85,8 @@ class TestUniDecSystemPaths(unittest.TestCase):
                 config.system = system
                 dll = os.path.join(selected_dir, "MassLynxRaw.dll")
                 existing = {dll} if dll_exists else set()
-                if selected_dir:
-                    executable = "unidec.exe" if system == "Windows" else "unideclinux"
-                    existing.add(os.path.join(selected_dir, executable))
+                executable = "unidec.exe" if system == "Windows" else "unideclinux"
+                existing.add(os.path.join(selected_dir, executable))
                 with patch.dict(os.environ):
                     os.environ.pop("MASSLYNX_RAW_DLL", None)
                     if override is not None:
@@ -124,6 +144,56 @@ class TestUniDecSpectrumInput(unittest.TestCase):
             np.testing.assert_array_equal(engine.data.rawdata, spectrum)
 
 
+class TestUniDecRepeatMassAnalysis(unittest.TestCase):
+    def test_autocorrelation_recovers_first_positive_lag_from_equally_spaced_peaks(self):
+        engine = UniDec(ignore_args=True, silent=True)
+        engine.config.massbins = 1
+        engine.config.peakwindow = 2
+        engine.config.peakthresh = 0.1
+        engine.config.normthresh = 1
+
+        for spacing, use_explicit_data in ((16, False), (12, True)):
+            with self.subTest(spacing=spacing):
+                intensities = np.zeros(97)
+                intensities[8 + spacing * np.arange(4)] = 1
+                spectrum = np.column_stack((np.arange(100, 197), intensities))
+                if use_explicit_data:
+                    lag = engine.autocorrelation(spectrum)
+                else:
+                    engine.data.massdat = spectrum
+                    lag = engine.autocorrelation()
+
+                self.assertEqual(lag, spacing)
+                self.assertEqual(engine.autopeaks.peaks[0].mass, spacing)
+                lags, correlation = engine.data.autocorr.T
+                # Three of the four impulses overlap at the first positive repeat.
+                np.testing.assert_allclose(correlation[np.isin(lags, [0, spacing, 2 * spacing])], [1, 0.75, 0.5])
+
+    def test_kendrick_peaks_use_fallback_and_explicit_mass_in_both_centering_modes(self):
+        engine = UniDec(ignore_args=True, silent=True)
+        engine.pks.add_peaks([[10, 4], [14, 3], [18, 2]])
+        engine.config.kendrickmass = 0
+        engine.config.molig = 8
+
+        positive = engine.kendrick_peaks(centermode=1)
+        centered = engine.kendrick_peaks(centermode=0)
+        self.assertEqual(engine.config.kendrickmass, 8)
+        np.testing.assert_allclose(positive, [[10, 0.25], [14, 0.75], [18, 0.25]])
+        np.testing.assert_allclose(centered, [[10, 0.25], [14, -0.25], [18, 0.25]])
+        self.assertEqual([peak.kendricknum for peak in engine.pks.peaks], [1, 2, 2])
+
+        explicit = engine.kendrick_peaks(kmass=4, centermode=1)
+        self.assertEqual(engine.config.kendrickmass, 4)
+        np.testing.assert_allclose(explicit, [[10, 0.5], [14, 0.5], [18, 0.5]])
+
+    def test_kendrick_peaks_return_no_result_without_a_positive_repeat_mass(self):
+        engine = UniDec(ignore_args=True, silent=True)
+        engine.config.molig = 0
+        engine.pks.add_peaks([[10, 4]])
+
+        self.assertIsNone(engine.kendrick_peaks(kmass=0))
+
+
 class TestUniDecMassDefectExport(unittest.TestCase):
     def test_oligomer_fallback_exports_the_projection_and_grid(self):
         engine = UniDec(ignore_args=True, silent=True)
@@ -160,7 +230,140 @@ class TestUniDecMassDefectExport(unittest.TestCase):
             self.assertEqual(list(Path(directory).iterdir()), [])
 
 
+class TestUniDecHtmlReport(unittest.TestCase):
+    def test_html_fragments_can_be_appended_to_a_report(self):
+        from unidec.modules import html_writer as writer
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fragments.html"
+            writer.html_open(path)
+            writer.html_title(None, path)
+            self.assertIn("Report: preview", writer.html_title("preview"))
+            writer.wrap_to_grid([[b"<html><head><title>Head only</title></head></html>",
+                                  "<p>Grid content</p>"]], path)
+            self.assertIn("Preview grid", writer.wrap_to_grid([["<p>Preview grid</p>"]]))
+            writer.to_html_collapsible("literal <text>", canopen=False, outfile=path)
+            writer.to_html_collapsible(b"<p>Byte input</p>", outfile=path, htmltext=True)
+            self.assertIn("Preview collapse", writer.to_html_collapsible("Preview collapse"))
+            self.assertIn("unsortable", writer.array_to_html([["unsortable"]], sortable=False))
+            writer.dict_to_html({"key": "value"}, path)
+            writer.png_to_html(b"sample image bytes", path)
+            self.assertIn("standalone", writer.to_html_paragraph("standalone"))
+            writer.to_html_paragraph("appended", path)
+            writer.html_pagebreak(path)
+            writer.html_close(path)
+            rendered = html.parse(str(path))
+            self.assertIn("UniDec Report: None", rendered.xpath("//title/text()"))
+            self.assertIn("Grid content", rendered.xpath("//p/text()"))
+            self.assertIn("literal <text>", rendered.xpath("//p/text()"))
+            self.assertIn("Byte input", rendered.xpath("//p/text()"))
+            self.assertEqual(rendered.xpath("//td/text()"), ["key", "value"])
+            source, = rendered.xpath("//img/@src")
+            self.assertEqual(b64decode(source.split(",")[1]), b"sample image bytes")
+            self.assertEqual(len(rendered.xpath('//div[@class="pagebreak"]')), 1)
+
+    def test_html_demo_writes_its_report_to_the_requested_path(self):
+        from unidec.modules import html_writer as writer
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "demonstration.html"
+            with patch.object(sys, "argv", ["html_writer", str(path)]), \
+                    patch.object(writer.webbrowser, "open") as open_browser:
+                runpy.run_path(writer.__file__, run_name="__main__")
+            open_browser.assert_called_once_with(str(path))
+            report = html.parse(str(path))
+            self.assertEqual(report.xpath("//table[@class='dataframe']//tbody/tr[1]/td/text()"),
+                             ["0", "1", "2", "3", "4"])
+            self.assertIn("UniDec Parameters", report.xpath("//button/text()"))
+
+    def test_embeds_svg_and_png_in_an_odd_length_plot_list(self):
+        engine = UniDec(ignore_args=True, silent=True)
+        line = Plot1dBase()
+        line.plotrefreshtop([100, 101], [2, 5], title="Input spectrum")
+        line.subplot1.set_gid("input-spectrum")
+        heatmap = Plot2dBase()
+        heatmap.figure.add_subplot().imshow([[1, 2], [3, 4]])
+        heatmap.flag = True
+        last = Plot1dBase()
+        last.plotrefreshtop([200, 210], [1, 4], title="Mass spectrum")
+        last.subplot1.set_gid("mass-spectrum")
+
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "unidec.modules.unidec_enginebase.webbrowser.open_new_tab"
+        ) as open_tab:
+            path = Path(directory, "report.html")
+            engine.gen_html_report(outfile=str(path), plots=[line, heatmap, last], open_in_browser=False)
+            report = html.fromstring(path.read_text(encoding="utf-8"))
+
+        open_tab.assert_not_called()
+        first_row, second_row = report.xpath('//div[@class="grid-container"]/div[@class="row"]')
+        self.assertEqual(len(first_row.xpath('.//svg')), 1)
+        self.assertEqual(len(second_row.xpath('.//svg')), 1)
+        self.assertTrue(first_row.xpath('.//svg//*[@id="input-spectrum"]'))
+        self.assertTrue(second_row.xpath('.//svg//*[@id="mass-spectrum"]'))
+        png_source, = first_row.xpath('.//img/@src')
+        mime, image = png_source.split(",", 1)
+        self.assertEqual(mime, "data:image/png;base64")
+        self.assertTrue(b64decode(image).startswith(b"\x89PNG\r\n\x1a\n"))
+        placeholder, = second_row.xpath('.//p')
+        self.assertFalse(placeholder.text_content().strip())
+        self.assertFalse(second_row.xpath('.//img'))
+
+    def test_meta_report_includes_spectrum_metadata_without_native_diagnostics(self):
+        engine = MetaUniDec()
+        diagnostics = ("beta", "error", "iterations", "psig", "rsquared", "zsig", "mzsig",
+                       "length_mass", "length_mz", "time")
+        for name, energy in (("reference", 10), ("treated", 25)):
+            attrs = dict.fromkeys(diagnostics, 999)
+            attrs.update({"Sample": name, "Collision Energy": energy})
+            engine.data.add_data(np.array([[100.0, 1.0]]), attrs=attrs, export=False)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "meta_report.html")
+            engine.gen_html_report(outfile=str(path), plots=[], open_in_browser=False)
+            report = html.fromstring(path.read_text(encoding="utf-8"))
+
+        table, = report.xpath('//table[@class="dataframe"]')
+        self.assertEqual(table.xpath('./thead/tr/th/text()'), ["Sample", "Collision Energy"])
+        self.assertEqual([row.xpath('./td/text()') for row in table.xpath('./tbody/tr')],
+                         [["reference", "10"], ["treated", "25"]])
+
+
 class TestUniDecConfigSerialization(unittest.TestCase):
+    def test_fixed_mass_axis_bounds_round_trip(self):
+        config = UniDecConfig()
+        for lower, upper in ((-12000, -50000), (12000, -50000), (-12000, 50000)):
+            with self.subTest(lower=lower, upper=upper), tempfile.TemporaryDirectory() as directory:
+                config.masslb, config.massub = lower, upper
+                text_path = Path(directory, "conf.dat")
+                hdf_path = Path(directory, "project.hdf5")
+                config.config_export(str(text_path))
+                config.write_hdf5(str(hdf_path))
+                for path, method in ((text_path, "config_import"), (hdf_path, "read_hdf5")):
+                    restored = UniDecConfig()
+                    getattr(restored, method)(str(path))
+                    self.assertEqual((restored.masslb, restored.massub), (lower, upper))
+                    self.assertEqual(restored.check_badness(), (0, ""))
+        config.validate_parameters({"masslb": -12000, "massub": -50000})
+        with self.assertRaisesRegex(ValueError, "masslb must be less"):
+            config.validate_parameters({"masslb": -50000, "massub": 12000})
+
+    def test_check_badness_rejects_zero_1d_smoothing(self):
+        config = UniDecConfig()
+        config.zzsig = config.msig = 0
+        severity, warning = config.check_badness()
+        self.assertEqual(severity, 1)
+        self.assertIn("Charge and mass smoothing cannot both be zero", warning)
+        for settings in (
+            dict(zzsig=1), dict(msig=-1), dict(imflag=1), dict(cdmsflag=1),
+            dict(cdmsflag=2), dict(netflag=1), dict(filetype=1, chromsig=2),
+        ):
+            with self.subTest(settings=settings):
+                config = UniDecConfig()
+                config.zzsig = config.msig = 0
+                for name, value in settings.items():
+                    setattr(config, name, value)
+                self.assertEqual(config.check_badness()[0], 0)
     def test_snapshot_drives_iteration_lookup_and_string_rendering(self):
         config = UniDecConfig()
         config.psfunz = 2
@@ -496,79 +699,6 @@ class TestUniDecConfigSerialization(unittest.TestCase):
             # Apart from the two native paths, both formats carry the same scalar keys.
             self.assertEqual(text_keys - {"input", "output"}, hdf5_keys)
 
-    def test_snapshot_values_match_written_formats(self):
-        with tempfile.TemporaryDirectory(prefix="unidec-registry-") as directory:
-            root = Path(directory)
-            source = UniDecConfig()
-            for name, value in (self.values | self.workflow_values).items():
-                setattr(source, name, value)
-            source.original_file = "sample.raw"
-            source.minmz = None
-            source.integrateub = None
-            source.idconfig.adductmass = 22.5
-
-            snapshot = source.get_dict()
-            text_path = root / "config.dat"
-            source.config_export(str(text_path))
-            production_text = {
-                line.split(maxsplit=1)[0]: line.split(maxsplit=1)[1]
-                for line in text_path.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            }
-            hdf5_path = root / "config.hdf5"
-            source.write_hdf5(str(hdf5_path))
-            with h5py.File(hdf5_path, "r") as hdf:
-                production_hdf5 = dict(hdf["config"].attrs)
-
-            for key, value in snapshot.items():
-                with self.subTest(key=key):
-                    if value is None:
-                        self.assertNotIn(key, production_text)
-                        self.assertNotIn(key, production_hdf5)
-                        continue
-                    if key not in ("input", "output"):
-                        expected = int(value) if isinstance(value, bool) else value
-                        self.assertEqual(production_text[key], str(expected))
-                        self.assertIn(key, production_hdf5)
-                        if isinstance(value, float):
-                            self.assertAlmostEqual(production_hdf5[key], value, places=12)
-                        else:
-                            self.assertEqual(production_hdf5[key], value)
-            self.assertEqual((production_text["adductmass"], production_text["iso_adduct_mass"]),
-                             ("1.007276467", "22.5"))
-            self.assertEqual(source.get_dict(), snapshot)
-
-    def test_mode_specific_text_inventories_round_trip(self):
-        with tempfile.TemporaryDirectory(prefix="unidec-mode-text-") as directory:
-            path = Path(directory, "config.dat")
-            source = UniDecConfig()
-            source.imflag = 1
-            expected = self.im_values | self.cd_ht_text_values | self.hdf5_mode_values
-            for name, value in expected.items():
-                setattr(source, name, value)
-
-            source.config_export(str(path))
-            keys = {
-                line.split(maxsplit=1)[0]
-                for line in path.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            }
-            # Inactive CD, HT, and UniChrom settings are saved with the IM settings.
-            all_keys = self.im_serialized_keys | self.cd_ht_text_keys | self.hdf5_mode_keys
-            self.assertEqual(all_keys - keys, set())
-            self.assertTrue({"smoothz", "subbufz", "zsig", "cdzsig", "CDcalmode", "chromsig"} <= keys)
-            self.assertEqual(keys & self.retired_keys, set())
-
-            restored = UniDecConfig()
-            restored.config_import(str(path))
-            for name, value in expected.items():
-                self.assertEqual(getattr(restored, name), value, name)
-            for name in ("zout", "CDzbins", "CDScanStart", "CDScanEnd", "CDScanCompress",
-                         "HTmaxscans", "HTcycleindex", "FTapodize", "HTmaskn", "HTwin"):
-                self.assertIsInstance(getattr(restored, name), int, name)
-            for name in ("CDiitflag", "FTflatten"):
-                self.assertIsInstance(getattr(restored, name), bool, name)
-
     def test_ht_legacy_tokens_and_hdf5_storage_types(self):
         with tempfile.TemporaryDirectory(prefix="unidec-ht-legacy-") as directory:
             root = Path(directory)
@@ -611,47 +741,6 @@ class TestUniDecConfigSerialization(unittest.TestCase):
             restored.read_hdf5(hdf_path)
             self.assertEqual((restored.chromatogram_type, restored.HTtimepad), (1, 2.5))
             self.assertEqual((restored.demultiplexmode, restored.htbit), ("PP", "5S4"))
-
-    def test_mode_specific_hdf5_inventories_round_trip(self):
-        with tempfile.TemporaryDirectory(prefix="unidec-mode-hdf5-") as directory:
-            path = Path(directory, "config.hdf5")
-            source = UniDecConfig()
-            source.imflag = 1
-            expected = self.im_values | self.hdf5_mode_values
-            for name, value in expected.items():
-                setattr(source, name, value)
-            source.write_hdf5(str(path))
-
-            expected_keys = self.im_serialized_keys | self.hdf5_mode_keys | self.cd_ht_text_keys
-            with h5py.File(path, "a") as hdf:
-                attrs = hdf["config"].attrs
-                self.assertEqual(expected_keys - set(attrs), set())
-                self.assertEqual(set(attrs) & self.retired_keys, set())
-                attrs["ubnativeccs"] = 999.0
-                attrs["lbnativeccs"] = -999.0
-                attrs["future_mode_setting"] = 123
-
-            # Canonical attributes win over legacy aliases.
-            restored = UniDecConfig()
-            restored.read_hdf5(str(path))
-            for name, value in expected.items():
-                self.assertEqual(getattr(restored, name), value, name)
-            self.assertFalse(hasattr(restored, "future_mode_setting"))
-            self.assertNotIn("future_mode_setting", restored.get_dict())
-
-            with h5py.File(path, "a") as hdf:
-                del hdf["config"].attrs["nativeccsub"]
-                del hdf["config"].attrs["nativeccslb"]
-            legacy = UniDecConfig()
-            legacy.read_hdf5(str(path))
-            self.assertEqual(legacy.nativeccsub, 999.0)
-            self.assertEqual(legacy.nativeccslb, -999.0)
-            legacy.write_hdf5(str(path))
-            with h5py.File(path, "r") as hdf:
-                attrs = hdf["config"].attrs
-                self.assertEqual((attrs["nativeccsub"], attrs["nativeccslb"]), (999., -999.))
-                self.assertFalse({"ubnativeccs", "lbnativeccs"} & set(attrs))
-                self.assertEqual(attrs["future_mode_setting"], 123)
 
     def test_legacy_im_keys_are_scoped_and_canonical_text_ccs_wins(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1026,6 +1115,76 @@ class TestUniDecConfigSerialization(unittest.TestCase):
             restored.read_hdf5(str(path))
             np.testing.assert_array_equal(restored.fwhmlist, source.fwhmlist)
 
+    def test_hdf5_mixed_sidecars_distinguish_settings_import_from_project_open(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "mixed.hdf5")
+            with h5py.File(path, "w") as hdf:
+                group = hdf.create_group("config")
+                group.attrs.update(mfileflag=1, manualfileflag=1, smashflag=1, numit=75)
+                group["masslist"] = [[100.0, 200.0]]
+                group["smashlist"] = [[300.0, 310.0]]
+
+            settings = UniDecConfig()
+            settings.masslist = np.array([150.0])
+            settings.mfileflag = 1
+            settings.oligomerlist = np.array([["0", "1", "2", "prior"]])
+            settings.read_hdf5(str(path))
+            np.testing.assert_array_equal(settings.masslist, [150.0])
+            np.testing.assert_array_equal(settings.oligomerlist, [["0", "1", "2", "prior"]])
+            np.testing.assert_array_equal(settings.smashlist, [[300.0, 310.0]])
+            self.assertEqual((settings.mfileflag, settings.manualfileflag, settings.smashflag), (1, 0, 1))
+
+            project = UniDecConfig()
+            project.read_hdf5(str(path), project=True)
+            self.assertEqual(len(project.masslist), 0)
+            self.assertEqual(len(project.manuallist), 0)
+            self.assertEqual(len(project.oligomerlist), 0)
+            self.assertEqual((project.mfileflag, project.manualfileflag, project.smashflag), (0, 0, 1))
+            np.testing.assert_array_equal(project.smashlist, [[300.0, 310.0]])
+            self.assertEqual(project.numit, 75)
+
+            project.write_hdf5(str(path))
+            with h5py.File(path, "r") as hdf:
+                self.assertNotIn("masslist", hdf["config"])
+                self.assertNotIn("manuallist", hdf["config"])
+            reopened = UniDecConfig()
+            reopened.read_hdf5(str(path), project=True)
+            self.assertEqual((reopened.mfileflag, reopened.manualfileflag, reopened.smashflag), (0, 0, 1))
+            np.testing.assert_array_equal(reopened.smashlist, [[300.0, 310.0]])
+            self.assertEqual(reopened.numit, 75)
+
+    def test_hdf5_variable_widths_validate_every_spectrum_on_project_open(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for case, widths, expected in (
+                ("valid column", [[1.0], [2.0]], 1),
+                ("missing dataset", None, 0),
+                ("misaligned rows", [1.0], 0),
+                ("nonfinite width", [1.0, np.inf], 0),
+                ("empty dataset", [], 0),
+                ("wrong shape", [[1.0, 2.0], [3.0, 4.0]], 0),
+            ):
+                with self.subTest(case=case):
+                    path = Path(directory, f"{case}.hdf5")
+                    with h5py.File(path, "w") as hdf:
+                        hdf.create_group("config").attrs["variablepw"] = 1
+                        collection = hdf.create_group("ms_dataset")
+                        for index in ("0", "1"):
+                            spectrum = collection.create_group(index)
+                            spectrum["processed_data"] = [[100.0, 1.0], [101.0, 2.0]]
+                        collection["0/fwhm"] = [0.5, 0.75]
+                        if widths is not None:
+                            collection["1/fwhm"] = widths
+
+                    config = UniDecConfig()
+                    config.read_hdf5(str(path), project=True)
+                    self.assertEqual(config.variablepw, expected)
+                    config.write_hdf5(str(path))
+                    reopened = UniDecConfig()
+                    reopened.read_hdf5(str(path), project=True)
+                    self.assertEqual(reopened.variablepw, expected)
+                    with h5py.File(path, "r") as hdf:
+                        np.testing.assert_array_equal(hdf["ms_dataset/0/fwhm"], [0.5, 0.75])
+
     def test_hdf5_preserves_doubledec_smash_and_source_provenance(self):
         with tempfile.TemporaryDirectory(prefix="unidec-hdf-sidecars-") as directory:
             root = Path(directory)
@@ -1283,6 +1442,31 @@ class TestUniDecConfigSerialization(unittest.TestCase):
             with np.load(output / "rawdata.npz", allow_pickle=False) as cache:
                 np.testing.assert_allclose(cache["data"], engine.data.rawdata)
 
+    def test_next_file_does_not_inherit_automatic_mz_limits(self):
+        with tempfile.TemporaryDirectory(prefix="unidec-auto-limits-") as directory:
+            for name, start, stop in (("first", 1000, 1100), ("second", 1050, 1300)):
+                mz = np.arange(start, stop, dtype=float)
+                np.savetxt(Path(directory, name + ".txt"), np.column_stack((mz, np.ones(len(mz)))))
+            engine = UniDec(ignore_args=True, silent=True)
+            engine.open_file("first.txt", directory, silent=True)
+            engine.process_data(silent=True)
+            engine.export_config()
+            engine.open_file("second.txt", directory, silent=True)
+            engine.process_data(silent=True)
+            self.assertEqual((engine.config.minmz, engine.config.maxmz), (1050, 1299))
+            # The same holds when the limits come from a saved project.
+            engine = UniDec(ignore_args=True, silent=True)
+            engine.open_file("first.txt", directory, silent=True)
+            self.assertEqual((engine.config.minmz, engine.config.maxmz), (1000, 1099))
+            engine.open_file("second.txt", directory, refresh=True, silent=True)
+            engine.process_data(silent=True)
+            self.assertEqual((engine.config.minmz, engine.config.maxmz), (1050, 1299))
+            # Limits the user chose still apply to the next file.
+            engine.config.minmz, engine.config.maxmz = 1060, 1090
+            engine.process_data(silent=True)
+            engine.open_file("first.txt", directory, refresh=True, silent=True)
+            self.assertEqual((engine.config.minmz, engine.config.maxmz), (1060, 1090))
+
     def test_mismatched_raw_cache_is_regenerated_from_active_source(self):
         with tempfile.TemporaryDirectory(prefix="unidec-cache-mismatch-") as directory:
             spectrum = Path(directory, "sample.txt")
@@ -1360,162 +1544,6 @@ class TestUniDecConfigSerialization(unittest.TestCase):
                 self.assertEqual(actual, value, name)
                 if dtype is not None:
                     self.assertIs(type(actual), dtype, name)
-
-    def test_text_and_hdf5_round_trip_in_both_orders(self):
-        with tempfile.TemporaryDirectory(prefix="unidec-config-") as directory:
-            for order in (("dat", "hdf5"), ("hdf5", "dat")):
-                with self.subTest(order=order):
-                    source = UniDecConfig()
-                    source.outfname = str(Path(directory, "source"))
-                    source.default_file_names()
-                    for name, (value, _) in self.round_trip_values.items():
-                        setattr(source, name, value)
-                    for name, (value, _) in self.isodec_round_trip_values.items():
-                        setattr(source.idconfig, name, value)
-                    self.assert_round_trip_values(source)
-
-                    config = source
-                    for extension in order:
-                        path = Path(directory, f"config.{extension}")
-                        if extension == "dat":
-                            config.config_export(str(path))
-                        else:
-                            config.write_hdf5(str(path))
-                        config = UniDecConfig()
-                        config.outfname = str(Path(directory, "restored"))
-                        config.default_file_names()
-                        config.minmz = 10.0
-                        if extension == "dat":
-                            config.config_import(str(path))
-                        else:
-                            config.read_hdf5(str(path))
-                        self.assert_round_trip_values(config)
-                        self.assertEqual(config.adductmass, 1.007276467)
-
-    def test_hdf5_names_types_datasets_and_missing_optional_fallbacks(self):
-        with tempfile.TemporaryDirectory(prefix="unidec-hdf-contract-") as directory:
-            path = Path(directory, "config.hdf5")
-            source = UniDecConfig()
-            source.startz = 7
-            source.dtsig = 2.5
-            source.zerolog = -9.5
-            source.aggressiveflag = 2
-            source.separation = 0.125
-            source.variablepw = 1
-            source.minratio = 0.2
-            source.masslist = np.array([100.0, 200.0])
-            source.manuallist = np.array([[100.0, 5.0, 1.0]])
-            source.oligomerlist = [["0", "1", "2", "sample"]]
-            source.ofile = str(Path(directory, "oligomers.dat"))
-            source.write_hdf5(str(path))
-
-            with h5py.File(path, "r") as hdf:
-                attrs = hdf["config"].attrs
-                self.assertEqual(attrs["startz"], 7)
-                self.assertEqual(attrs["dtsig"], 2.5)
-                self.assertEqual(attrs["zerolog"], -9.5)
-                self.assertEqual(attrs["aggressiveflag"], 2)
-                self.assertNotIn("aggressive", attrs)
-                self.assertEqual(attrs["plotsep"], 0.125)
-                self.assertEqual(attrs["variablepw"], 1)
-                self.assertEqual(attrs["minratio"], 0.2)
-                self.assertTrue(np.issubdtype(type(attrs["startz"]), np.integer))
-                np.testing.assert_array_equal(hdf["config/masslist"], [100.0, 200.0])
-                self.assertEqual(hdf["config/manuallist"].shape, (1, 3))
-                oligomers = hdf["config/oligomerlist"]
-                self.assertEqual(oligomers.dtype.kind, "S")
-                np.testing.assert_array_equal(oligomers[:], [[b"0", b"1", b"2", b"sample"]])
-            restored = UniDecConfig()
-            restored.read_hdf5(str(path))
-            np.testing.assert_array_equal(restored.oligomerlist, source.oligomerlist)
-            # HDF5 projects keep oligomers in the dataset, not in a text sidecar.
-            self.assertFalse(Path(source.ofile).exists())
-
-            legacy = Path(directory, "legacy.hdf5")
-            with h5py.File(legacy, "w") as hdf:
-                attrs = hdf.create_group("config").attrs
-                attrs["startz"] = 9
-                attrs["aggressive"] = 1
-                attrs["separation"] = 0.5
-                attrs["zpsfn"] = 2
-            restored = UniDecConfig()
-            default_dtsig = restored.dtsig
-            default_suppression = restored.suppression_topn
-            default_rescale_newblur = restored.rescale_newblur
-            restored.read_hdf5(str(legacy))
-            self.assertEqual(restored.startz, 9)
-            self.assertEqual(restored.aggressiveflag, 1)
-            self.assertEqual(restored.separation, 0.5)
-            self.assertEqual(restored.psfunz, 2)
-            self.assertEqual(restored.dtsig, default_dtsig)
-            self.assertEqual(restored.suppression_topn, default_suppression)
-            self.assertEqual(restored.rescale_newblur, default_rescale_newblur)
-
-            mixed = Path(directory, "mixed-aliases.hdf5")
-            with h5py.File(mixed, "w") as hdf:
-                attrs = hdf.create_group("config").attrs
-                attrs["aggressive"] = 2
-                attrs["aggressiveflag"] = 1
-                attrs["plotsep"] = 0.25
-                attrs["separation"] = 0.5
-                attrs["psfunz"] = 1
-                attrs["zpsfn"] = 2
-            restored.read_hdf5(str(mixed))
-            self.assertEqual(restored.aggressiveflag, 1)
-            self.assertEqual(restored.separation, 0.25)
-            self.assertEqual(restored.psfunz, 1)
-            restored.write_hdf5(str(mixed))
-            with h5py.File(mixed, "r") as hdf:
-                attrs = hdf["config"].attrs
-                self.assertEqual((attrs["psfunz"], attrs["aggressiveflag"]), (1, 1))
-                self.assertFalse({"zpsfn", "aggressive", "separation"} & set(attrs))
-
-    def test_malformed_canonical_value_is_skipped_even_with_valid_alias(self):
-        with tempfile.TemporaryDirectory(prefix="unidec-malformed-canonical-") as directory:
-            path = Path(directory, "config.hdf5")
-            with h5py.File(path, "w") as hdf:
-                attrs = hdf.create_group("config").attrs
-                attrs["psfunz"] = np.array([], dtype=int)
-                attrs["zpsfn"] = np.array([2], dtype=int)
-                attrs["startz"] = np.array([], dtype=int)
-                attrs["numit"] = 75
-
-            restored = UniDecConfig()
-            restored.startz, restored.psfunz = 7, 1
-            output = StringIO()
-            with redirect_stdout(output):
-                restored.read_hdf5(str(path))
-            self.assertEqual((restored.psfunz, restored.startz, restored.numit), (1, 7, 75))
-            self.assertIn("psfunz", output.getvalue())
-            self.assertIn("startz", output.getvalue())
-
-            text = Path(directory, "conf.dat")
-            for lines in ("psfunz bad\nzpsfn 2\n", "zpsfn 2\npsfunz bad\n"):
-                with self.subTest(lines=lines):
-                    text.write_text(lines + "numit 80\n", encoding="utf-8")
-                    output = StringIO()
-                    with redirect_stdout(output):
-                        restored.config_import(str(text))
-                    self.assertEqual((restored.psfunz, restored.numit), (1, 80))
-                    self.assertIn("psfunz='bad'", output.getvalue())
-
-    def test_text_import_reads_legacy_peak_shape_and_automatic_bounds(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory, "conf.dat")
-            for settings, expected in (
-                ("zpsfn 2", 2),
-                ("zpsfn 2\npsfunz 1", 1),
-                ("psfunz 1\nzpsfn 2", 1),
-            ):
-                with self.subTest(settings=settings):
-                    path.write_text(f"psfun 0\n{settings}\nminmz -1\nmaxmz 500.25\n",
-                                    encoding="ascii")
-                    config = UniDecConfig()
-                    config.config_import(str(path))
-                    self.assertEqual((config.psfun, config.psfunz), (0, expected))
-                    self.assertIsNone(config.minmz)
-                    self.assertIs(type(config.maxmz), float)
-                    self.assertEqual(config.maxmz, 500.25)
 
     def test_hdf5_invalid_mz_bounds_keep_prior_values(self):
         with tempfile.TemporaryDirectory(prefix="unidec-hdf-mz-bounds-") as directory:
@@ -1635,8 +1663,10 @@ class TestUniDecConfigSerialization(unittest.TestCase):
             self.assertEqual((config.centroided, config.verbose), (2, -1))
             self.assertEqual(config.CDScanCompress, 0)
             config.CDScanCompress = 3
-            config.initialize()
             self.assertIs(config.CDiitflag, True)
+            config.initialize()
+            self.assertIs(config.CDiitflag, False)
+            config.CDiitflag = True
             self.assertEqual(config.CDScanCompress, 0)
             config.config_export(str(text_path))
             lines = text_path.read_text(encoding="utf-8").splitlines()
@@ -1887,34 +1917,6 @@ class TestUniDecConfigSerialization(unittest.TestCase):
                         np.testing.assert_array_equal(config.masslist, [1000.0])
                         self.assertIs(config.idconfig.config, config)
 
-    def test_isodec_settings_round_trip_while_inactive(self):
-        with tempfile.TemporaryDirectory(prefix="unidec-isodec-") as directory:
-            for extension in ("dat", "hdf5"):
-                with self.subTest(extension=extension):
-                    path = Path(directory, f"iso.{extension}")
-                    source = UniDecConfig()
-                    source.adductmass = 1.007276467
-                    source.idconfig.adductmass = 22.989
-                    source.idconfig.peakwindow = 55.0
-                    source.idconfig.write_msalign = 1
-                    if extension == "dat":
-                        source.config_export(str(path))
-                        restored = UniDecConfig()
-                        restored.config_import(str(path))
-                    else:
-                        source.write_hdf5(str(path))
-                        restored = UniDecConfig()
-                        restored.read_hdf5(str(path))
-                    self.assertEqual((restored.adductmass, restored.idconfig.adductmass),
-                                     (1.007276467, 22.989))
-                    self.assertEqual((restored.idconfig.peakwindow, restored.idconfig.write_msalign), (55.0, 1))
-
-            legacy = Path(directory, "legacy.dat")
-            legacy.write_text("iso_write_msalign true\niso_write_tsv yes\n", encoding="utf-8")
-            config = UniDecConfig()
-            config.config_import(str(legacy))
-            self.assertEqual((config.idconfig.write_msalign, config.idconfig.write_tsv), (1, 1))
-
     def test_version_is_stamped_and_original_file_restores_only_when_unset(self):
         with tempfile.TemporaryDirectory(prefix="unidec-provenance-") as directory:
             from unidec.modules.unidecstructure import version
@@ -1975,6 +1977,37 @@ class TestUniDecConfigSerialization(unittest.TestCase):
         badness, warning = config.check_badness()
         self.assertEqual((badness, warning), (0, ""))
 
+    def test_check_badness_rejects_invalid_run_limits(self):
+        for values, warning in (
+            ({"masslb": 100.0, "massub": 100.0}, "Max mass is less or equal to Min mass"),
+            ({"nativezlb": 2, "nativezub": 2}, "Max native z offset"),
+            # A reversed charge range also triggers the later Top N check.
+            ({"startz": 10, "endz": 9, "suppression_topn": 0}, "The Top N Charges"),
+            ({"startz": 1, "endz": 3, "suppression_topn": 3}, "The Top N Charges"),
+            ({"imflag": 1, "nativeccslb": 0, "nativeccsub": 0}, "Max native ccs offset"),
+            ({"imflag": 1, "mindt": 2.0, "maxdt": 1.0}, "Max Arrival Time"),
+            ({"imflag": 1, "ccslb": 200.0, "ccsub": 100.0}, "CCS Upper Bound"),
+        ):
+            with self.subTest(values=values):
+                config = UniDecConfig()
+                for attribute, value in values.items():
+                    setattr(config, attribute, value)
+                severity, message = config.check_badness()
+                self.assertEqual(severity, 1)
+                self.assertTrue(message.startswith(warning), message)
+
+    def test_check_badness_warns_about_invalid_calibration_with_automatic_bounds(self):
+        config = UniDecConfig()
+        config.imflag = 1
+        config.mindt = config.maxdt = None
+        self.assertEqual(config.check_badness(), (0, ""))
+
+        config.pressure = -1
+        severity, warning = config.check_badness()
+        self.assertEqual(severity, 0)
+        self.assertTrue(warning.startswith("Check IM-MS calibration:"), warning)
+        self.assertIn("pressure", warning)
+
     def test_check_badness_suppression_limits(self):
         for attribute, parameter in (("suppression_topx", "Z cutoff (Top X%)"),
                                      ("suppression_percent", "Z cutoff percent")):
@@ -2010,6 +2043,231 @@ class TestUniDecConfigSerialization(unittest.TestCase):
             with self.subTest(attribute=attribute):
                 setattr(config, attribute, value)
                 self.assertEqual(config.check_badness(), (1, warning))
+
+    def test_written_formats_preserve_snapshot_and_adduct_owners(self):
+        with tempfile.TemporaryDirectory(prefix="unidec-registry-") as directory:
+            root = Path(directory)
+            source = UniDecConfig()
+            for name, value in (self.values | self.workflow_values).items():
+                setattr(source, name, value)
+            source.original_file = "sample.raw"
+            source.minmz = None
+            source.integrateub = None
+            source.idconfig.adductmass = 22.5
+
+            snapshot = source.get_dict()
+            text_path = root / "config.dat"
+            source.config_export(str(text_path))
+            production_text = {
+                line.split(maxsplit=1)[0]: line.split(maxsplit=1)[1]
+                for line in text_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            }
+            hdf5_path = root / "config.hdf5"
+            source.write_hdf5(str(hdf5_path))
+            with h5py.File(hdf5_path, "r") as hdf:
+                production_hdf5 = dict(hdf["config"].attrs)
+
+            expected_scalars = {
+                ("plotsep" if name == "separation" else name): value
+                for name, value in (self.values | self.workflow_values).items()
+            }
+            expected_scalars.update(original_file="sample.raw", minmz=None, integrateub=None,
+                                    adductmass=1.007276467, iso_adduct_mass=22.5)
+            for key, value in expected_scalars.items():
+                with self.subTest(key=key):
+                    self.assertEqual(snapshot[key], value)
+                    if value is None:
+                        self.assertNotIn(key, production_text)
+                        self.assertNotIn(key, production_hdf5)
+                        continue
+                    if key not in ("input", "output"):
+                        expected = int(value) if isinstance(value, bool) else value
+                        self.assertEqual(production_text[key], str(expected))
+                        self.assertIn(key, production_hdf5)
+                        if isinstance(value, float):
+                            self.assertAlmostEqual(production_hdf5[key], value, places=12)
+                        else:
+                            self.assertEqual(production_hdf5[key], value)
+            self.assertEqual((production_text["adductmass"], production_text["iso_adduct_mass"]),
+                             ("1.007276467", "22.5"))
+            self.assertEqual(source.get_dict(), snapshot)
+
+    def test_scalar_values_and_types_across_format_chains(self):
+        with tempfile.TemporaryDirectory(prefix="unidec-config-") as directory:
+            for order in (("dat", "hdf5"), ("hdf5", "dat")):
+                with self.subTest(order=order):
+                    source = UniDecConfig()
+                    source.outfname = str(Path(directory, "source"))
+                    source.default_file_names()
+                    for name, (value, _) in self.round_trip_values.items():
+                        setattr(source, name, value)
+                    for name, (value, _) in self.isodec_round_trip_values.items():
+                        setattr(source.idconfig, name, value)
+                    self.assert_round_trip_values(source)
+
+                    config = source
+                    for extension in order:
+                        path = Path(directory, f"config.{extension}")
+                        if extension == "dat":
+                            config.config_export(str(path))
+                        else:
+                            config.write_hdf5(str(path))
+                        config = UniDecConfig()
+                        config.outfname = str(Path(directory, "restored"))
+                        config.default_file_names()
+                        config.minmz = 10.0
+                        if extension == "dat":
+                            config.config_import(str(path))
+                        else:
+                            config.read_hdf5(str(path))
+                        self.assert_round_trip_values(config)
+                        self.assertEqual(config.adductmass, 1.007276467)
+
+    def test_hdf5_datasets_and_missing_optional_fallbacks(self):
+        with tempfile.TemporaryDirectory(prefix="unidec-hdf-contract-") as directory:
+            path = Path(directory, "config.hdf5")
+            source = UniDecConfig()
+            source.startz = 7
+            source.dtsig = 2.5
+            source.zerolog = -9.5
+            source.aggressiveflag = 2
+            source.separation = 0.125
+            source.variablepw = 1
+            source.minratio = 0.2
+            source.masslist = np.array([100.0, 200.0])
+            source.manuallist = np.array([[100.0, 5.0, 1.0]])
+            source.oligomerlist = [["0", "1", "2", "sample"]]
+            source.ofile = str(Path(directory, "oligomers.dat"))
+            source.write_hdf5(str(path))
+
+            with h5py.File(path, "r") as hdf:
+                attrs = hdf["config"].attrs
+                self.assertEqual(attrs["startz"], 7)
+                self.assertEqual(attrs["dtsig"], 2.5)
+                self.assertEqual(attrs["zerolog"], -9.5)
+                self.assertEqual(attrs["aggressiveflag"], 2)
+                self.assertNotIn("aggressive", attrs)
+                self.assertEqual(attrs["plotsep"], 0.125)
+                self.assertEqual(attrs["variablepw"], 1)
+                self.assertEqual(attrs["minratio"], 0.2)
+                self.assertTrue(np.issubdtype(type(attrs["startz"]), np.integer))
+                np.testing.assert_array_equal(hdf["config/masslist"], [100.0, 200.0])
+                self.assertEqual(hdf["config/manuallist"].shape, (1, 3))
+                oligomers = hdf["config/oligomerlist"]
+                self.assertEqual(oligomers.dtype.kind, "S")
+                np.testing.assert_array_equal(oligomers[:], [[b"0", b"1", b"2", b"sample"]])
+            restored = UniDecConfig()
+            restored.read_hdf5(str(path))
+            np.testing.assert_array_equal(restored.oligomerlist, source.oligomerlist)
+            # HDF5 projects keep oligomers in the dataset, not in a text sidecar.
+            self.assertFalse(Path(source.ofile).exists())
+
+            empty = Path(directory, "empty.hdf5")
+            with h5py.File(empty, "w") as hdf:
+                hdf.create_group("config").attrs["startz"] = 9
+            restored = UniDecConfig()
+            defaults = restored.dtsig, restored.suppression_topn, restored.rescale_newblur
+            restored.read_hdf5(empty)
+            self.assertEqual(restored.startz, 9)
+            self.assertEqual((restored.dtsig, restored.suppression_topn, restored.rescale_newblur), defaults)
+
+    def test_mode_scalar_inventories_in_both_format_orders(self):
+        expected = self.im_values | self.cd_ht_text_values | self.hdf5_mode_values
+        all_keys = self.im_serialized_keys | self.cd_ht_text_keys | self.hdf5_mode_keys
+        with tempfile.TemporaryDirectory() as directory:
+            for order in (("dat", "hdf5"), ("hdf5", "dat")):
+                with self.subTest(order=order):
+                    config = UniDecConfig()
+                    config.imflag = 1
+                    for name, value in expected.items():
+                        setattr(config, name, value)
+                    for extension in order:
+                        path = Path(directory, f"config.{extension}")
+                        if extension == "dat":
+                            config.config_export(path)
+                            keys = {line.split(maxsplit=1)[0] for line in path.read_text().splitlines() if line.strip()}
+                        else:
+                            config.write_hdf5(path)
+                            with h5py.File(path) as hdf:
+                                keys = set(hdf["config"].attrs)
+                        self.assertFalse(all_keys - keys)
+                        self.assertFalse(keys & self.retired_keys)
+                        self.assertTrue({"smoothz", "subbufz", "zsig", "cdzsig", "CDcalmode", "chromsig"} <= keys)
+                        config = UniDecConfig()
+                        getattr(config, "config_import" if extension == "dat" else "read_hdf5")(path)
+                        for name, value in expected.items():
+                            self.assertEqual(getattr(config, name), value, name)
+                        for name in ("zout", "CDzbins", "CDScanStart", "CDScanEnd", "CDScanCompress",
+                                     "HTmaxscans", "HTcycleindex", "FTapodize", "HTmaskn", "HTwin"):
+                            self.assertIsInstance(getattr(config, name), int, name)
+                        for name in ("CDiitflag", "FTflatten"):
+                            self.assertIsInstance(getattr(config, name), bool, name)
+
+    def test_scalar_aliases_precedence_malformed_values_and_rewrite(self):
+        cases = (("aggressiveflag", "aggressive", "aggressiveflag", 1, 2),
+                 ("plotsep", "separation", "separation", 0.25, 0.5),
+                 ("psfunz", "zpsfn", "psfunz", 1, 2),
+                 ("nativeccsub", "ubnativeccs", "nativeccsub", 150., 999.),
+                 ("nativeccslb", "lbnativeccs", "nativeccslb", -150., -999.))
+        with tempfile.TemporaryDirectory() as directory:
+            for extension in ("dat", "hdf5"):
+                path = Path(directory, f"aliases.{extension}")
+                for canonical, alias, attribute, value, legacy in cases:
+                    # The legacy "separation" alias belongs to HDF5 files only.
+                    if extension == "dat" and alias == "separation":
+                        continue
+                    for entries, expected in (
+                        (((alias, legacy),), legacy),
+                        (((alias, legacy), (canonical, value)), value),
+                        (((canonical, value), (alias, legacy)), value),
+                        (((canonical, "bad"), (alias, legacy)), value),
+                        (((alias, legacy), (canonical, "bad")), value),
+                    ):
+                        with self.subTest(format=extension, attribute=attribute, entries=entries):
+                            config = UniDecConfig()
+                            setattr(config, attribute, value)
+                            if extension == "dat":
+                                path.write_text("psfun 0\nminmz -1\nmaxmz 500.25\nnumit 80\n" +
+                                                "".join(f"{key} {item}\n" for key, item in entries))
+                                with redirect_stdout(StringIO()) as output:
+                                    config.config_import(path)
+                                self.assertEqual((config.psfun, config.minmz, config.maxmz), (0, None, 500.25))
+                                self.assertIs(type(config.maxmz), float)
+                                self.assertEqual(config.numit, 80)
+                            else:
+                                with h5py.File(path, "w") as hdf:
+                                    attrs = hdf.create_group("config").attrs
+                                    attrs.update(dict(entries))
+                                    attrs["future_mode_setting"] = 123
+                                with redirect_stdout(StringIO()) as output:
+                                    config.read_hdf5(path)
+                                self.assertFalse(hasattr(config, "future_mode_setting"))
+                                self.assertNotIn("future_mode_setting", config.get_dict())
+                                config.write_hdf5(path)
+                                with h5py.File(path) as hdf:
+                                    attrs = hdf["config"].attrs
+                                    self.assertNotIn(alias, attrs)
+                                    self.assertEqual(attrs[canonical], expected)
+                                    self.assertEqual(attrs["future_mode_setting"], 123)
+                            self.assertEqual(getattr(config, attribute), expected)
+                            if (canonical, "bad") in entries:
+                                self.assertIn(canonical, output.getvalue())
+            # Malformed HDF5 arrays must not fall back to the valid alias either.
+            with h5py.File(path, "w") as hdf:
+                hdf.create_group("config").attrs.update(psfunz=np.array([], dtype=int),
+                    zpsfn=np.array([2]), startz=np.array([], dtype=int), numit=75)
+            config = UniDecConfig()
+            config.psfunz, config.startz = 1, 7
+            with redirect_stdout(StringIO()) as output:
+                config.read_hdf5(path)
+            self.assertEqual((config.psfunz, config.startz, config.numit), (1, 7, 75))
+            self.assertIn("psfunz", output.getvalue())
+            self.assertIn("startz", output.getvalue())
+            legacy = Path(directory, "legacy.dat")
+            legacy.write_text("iso_write_msalign true\niso_write_tsv yes\n")
+            config.config_import(legacy)
+            self.assertEqual((config.idconfig.write_msalign, config.idconfig.write_tsv), (1, 1))
 
 
 if __name__ == "__main__":

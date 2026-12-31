@@ -12,19 +12,13 @@ class MassDefectCompareWindow(wx.Frame):
         file1 = None
         file2 = None
         if datalist is None:
-            if filelist is None:
-                if config is None:
-                    print("ERROR: No data supplied to Mass Defect Compare Window")
-                    return
-                else:
-                    self.config = config
-                    file1 = self.config.defectcomparefiles[0]
-                    file2 = self.config.defectcomparefiles[1]
-            else:
-                file1 = filelist[0]
-                file2 = filelist[1]
-
+            if filelist is None and config is not None:
+                filelist = config.defectcomparefiles
+            if filelist is not None:
+                file1, file2 = filelist[:2]
             self.get_data(file1, file2)
+        else:
+            self.datalist = datalist
         self.file1 = file1
         self.file2 = file2
 
@@ -131,14 +125,14 @@ class MassDefectCompareWindow(wx.Frame):
 
         controlsizer = wx.BoxSizer(wx.HORIZONTAL)
 
-        self.ctlf1 = wx.TextCtrl(panel, value=str(self.file1), size=(1500, 25))
+        self.ctlf1 = wx.TextCtrl(panel, value=str(self.file1 or ""), size=(1500, 25))
         self.f1button = wx.Button(panel, label="File 1: ")
         self.Bind(wx.EVT_BUTTON, self.on_f1button, self.f1button)
         controlsizer.Add(self.f1button, 0, wx.ALIGN_CENTER_VERTICAL)
         controlsizer.Add(self.ctlf1, 0, wx.ALIGN_CENTER_VERTICAL)
 
         controlsizer1 = wx.BoxSizer(wx.HORIZONTAL)
-        self.ctlf2 = wx.TextCtrl(panel, value=str(self.file2), size=(1500, 25))
+        self.ctlf2 = wx.TextCtrl(panel, value=str(self.file2 or ""), size=(1500, 25))
         self.f2button = wx.Button(panel, label="File 2: ")
         self.Bind(wx.EVT_BUTTON, self.on_f2button, self.f2button)
         controlsizer1.Add(self.f2button, 0, wx.ALIGN_CENTER_VERTICAL)
@@ -181,18 +175,15 @@ class MassDefectCompareWindow(wx.Frame):
         self.Raise()
 
     def get_data(self, file1, file2):
-        try:
-            data1 = np.loadtxt(file1)
-        except Exception as e:
-            print("Error with File 1:", file1, e)
-            data1 = None
-        try:
-            data2 = np.loadtxt(file2)
-        except Exception as e:
-            print("Error with File 2:", file2, e)
-            data2 = None
-        datalist = [data1, data2]
-        self.datalist = datalist
+        self.datalist = []
+        for index, path in enumerate((file1, file2), start=1):
+            data = None
+            if path:
+                try:
+                    data = np.loadtxt(path)
+                except (OSError, ValueError) as error:
+                    print(f"Error with File {index}:", path, error)
+            self.datalist.append(data)
 
     def on_replot(self, e=0):
         self.file1 = self.ctlf1.GetValue()
@@ -204,31 +195,36 @@ class MassDefectCompareWindow(wx.Frame):
         newfile = self.file_dialog()
         if newfile is not None:
             self.ctlf1.SetValue(newfile)
-        self.on_replot()
+            self.on_replot()
 
     def on_f2button(self, e=0):
         newfile = self.file_dialog()
         if newfile is not None:
             self.ctlf2.SetValue(newfile)
-        self.on_replot()
+            self.on_replot()
 
     def file_dialog(self, e=0):
-        filename=None
         dlg = wx.FileDialog(self, "Choose a data file", '', "", "*.*")
-        if dlg.ShowModal() == wx.ID_OK:
-            filename = dlg.GetPath()
-            print("Opening: ", filename)
-        dlg.Destroy()
-        return filename
+        try:
+            if dlg.ShowModal() == wx.ID_OK:
+                filename = dlg.GetPath()
+                print("Opening: ", filename)
+                return filename
+        finally:
+            dlg.Destroy()
 
     def makeplot(self, e):
-        self.plot1.contourplot(self.datalist[0], self.config, xlab=self.xlab, ylab=self.ylab, title="", normflag=1,
-                               test_kda=True)
-        if self.datalist[1] is not None:
-            self.plot2.contourplot(self.datalist[1], self.config, xlab=self.xlab, ylab=self.ylab, title="", normflag=1,
-                                   test_kda=True)
-        if self.datalist[1] is not None:
-            self.plot3.make_compare_color_plot(self.datalist[0], self.datalist[1], xlab=self.xlab, ylab=self.ylab,)
+        first, second = self.datalist
+        for plot, data in zip((self.plot1, self.plot2), (first, second)):
+            if data is None:
+                plot.clear_plot()
+            else:
+                plot.contourplot(data, self.config, xlab=self.xlab, ylab=self.ylab, title="", normflag=1,
+                                 test_kda=True)
+        if first is not None and second is not None:
+            self.plot3.make_compare_color_plot(first, second, xlab=self.xlab, ylab=self.ylab)
+        else:
+            self.plot3.clear_plot()
 
     def on_close(self, e):
         """
@@ -241,12 +237,11 @@ class MassDefectCompareWindow(wx.Frame):
 
 # Main App Execution
 if __name__ == "__main__":
-    file1 = "Z:\\Group Share\\Julia\\M2 protein\\wildtype\\201116\\20201116_jat_am2_wt_dmpc_d1t0_frac1c_3to1_pc_40uMdrug_201116124724_unidecfiles\\20201116_jat_am2_wt_dmpc_d1t0_frac1c_3to1_pc_40uMdrug_201116124724_Total_2D_Mass_Defects.txt"
-    file2 = "Z:\\Group Share\\Julia\\M2 protein\\wildtype\\201116\\20201116_jat_am2_wt_dmpc_frac1c_3to1_pc_unidecfiles\\20201116_jat_am2_wt_dmpc_frac1c_3to1_pc_Total_2D_Mass_Defects.txt"
+    from argparse import ArgumentParser
 
-    filelist=[file1,file2]
-
+    parser = ArgumentParser(description="Compare two mass defect grids.")
+    parser.add_argument("files", nargs=2)
+    args = parser.parse_args()
     app = wx.App(False)
-    frame = MassDefectCompareWindow(None, filelist=filelist)
-    # frame.on_com(0)
+    frame = MassDefectCompareWindow(None, filelist=args.files)
     app.MainLoop()

@@ -1,9 +1,217 @@
+import numpy as np
 import pandas as pd
-from unidec.modules.biopolymertools import *
+from unidec.modules.biopolymertools import calc_pep_mass
 import time
-from unidec.tools import nearestunsorted
 import os
 import math
+import re
+
+
+def nearestunsorted(array, target):
+    """
+    In an unsorted array, find the position of the element closest to the target.
+
+    For a sorted array, the method nearest will be faster.
+    :param array: Array
+    :param target: Value
+    :return: np.argmin(np.abs(array - target))
+    """
+    return np.argmin(np.abs(np.array(array) - target))
+
+
+def lengths(array):
+    top = []
+    num = len(array)
+    for i in range(0, num):
+        start = int(array[i, 2])
+        end = int(array[i, 3])
+        top.append(end + 1 - start)
+    return top
+
+
+def combine(array2):
+    lens = lengths(array2)
+    tup = tuple(lens)
+    startindex = array2[:, 2]
+    startindex = startindex.astype(int)
+    basemass = array2[:, 0]
+    basemass = basemass.astype(float)
+    omass = array2[:, 1]
+    omass = omass.astype(float)
+    finlist = []
+    for index in np.ndindex(tup):
+        total = np.sum((index + startindex) * omass + basemass)
+        if total > 0:
+            finlist.append(total)
+    return finlist
+
+
+def index_to_oname(index, startindex, names):
+    # print(index, startindex, names)
+    name = ""
+    for i in range(0, len(index)):
+        val = index[i] + startindex[i]
+        if val > 0:
+            if names[i] == "":
+                name = name + str(val)
+            else:
+                name = name + str(val) + "[" + names[i] + "] "
+    return name
+
+
+def combine_all(array2):
+    lens = lengths(array2)
+    tup = tuple(lens)
+    print("Starting combining all: ", np.prod(lens))
+    startindex = array2[:, 2]
+    startindex = startindex.astype(int)
+    basemass = array2[:, 0]
+    basemass = basemass.astype(float)
+    omass = array2[:, 1]
+    omass = omass.astype(float)
+    # names = array2[:, 4]
+
+    # namelist = np.array([index for index in np.ndindex(tup)])
+    namelist = np.array(list(np.ndindex(tup)), dtype=np.dtype((int, len(lens))))
+    # finlist = np.array([np.sum((index + startindex) * omass + basemass) for index in namelist])
+    finlist = np.sum((namelist + startindex) * omass + basemass, axis=1)
+
+    b1 = finlist != 0
+    finlist = finlist[b1]
+    namelist = namelist[b1]
+    return finlist, namelist
+
+
+def make_isolated_match(oligos):
+    oligomasslist = []
+    oligonames = []
+    startindex = np.array([int(oligo[2]) for oligo in oligos], dtype=int)
+    for i in range(0, len(oligos)):
+        start = startindex[i]
+        end = int(oligos[i][3])
+        for j in range(start, end + 1, 1):
+            newmass = float(oligos[i][0]) + j * float(oligos[i][1])
+            if newmass > 0:
+                oligomasslist.append(newmass)
+                index = np.zeros(len(oligos)).astype(int)
+                index[i] = j
+                oligonames.append(index - startindex)
+
+    oligomasslist = np.array(oligomasslist)
+    return oligomasslist, oligonames
+
+
+def make_all_matches(oligos):
+    if len(oligos) > 1:
+        oligos = np.array(oligos)
+        oligomasslist, oligonames = combine_all(oligos)
+        oligomasslist = np.array(oligomasslist)
+    else:
+        oligomasslist, oligonames = make_isolated_match(oligos)
+    return oligomasslist, oligonames
+
+
+def get_glyco_indexes(oligomerlist, printoutput=False):
+    names = oligomerlist[:, 4]
+    sname = ''
+    hname = ''
+    gname = ''
+    fname = ''
+    hindex = -1
+    gindex = -1
+    sindex = -1
+    findex = -1
+    for i, n in enumerate(names):
+        if "SA" in n:
+            sname = n
+            sindex = i
+        if "Hex" in n:
+            hname = n
+            hindex = i
+        if "GlcNAc" in n:
+            gname = n
+            gindex = i
+        if "Fuc" in n:
+            fname = n
+            findex = i
+    if printoutput:
+        print("Sialic Acid Name:", sname, sindex)
+        print("Hexose Name:", hname, hindex)
+        print("GlcNAc Name:", gname, gindex)
+        print("Fucose Name:", fname, findex)
+    return sindex, hindex, gindex, findex
+
+
+def pair_glyco_matches(oligomasslist, oligonames, oligomerlist):
+    oligomerlist = np.array(oligomerlist)
+    startindex = oligomerlist[:, 2].astype(int)
+
+    sindex, hindex, gindex, findex = get_glyco_indexes(oligomerlist)
+
+    nmatches = len(oligonames)
+    ns = np.zeros(nmatches)
+    nh = np.zeros(nmatches)
+    ng = np.zeros(nmatches)
+
+    if sindex != -1:
+        ns = oligonames[:, sindex] + startindex[sindex]
+
+    if hindex != -1:
+        nh = oligonames[:, hindex] + startindex[hindex]
+
+    if gindex != -1:
+        ng = oligonames[:, gindex] + startindex[gindex]
+    # Number of Sialic Acid is less than or equal to number of hexoses
+    b1 = ns <= nh
+    # Number of Sialic Acids is also less than or equal to number of glcnacs
+    b2 = ns <= ng
+    b3 = np.logical_and(b1, b2)
+    print(nmatches, len(oligomasslist[b3]))
+    return oligomasslist[b3], oligonames[b3]
+
+
+def match(pks, oligomasslist, oligonames, oligomerlist, tolerance=None, return_numbers=False):
+    print("Starting Match")
+    starttime = time.perf_counter()
+    matches = []
+    errors = []
+    peaks = []
+    names = []
+    numbers = []
+
+    oligomerlist = np.array(oligomerlist)
+    startindex = oligomerlist[:, 2].astype(int)
+    onames = oligomerlist[:, 4]
+
+    for i in range(0, pks.plen):
+        p = pks.peaks[i]
+        target = p.mass
+        nearpt = nearestunsorted(oligomasslist, target)
+        match = oligomasslist[nearpt]
+        error = target - match
+        number = np.zeros(len(startindex))
+        if tolerance is None or np.abs(error) < tolerance:
+            name = index_to_oname(oligonames[nearpt], startindex, onames)
+            if return_numbers:
+                number = oligonames[nearpt] + startindex
+        else:
+            name = ""
+
+        p.label = name
+        p.match = match
+        p.matcherror = error
+        matches.append(match)
+        errors.append(error)
+        peaks.append(target)
+        names.append(name)
+        numbers.append(number)
+    matchlist = [peaks, matches, errors, names]
+    endtime = time.perf_counter()
+    print("Matched in: ", endtime - starttime, "s")
+    if return_numbers:
+        return np.array(matchlist), np.array(numbers)
+    else:
+        return np.array(matchlist)
 
 
 def file_to_df(path):
@@ -77,7 +285,8 @@ def get_sitematch_list(gdf, sites=None, probs_cutoff=0,
 
     print("Starting to brute force combine...", lens)
     # Get all possible combinations of each
-    indexes = np.array(list(np.ndindex(tuple(lens))))
+    combinations = list(np.ndindex(tuple(lens)))
+    indexes = np.array(combinations, dtype=int).reshape(len(combinations), lsites)
     print("Total combinations: ", len(indexes))
     # Loop through the sites to calculate the probabilities and masses for all indexes
     probs = np.empty((lsites, len(indexes)))
@@ -92,12 +301,8 @@ def get_sitematch_list(gdf, sites=None, probs_cutoff=0,
     if sort is not None:
         print("Sorting")
         indexes, masses, probs = sort_sitematches_by(indexes, masses, probs, type=sort)
-    # print("Cutting off low probs")
-    try:
-        b1 = probs / np.amax(probs) > 0  # probs_cutoff / 100.
-        indexes, masses, probs = indexes[b1], masses[b1], probs[b1]
-    except:
-        pass
+    positive = probs > 0
+    indexes, masses, probs = indexes[positive], masses[positive], probs[positive]
     print("Finished creating list. Starting to match.")
     return indexes, masses, probs, names
 
@@ -304,11 +509,7 @@ def check_string_for_seq(redstring, pair):
     if redstring == "None":
         return False
 
-    code = "Seq" + str(pair)
-    if code in redstring:
-        return True
-    else:
-        return False
+    return re.search(rf"\bSeq{pair}\b", redstring) is not None
 
 
 def calc_bispecific_correct(row, a_code="BsAb (Correct)", b_code="LC1 Mispair (Incorrect)",
@@ -391,10 +592,7 @@ def calc_pairs(row, remove_zeros=True, fmoddf=None, keywords=None):
         if type(pyroglu) is bool:
             pass
         elif type(pyroglu) is str:
-            if pyroglu.lower() == "true":
-                pyroglu = True
-            elif pyroglu.lower() == "false":
-                pyroglu = False
+            pyroglu = pyroglu.lower() == "true"
         elif pyroglu is None:
             pyroglu = False
         else:
@@ -407,12 +605,11 @@ def calc_pairs(row, remove_zeros=True, fmoddf=None, keywords=None):
     for k in row.keys():
         for label in keywords:
             if label in k:
-                labels.append(k)
                 pairing = row[k]
                 # If it has a sequence, calculate parse the sequence name into an array
                 if type(pairing) is str and "Seq" in pairing:
                     pairing = pairing.replace("Seq", "")
-                    pairing = np.array(pairing.split("+"))
+                    pairing = np.array([p.strip() for p in pairing.split("+")])
                     # If any have * in them, assume that's multiplication
                     if any("*" in p for p in pairing):
                         print("Parsing Multiplication in Pairing:", pairing)
@@ -425,7 +622,7 @@ def calc_pairs(row, remove_zeros=True, fmoddf=None, keywords=None):
                                 except:
                                     n = 1
                                 for i in range(n):
-                                    newpairing.append(mult[1])
+                                    newpairing.append(mult[1].strip())
                             else:
                                 newpairing.append(p)
                         pairing = np.array(newpairing)
@@ -433,16 +630,19 @@ def calc_pairs(row, remove_zeros=True, fmoddf=None, keywords=None):
                     print(pairing)
                     # pairing = pairing.astype(int)
                     pairs.append(pairing)
+                    labels.append(k)
                 # If it is a float or int, add it to the array
                 elif type(pairing) is float or type(pairing) is int:
                     if math.isnan(pairing):
                         pairing = 0
                     pairs.append([pairing])
+                    labels.append(k)
                 else:
                     # If it's a string without Seq or something else, try to make it a float
                     try:
                         p = float(pairing)
                         pairs.append([p])
+                        labels.append(k)
                     except:
                         print("Error parsing pairing:", pairing, label)
 
@@ -450,8 +650,10 @@ def calc_pairs(row, remove_zeros=True, fmoddf=None, keywords=None):
     pmasses = []
     for i, pair in enumerate(pairs):
         masses = []
+        missing = []
         for j, p in enumerate(pair):
             mass = 0
+            found = True
             # If it is a number, just use it
             if type(p) is float or type(p) is int:
                 if math.isnan(p):
@@ -463,17 +665,20 @@ def calc_pairs(row, remove_zeros=True, fmoddf=None, keywords=None):
                 seqname = "Sequence " + str(p)
                 # Check if it should be reduced
                 reduced = check_string_for_seq(redstring, p)
+                found = False
 
                 for k in row.keys():
                     if k == seqname:
                         seq = row[k]
+                        # An empty cell is a missing sequence, not a mass of zero
+                        found = not (pd.isna(seq) or (type(seq) is str and not seq.strip()))
+                        if not found:
+                            break
                         # Calculate mass of the sequence
                         if type(seq) is str:
                             mass = calc_pep_mass(seq, all_cyst_ox=reduced, pyroglu=pyroglu)
                         elif type(seq) is float or type(seq) is int:
                             # If it's already a number, just use it
-                            if math.isnan(seq):
-                                seq = 0
                             mass = float(seq)
                         else:
                             # Something is wrong
@@ -487,6 +692,13 @@ def calc_pairs(row, remove_zeros=True, fmoddf=None, keywords=None):
 
             # Add the mass to the list
             masses.append(mass)
+            if not found:
+                missing.append(seqname)
+
+        if missing:
+            # A partial mass could match the wrong peak
+            print("Skipping", labels[i], "because of missing", ", ".join(missing))
+            masses = []
 
         pmass = np.sum(masses)
         pmasses.append(pmass)
@@ -624,9 +836,10 @@ def UPP_check_peaks(row, pks, tol, vmoddf=None, fmoddf=None, favor="Closest", in
 
             label = plabels[closeindex] + "+" + modlabels[closeindex2D[1]]
 
-            # Remove label from altmatches
-            if len(p.altmatches) > 0:
-                p.altmatches = np.delete(p.altmatches, np.argwhere(p.altmatches == label))
+            # Exclude the chosen label from both alternative arrays.
+            alternatives = p.altmatches != label
+            p.altmatches = p.altmatches[alternatives]
+            p.altmatcherrors = p.altmatcherrors[alternatives]
 
             # Remove the terminal + if it exists
             if label[-1] == "+":
@@ -652,17 +865,10 @@ def UPP_check_peaks(row, pks, tol, vmoddf=None, fmoddf=None, favor="Closest", in
                 ignoreheight += peakheights[i]
                 nignore += 1
 
-            elif "Incorrect" in rowkey:
-                # print("Incorrect", peakmass, label)
+            else:  # calc_pairs only returns Correct, Ignore, and Incorrect labels.
                 incorrectint += peakheights[i]
                 p.color = [1, 0, 0]  # Red
                 nincorr += 1
-
-            else:
-                print("Error: Something went wrong with row name parsing", rowkey)
-                # print("Incorrect", peakmass, label)
-                # incorrectint += peakheights[i]
-                # p.color = [1, 0, 0]  # Red
 
             plabelints[closeindex] += peakheights[i]
 

@@ -8,10 +8,12 @@ from unidec.modules.gui_elements.ChromWindow import ChromWindow
 from unidec.modules.gui_elements.parameter_controls import save_parameter_controls
 from unidec.modules.isolated_packages import FileDialogs
 from unidec.modules.ChromEng import ChromEngine, chrom_file_exts
-import platform
+from unidec.modules import dia_ptcr
 
 
 class ChromApp(MetaUniDecBase):
+    dev_startup_name = "UniChrom"
+
     def __init__(self, *args, **kwargs):
         """
         Initialize ChromApp
@@ -39,17 +41,6 @@ class ChromApp(MetaUniDecBase):
             self.open_file(self.infile)
             # self.on_dataprep_button(0)
             # self.on_auto(0)
-
-        if False:
-            path = "D:\\Data\\ShortCourse\\strepme.RAW"
-            # path = "D:\Data\ChromTest\SYJMX160819_04.hdf5"
-            self.open_file(path)
-
-        if False and platform.node() == 'CHEM-A90237':
-            self.open_most_recent()
-            self.on_pick_peaks()
-            # self.eng.export_peaks_2d_apex()
-            self.on_eic_integrate()
 
     def on_pick_peaks(self, e=None):
         super().on_pick_peaks(e)
@@ -90,10 +81,13 @@ class ChromApp(MetaUniDecBase):
             self.view.SetStatusText(str(self.eng.filename), number=0)
             self.load_to_gui()
             self.makeplotc()
-            if load_hdf5 and not batch:
+            if self.eng.dia_ptcr is not None:
+                self.update_hdf5(export=False)
+            elif load_hdf5 and not batch:
                 self.update_hdf5()
             self.write_to_recent(self.eng.config.hdf_file)
             self.view.menu.update_recent()
+            self.track_hdf5(self.eng.config.hdf_file)
         else:
             print("Could not find file:", path)
 
@@ -149,15 +143,24 @@ class ChromApp(MetaUniDecBase):
 
     def batch_run(self, paths):
         self.get_from_gui()
-        timestarts, timeends = self.eng.get_times()
+        from_dia = self.eng.dia_ptcr is not None
+        if not from_dia:
+            timestarts, timeends = self.eng.get_times()
         if paths is not None:
             for p in paths:
                 name = os.path.splitext(p)[0]
-                outpath = name + ".hdf5"
+                is_dia = self.eng.should_import_dia_ptcr(p)
+                if from_dia and not is_dia:
+                    print("Time selections are required to batch process:", p)
+                    continue
+                outpath = dia_ptcr.project_path(p) if is_dia else name + ".hdf5"
                 self.eng.config.write_hdf5(outpath)
                 try:
                     self.open_file(p, batch=True)
-                    self.on_list_add(timestarts, timeends)
+                    if is_dia:
+                        self.on_scanpart()
+                    else:
+                        self.on_list_add(timestarts, timeends)
                     self.on_auto()
                 except Exception as e:
                     print("Error with file:", p)
@@ -167,6 +170,13 @@ class ChromApp(MetaUniDecBase):
         save_parameter_controls((self.eng.config, self.view.window_controls))
 
     def load_to_gui(self):
+        is_dia = self.eng.dia_ptcr is not None
+        for control in (self.view.manual_add_button, self.view.cpeaksbutton, self.view.timepartbutton,
+                        self.view.swbutton, self.view.ctlcpeaks_param1, self.view.ctlmin, self.view.ctlscan,
+                        self.view.ctlswwin, self.view.ctlswoffset, self.view.ctltmin, self.view.ctltmax):
+            control.Enable(not is_dia)
+        self.view.scanpartbutton.SetLabel("Group by Isolation Setpoint" if is_dia else "Partition in Scan Steps of:")
+        self.view.panel.Layout()
         for control in self.view.window_controls:
             # Keep the scan window entered in the current view when a project loads.
             if control is not self.view.ctlscan:
@@ -196,8 +206,12 @@ class ChromApp(MetaUniDecBase):
     def on_selection(self, min, max, plot=True):
         self.view.SetStatusText("Averaging Scans...", number=1)
         self.view.SetStatusText("Please wait...", number=2)
-        self.eng.get_data_from_times(min, max)
-        self.view.SetStatusText("Time: %.2f to %.2f" % (self.eng.scans[2], self.eng.scans[3]), number=1)
+        if self.eng.get_data_from_times(min, max) is None:
+            self.view.plotm.clear_plot()
+            self.view.SetStatusText("Select one window or choose a spectrum from the list", number=1)
+            self.view.SetStatusText("", number=2)
+            return None
+        self.view.SetStatusText(f"{self.eng.axis_label}  {self.eng.scans[2]:.2f} to {self.eng.scans[3]:.2f}", number=1)
         self.view.SetStatusText("Scans: " + str(self.eng.scans[0]) + " to " + str(self.eng.scans[1]), number=2)
         if plot:
             try:
@@ -263,6 +277,14 @@ class ChromApp(MetaUniDecBase):
 
     def make_selection(self, index=0):
         print("Selection Index is now:", index)
+        if self.eng.dia_ptcr is not None:
+            spectrum = self.eng.data.spectra[index]
+            self.eng.mzdata = spectrum.rawdata
+            self.eng.procdata = None
+            self.view.SetStatusText(f"{self.eng.axis_label}  {spectrum.var1:.2f}", number=1)
+            self.view.SetStatusText(f"Scans averaged  {len(spectrum.attrs['scan_numbers'])}", number=2)
+            self.plot_single_mz()
+            return
         sstart = self.eng.data.spectra[index].attrs["scanstart"]
         send = self.eng.data.spectra[index].attrs["scanend"]
         tstart = self.eng.data.spectra[index].attrs["timestart"]
@@ -345,7 +367,7 @@ class ChromApp(MetaUniDecBase):
     def makeplotc(self, e=None):
         chromatogram, title = self.eng.get_selected_chromatogram()
         self.view.plotc.plotrefreshtop(chromatogram[:, 0], chromatogram[:, 1], title=title,
-                                       xlabel="Time (min)", ylabel="Intensity", zoom="fixed_span")
+                                       xlabel=self.eng.axis_label, ylabel="Intensity", zoom="fixed_span")
 
     def plot_chrom_shading(self, e=None):
         print("Chrom Shading Plot")
@@ -355,8 +377,10 @@ class ChromApp(MetaUniDecBase):
         max = np.amax(chromatogram[:, 1])
         for s in self.eng.data.spectra:
             if s.ignore == 0:
-                tstart = s.attrs["timestart"]
-                tend = s.attrs["timeend"]
+                if self.eng.dia_ptcr is not None:
+                    tstart, tend = s.var1 - s.var2 / 2, s.var1 + s.var2 / 2
+                else:
+                    tstart, tend = s.attrs["timestart"], s.attrs["timeend"]
                 # print(tstart, tend)
                 self.view.plotc.add_rect(tstart, min, tend - tstart, max - min, facecolor=s.color, nopaint=True,
                                          edgecolor=s.color)

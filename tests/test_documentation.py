@@ -4,6 +4,7 @@ import csv
 import importlib
 import inspect
 from pathlib import Path
+import platform
 import pkgutil
 import re
 import runpy
@@ -180,6 +181,8 @@ class TestSupportedDocumentation(unittest.TestCase):
 
         # Matplotlib can invoke font discovery during import on Linux.
         importlib.import_module("matplotlib.font_manager")
+        # NumPy can query the Windows version during its first import.
+        platform.machine()
         for page, names in HEADLESS_EXAMPLES.items():
             path = DOCS / page
             source = path.read_text(encoding="utf-8")

@@ -168,8 +168,9 @@ class UniChromSession(_SessionBase):
         """Replace project spectra with averaged scans in regular time windows.
 
         Use the importer's time units and a positive finite width. If set,
-        both bounds must be finite and increasing. They select window start
-        times. Each window requests a full interval of length ``width``.
+        both bounds must be finite and increasing. Scans outside them are
+        excluded, so the last window can be shorter than ``width``. Windows
+        without scans are skipped.
         """
         operation_id = self._begin_mutation()
         if operation_id is None:

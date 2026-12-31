@@ -231,6 +231,7 @@ class PeakTools2d(wx.Dialog):
         self.C = np.array([])
         self.fitmid = 0
         self.fitsig = 0
+        self.mz_fit_center = None
 
     def initialize_interface(self, data3, data2, config, width_field="dtsig"):
         """
@@ -350,7 +351,7 @@ class PeakTools2d(wx.Dialog):
         """
         self.config.mzsig = simp_string_to_value(self.outmzsig.GetValue())
         setattr(self.config, self.width_field, simp_string_to_value(self.outdtsig.GetValue()))
-        self.config.psfun = self.ctlpsfun.GetSelection()
+        self.config.psfun = int(self.psfun) if self.flipflag else self.ctlpsfun.GetSelection()
         self.Destroy()
         self.EndModal(wx.ID_OK)
 
@@ -371,13 +372,15 @@ class PeakTools2d(wx.Dialog):
         """
         if self.flipflag == 0:
             self.psfun = float(self.ctlpsfun.GetSelection())
-            pos = np.argmin(np.abs(self.mz - self.fitmid))
+            center = self.mz_fit_center
+            if center is None:
+                center = self.data[np.argmax(self.data[:, 1]), 0]
+            pos = np.argmin(np.abs(self.mz - center))
             intdt = self.C[pos]
             self.data2 = np.column_stack((self.dt, intdt))
             self.data, self.data2 = self.data2, self.data
             self.plot1.plotrefreshtop(self.data[:, 0], self.data[:, 1], title="Data", xlabel=self.label,
                                       ylabel="Normalized Intensity", zoom="span", zoomout=True)
-            self.outmzsig.SetValue(str(self.fitsig))
             self.flipflag = 1
             if self.outdtsig.GetValue() != "":
                 self.ctlsigguess.SetValue(self.outdtsig.GetValue())
@@ -387,10 +390,10 @@ class PeakTools2d(wx.Dialog):
         else:
             self.ctlpsfun.SetSelection(int(self.psfun))
             self.data, self.data2 = self.data2, self.data
-            self.outdtsig.SetValue(str(self.fitsig))
-            self.on_reset(0)
             self.flipflag = 0
-            self.ctlsigguess.SetValue(self.outmzsig.GetValue())
+            self.on_reset(0)
+            if self.outmzsig.GetValue():
+                self.ctlsigguess.SetValue(self.outmzsig.GetValue())
         pass
 
     def on_reset(self, e):
@@ -407,7 +410,8 @@ class PeakTools2d(wx.Dialog):
         newmax = np.amax(self.data[:, 0])
         boo1 = np.logical_and(self.data[:, 0] < newmax, self.data[:, 0] > newmin)
         self.centdat = self.data[boo1]
-        self.plot1.plotrefreshtop(self.centdat[:, 0], self.centdat[:, 1], title="Data", xlabel="m/z (Th)",
+        xlabel = self.label if self.flipflag else "m/z (Th)"
+        self.plot1.plotrefreshtop(self.centdat[:, 0], self.centdat[:, 1], title="Data", xlabel=xlabel,
                                   ylabel="Normalized Intensity", zoom="span", zoomout=True)
 
     def on_center(self, e):
@@ -469,6 +473,7 @@ class PeakTools2d(wx.Dialog):
         # Show the results
         print(self.fitmid, self.fitsig)
         if self.flipflag == 0:
+            self.mz_fit_center = self.fitmid
             self.outmzsig.SetValue(str(fitout[0]))
         else:
             self.outdtsig.SetValue(str(fitout[0]))

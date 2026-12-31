@@ -233,8 +233,8 @@ def calc_averagine_isotope_dist(mass, mono=False, charge=None, adductmass=1.0072
     if adductmass is None:
         adductmass = 0.0
 
-    if z is not None and z != 0:
-        dist[:, 0] = (dist[:, 0] + z * adductmass) / z
+    if z != 0:
+        dist[:, 0] = (dist[:, 0] + z * adductmass) / abs(z)
 
     if crop:
         b1 = dist[:, 1] > np.amax(dist[:, 1]) * 0.01

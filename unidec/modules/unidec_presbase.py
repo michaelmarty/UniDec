@@ -7,6 +7,7 @@ import numpy as np
 import unidec.tools as ud
 from unidec.modules import ManualSelectionWindow, peakstructure
 from unidec.modules import SubDiv, miscwindows
+from unidec.modules.dev_startup import run_dev_startup
 import sys
 import getopt
 
@@ -18,7 +19,11 @@ class UniDecPres(object):
     Presenter contains UniDec engine at self.eng and main GUI window at self.view
     """
 
+    # Name of the app in dev_startup.json; None opens nothing.
+    dev_startup_name = None
+
     def __init__(self, ignore_args=False, *args, **kwargs):
+        self.ignore_args = ignore_args
         self.timer = None
         self.wx_app = wx.App(redirect=False)
         self.eng = None
@@ -60,6 +65,7 @@ class UniDecPres(object):
         self.wx_app.SetVendorName("Michael Marty - University of Arizona")
 
         self.view.Show()
+        run_dev_startup(self)
         self.wx_app.MainLoop()
 
     # def on_end_session(self):
@@ -457,7 +463,7 @@ class UniDecPres(object):
             linewidth = 1.75
 
         # TODO: Take away black background on colored lines
-        for p in self.eng.pks.peaks:
+        for p in pks.peaks:
             if p.mass in peaksel:
                 if not ud.isempty(p.intervalFWHM):
                     # limits = p.integralrange
@@ -882,28 +888,33 @@ class UniDecPres(object):
     def write_to_recent(self, path=None):
         if path is None:
             path = os.path.join(self.eng.config.dirname, self.eng.config.filename)
+        path = os.fspath(path)
 
-        with open(self.eng.config.recentfile, 'a') as file:
-            file.write(path + "\n")
-
-        self.recent_files = self.read_recent()
+        recent_files = list(self.read_recent()) if os.path.isfile(self.eng.config.recentfile) else []
+        if os.path.isfile(path):
+            recent_files = [path] + [p for p in recent_files if p != path]
+        self.recent_files = recent_files[:10]
         self.cleanup_recent_file(self.recent_files)
 
     def read_recent(self):
         if os.path.isfile(self.eng.config.recentfile):
-            with open(self.eng.config.recentfile, 'r') as file:
-                lines = []
-                for l in file:
-                    p = l.strip("\n")
-                    try:
-                        if os.path.isfile(p):
-                            lines.append(p)
-                    except:
-                        pass
+            try:
+                with open(self.eng.config.recentfile, encoding="utf-8") as file:
+                    paths = list(file)
+            except UnicodeDecodeError:
+                with open(self.eng.config.recentfile, encoding="locale") as file:
+                    paths = list(file)
+            lines = []
+            for line in paths:
+                path = line.rstrip("\n")
+                try:
+                    if os.path.isfile(path):
+                        lines.append(path)
+                except OSError:
+                    pass
         else:
             self.eng.config.recentfile = os.path.join(self.eng.config.UniDecDir, "recent.txt")
-            with open(self.eng.config.recentfile, 'w') as file:
-                pass  # Create empty file
+            self.cleanup_recent_file([])
             return []
 
         if not ud.isempty(lines):
@@ -916,11 +927,9 @@ class UniDecPres(object):
         return lines
 
     def cleanup_recent_file(self, recent_files):
-        with open(self.eng.config.recentfile, "r+") as f:
+        with open(self.eng.config.recentfile, "w", encoding="utf-8") as f:
             for p in recent_files[::-1]:
-                l = p + '\n'
-                f.write(l)
-            f.truncate()
+                f.write(p + '\n')
 
     def open_most_recent(self, e=None):
         recent_files = self.read_recent()
@@ -952,11 +961,17 @@ class UniDecPres(object):
         self.quick_auto()
 
     def on_timer2(self, e=None):
+        from UniDecImporter.ImporterFactory import ImporterFactory
+
         print("Event")
         print("Refreshing: ", self.top_path)
         file_directory = os.path.dirname(self.top_path)
         file_name = os.path.basename(self.top_path)
-        maxtime = ud.get_max_time(self.top_path)
+        importer = ImporterFactory.create_importer(self.top_path)
+        try:
+            maxtime = importer.get_max_time()
+        finally:
+            importer.close()
         print("Latest Time:", maxtime)
 
         mintime = maxtime - 1

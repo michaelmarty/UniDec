@@ -14,7 +14,7 @@ import numpy as np
 
 from unidec._session_base import _SessionBase
 from unidec.engine import UniDec
-from unidec.tools import native_diagnostic_excerpt
+from unidec.modules.run_binary import native_diagnostic_excerpt
 
 
 class UniDecSessionEngineAdapter:

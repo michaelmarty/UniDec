@@ -250,6 +250,11 @@ class meta_menu(_BuiltInPresets, _FileMenu):
             self.parent.Bind(wx.EVT_MENU, self.pres.on_ultra_meta, self.menuUM)
 
         # Setting up the Advanced Menu
+        self.dia_ptcr_toggle = self.advancedmenu.AppendCheckItem(
+            wx.ID_ANY, "Auto-Detect DIA-PTCR", "Group matching Thermo RAW files by isolation setpoint on import")
+        self.dia_ptcr_toggle.Check(self.pres.eng.dia_ptcr_enabled)
+        self.parent.Bind(wx.EVT_MENU, self.on_toggle_dia_ptcr, self.dia_ptcr_toggle)
+        self.advancedmenu.AppendSeparator()
         self.menuReset = self.advancedmenu.Append(wx.ID_ANY, "Reset To Factory Default", "Reset Parameters to Default")
         self.parent.Bind(wx.EVT_MENU, self.pres.on_reset, self.menuReset)
         self.advancedmenu.AppendSeparator()
@@ -412,6 +417,9 @@ class meta_menu(_BuiltInPresets, _FileMenu):
         # self.Append(self.advancedmenu, "Advanced")
         # self.Append(self.experimentalmenu, "Experimental")
         pass
+
+    def on_toggle_dia_ptcr(self, event):
+        self.pres.eng.dia_ptcr_enabled = event.IsChecked()
 
     def _load_example(self, pos):
         path = self.masterd2[pos, 1]

@@ -1,13 +1,5 @@
+from unidec.modules import isodec_paths  # Before anything that loads IsoDec.
 from pathlib import Path
-import sys
-
-_local_isodec = Path(__file__).resolve().parents[2] / "IsoDec"
-if (_local_isodec / "isodec" / "__init__.py").is_file():
-    sys.path.insert(0, str(_local_isodec))
-_local_isogen = _local_isodec / "extern" / "IsoGen"
-if (_local_isogen / "isogen" / "__init__.py").is_file():
-    sys.path.insert(0, str(_local_isogen))
-
 import unidec.tools as ud
 from unidec.modules.unidec_presbase import UniDecPres
 from isodec.runtime import IsoDecRuntime
@@ -22,13 +14,14 @@ from unidec.modules.peakstructure import Peaks
 from isodec.datatools import check_spacings, get_all_centroids
 import numpy as np
 from unidec.modules.isolated_packages import FileDialogs
-import platform
 from copy import deepcopy
 
 
 class IsoDecPres(UniDecPres):
-    def __init__(self):
-        super().__init__()
+    dev_startup_name = "IsoDec"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
         self.isodeceng = IsoDecRuntime()
         self.eng = UniDec()
         self.match_source_ready = False
@@ -37,20 +30,11 @@ class IsoDecPres(UniDecPres):
         self.view = IsoDecView(self, "IsoDec", self.eng.config, iconfile=None)
         self.recent_files = self.read_recent()
         self.view.menu.update_recent()
-        try:
-            if (platform.node() == 'CHEM-A90237' or platform.node() == 'Aurora25') and True:
-                # self.on_ex()
-                file = "C:\\Data\\Volker noisy protein spectra\\Protein+cov-binder_#212#141.txt"
-                # file = "C:\\Data\\Yuri\\CA2_Sim_a_y_c_z_34+_LTQ-FT 21T_100k_Charge Reduction-yes_adduct_N-term_MP2_pi200_IntGaus_NoP_N3.csv"
-                file = "C:\\Python\\UniDecDev\\unidec\\bin\\Example Data\\IsoDec\\test2.txt"
-                self.on_open_file(file)
-                self.on_unidec_button()
-                self.on_plot_peaks()
-                # self.on_plot_dists()
-
-        except:
-            pass
-        #self.on_remove_assigned_peaks()
+        if self.infile is not None:
+            if os.path.exists(self.infile):
+                self.on_open_file(self.infile)
+            else:
+                print("Could not find file:", self.infile)
 
     def on_init_config(self, e=None):
         self.isodeceng.config.__init__()
@@ -112,15 +96,10 @@ class IsoDecPres(UniDecPres):
         # If dirname is not passed, open the dialog and get the path
         if dirname is None:
             # This will open the dialog and get the directory path as a string
-            self.eng.config.dirname = FileDialogs.open_single_dir_dialog("Choose a raw file", '')
-        else:
-            # If dirname is passed directly, use that
-            self.eng.config.dirname = dirname
-
-        # Ensure the directory is a valid string
-        if self.eng.config.dirname is None:
-            print("No directory selected.")
+            dirname = FileDialogs.open_single_dir_dialog("Choose a raw file", '')
+        if not dirname:
             return
+        self.eng.config.dirname = dirname
 
         # Check if the directory exists and handle accordingly
         binsize = None
@@ -727,8 +706,8 @@ class IsoDecPres(UniDecPres):
             print("Data Encoding Threshold may be too high. Are you sure about this?")
             found_warning = True
 
-        # Warn if either the mz window values are greater than 4
-        if np.abs(self.eng.config.idconfig.mzwindowlb) < -6.5:
+        # Warn when either side of the m/z window exceeds 6.5.
+        if np.abs(self.eng.config.idconfig.mzwindowlb) > 6.5:
             print("Lower m/z window is very high. Are you sure?")
             found_warning = True
         if np.abs(self.eng.config.idconfig.mzwindowub) > 6.5:

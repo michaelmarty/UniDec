@@ -8,9 +8,7 @@ import numpy as np
 
 from unidec.modules.ChromEng import ChromEngine
 from unidec.unichrom_session import UniChromSession
-
-
-UNIDEC_ROOT = Path(__file__).resolve().parents[1]
+from tests._test_support import configure_synthetic_triangle, require_engine, synthetic_triangle
 
 
 class TestUniChromSession(unittest.TestCase):
@@ -60,6 +58,7 @@ class TestUniChromSession(unittest.TestCase):
         importer.get_tic.return_value = [[0.0, 10.0], [1.0, 20.0], [2.0, 5.0]]
         importer.get_bpc.return_value = [[0.0, 4.0], [1.0, 8.0], [2.0, 3.0]]
         importer.scans = [1, 2, 3]
+        importer.times = [0.0, 1.0, 2.0]
         importer.get_scans_from_times.side_effect = lambda values: [
             int(values[0]) + 1, int(values[1]) + 1]
         importer.get_avg_scan.return_value = np.array([[500.0, 10.0], [501.0, 5.0]])
@@ -304,11 +303,11 @@ class TestUniChromSession(unittest.TestCase):
                     self.assertEqual(stale["state"], failed["state"])
                     self.assertFalse(session._lock.locked())
 
+    @require_engine
     @patch("unidec.modules.ChromEng.ImporterFactory.create_importer")
     def test_managed_windows_complete_native_workflow(self, create_importer):
         importer = self._importer()
-        importer.get_avg_scan.return_value = np.loadtxt(
-            UNIDEC_ROOT / "unidec" / "bin" / "Example Data" / "ADH.txt")
+        importer.get_avg_scan.return_value = synthetic_triangle()
         create_importer.return_value = importer
         with tempfile.TemporaryDirectory(prefix="unichrom-input-") as input_directory, \
                 tempfile.TemporaryDirectory(prefix="unichrom-work-") as working_directory:
@@ -322,11 +321,12 @@ class TestUniChromSession(unittest.TestCase):
             )
             self.assertTrue(session.open_chromatogram(source)["ok"])
             self.assertTrue(session.create_time_windows(1.0, 0.0, 2.0)["ok"])
+            configure_synthetic_triangle(session.engine)
             update = session.set_parameters({
-                "startz": 5,
-                "endz": 50,
-                "masslb": 10000,
-                "massub": 250000,
+                "startz": 2,
+                "endz": 2,
+                "masslb": -950,
+                "massub": -1050,
                 "mzbins": 1,
                 "chromsig": 0,
             })
@@ -340,6 +340,7 @@ class TestUniChromSession(unittest.TestCase):
             self.assertTrue(results["ok"], results)
             self.assertEqual(results["results"]["window_count"], 2)
             self.assertGreater(results["results"]["peak_count"], 0)
+            self.assertEqual(results["results"]["peaks"][0]["mass"], 1000)
             self.assertLessEqual(len(results["results"]["peaks"]), 5)
             self.assertEqual(source.read_bytes(), original)
             manifest = session.get_run_manifest(response["operation_id"])["manifest"]

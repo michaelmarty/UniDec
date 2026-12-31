@@ -1,3 +1,4 @@
+from itertools import combinations
 import sys
 import wx.lib.mixins.listctrl as listmix
 import wx
@@ -24,7 +25,7 @@ def closest(x, y, manlist):
     Used in correcting overlapping rectanges.
     :param x: Float
     :param y: Float
-    :param manlist: Array of manual assignment for IMMS (N x 5)
+    :param manlist: IM-MS ranges with assigned charges.
     :return: out, pos
 
     out is the line in manlist that is closest.
@@ -48,7 +49,7 @@ def closest(x, y, manlist):
 def correctassignments(manlist, xdat, ydat):
     """
     Correct the manual assignments so that they are not overlapping in IM-MS.
-    :param manlist: List of manual assignments in (N x 5) array.
+    :param manlist: IM-MS ranges with assigned charges.
     :param xdat: x-axis (m/z)
     :param ydat: y-axis (arrival time)
     :return: manlist3, a new array of values corrected to eliminate overlap.
@@ -59,8 +60,8 @@ def correctassignments(manlist, xdat, ydat):
         manlist2.append(row)
     manlist2 = np.array(manlist2)
 
-    for i, x in enumerate(xdat):
-        for j, y in enumerate(ydat):
+    for x in xdat:
+        for y in ydat:
             l, pos = closest(x, y, manlist)
             if abs(x - l[0]) < l[1] and abs(y - l[2]) < l[3]:
                 if x < manlist2[pos, 0]:
@@ -95,8 +96,8 @@ def range_overlap(a_min, a_max, b_min, b_max):
 def checkoverlap(l1, l2):
     """
     Check whether two lines of manual assignments are overlapping.
-    :param l1: Line 1 (1 x 5)
-    :param l2: Line 2 (1 x 5)
+    :param l1: First rectangle's x and y bounds.
+    :param l2: Second rectangle's x and y bounds.
     :return: True if overlapping, False if not.
     """
     return range_overlap(l1[0], l1[1], l2[0], l2[1]) and range_overlap(l1[2], l1[3], l2[2], l2[3])
@@ -105,21 +106,19 @@ def checkoverlap(l1, l2):
 def detectoverlap(manlist):
     """
     For a list of IM-MS manual assignments, check if any of the rectangles are overlapping.
-    :param manlist: Array of manual assignments (N x 5)
+    :param manlist: IM-MS ranges with optional assigned charges.
     :return: True if overlapping, False if not.
     """
     manlist2 = []
     for l in manlist:
-        row = [l[0] - l[1], l[0] + l[1], l[2] - l[3], l[2] + l[3], l[4]]
+        row = [l[0] - l[1], l[0] + l[1], l[2] - l[3], l[2] + l[3]]
         manlist2.append(row)
-    manlist2 = np.array(manlist2)
 
-    for l1 in manlist2:
-        for l2 in manlist2:
-            if np.all(np.array(l1) != np.array(l2)) and checkoverlap(l1, l2):
-                print("Overlap of rectangles detected")
-                print(l1, l2)
-                return True
+    for l1, l2 in combinations(manlist2, 2):
+        if checkoverlap(l1, l2):
+            print("Overlap of rectangles detected")
+            print(l1, l2)
+            return True
     return False
 
 
@@ -228,12 +227,11 @@ class _SelectionListCtrlPanel(wx.Panel):
         item = self.list.GetFirstSelected()
         num = self.list.GetSelectedItemCount()
         self.selection = []
-        self.selection.append(item)
-        for i in range(1, num):
-            item = self.list.GetNextSelected(item)
+        for _ in range(num):
             self.selection.append(item)
-        for i in range(0, num):
-            self.list.DeleteItem(self.selection[num - i - 1])
+            item = self.list.GetNextSelected(item)
+        for item in reversed(self.selection):
+            self.list.DeleteItem(item)
 
 
 class ManualListCtrlPanel(_SelectionListCtrlPanel):
@@ -248,6 +246,7 @@ class _SelectionDialog(wx.Dialog):
     _cd_axis_label = "Arrival Time (ms)"
     _require_plot_data = False
     _reset_plot_zoom = False
+    _correct_im_overlaps = False
 
     def __init__(self, *args, **kwargs):
         """
@@ -355,8 +354,8 @@ class _SelectionDialog(wx.Dialog):
         if not ud.isempty(rows):
             rows = self._nonzero_ranges(rows)
         setattr(self.config, self._config_field, rows if len(rows) > 0 else [])
-        self.Destroy()
         self.EndModal(wx.ID_OK)
+        self.Destroy()
 
     @staticmethod
     def _nonzero_ranges(rows):
@@ -369,8 +368,8 @@ class _SelectionDialog(wx.Dialog):
         :param e: Unused event
         :return: None
         """
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)
+        self.Destroy()
 
     def on_clear(self, e):
         """
@@ -423,8 +422,8 @@ class _SelectionDialog(wx.Dialog):
             ranges = self._nonzero_ranges(ranges)
             colormap = mpl.colormaps['rainbow'].resampled(len(ranges))
             xcolors = colormap(np.arange(len(ranges)))
-            if self.tdflag == 1:
-                # Try to correct for overlapping regions in IM-MS.
+            if self.tdflag == 1 and self._correct_im_overlaps:
+                # Resolve competing charge assignments. Smash ranges can overlap.
                 try:
                     if detectoverlap(ranges):
                         ranges = correctassignments(ranges, np.unique(self.data[:, 0]),
@@ -450,11 +449,9 @@ class _SelectionDialog(wx.Dialog):
         import_file_name = FileDialogs.open_file_dialog("Open File", file_types="*.*")
         if import_file_name is None:
             return
-        rows = np.loadtxt(import_file_name)
+        rows = np.loadtxt(import_file_name, ndmin=2)
         columns = self.masslistbox.list.GetColumnCount()
-        if rows.shape == (columns,):
-            rows = [rows]
-        if len(rows[0]) == columns:
+        if rows.shape[1] == columns:
             self.masslistbox.list.populate(rows)
 
 
@@ -464,6 +461,7 @@ class ManualSelection(_SelectionDialog):
     _list_label = "Manual List"
     _list_panel = ManualListCtrlPanel
     _config_field = "manuallist"
+    _correct_im_overlaps = True
 
 
 class SmashSelection(_SelectionDialog):

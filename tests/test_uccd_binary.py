@@ -15,6 +15,15 @@ from unidec.modules.CDEng import (
 
 
 class TestUCCDBinary(unittest.TestCase):
+    def test_writer_rejects_unrepresentable_sparse_indexes_before_allocating(self):
+        axis = np.arange(65536, dtype=np.float32)
+        cube = np.broadcast_to(np.uint8(0), (1, len(axis), len(axis)))
+        with tempfile.TemporaryDirectory() as directory:
+            filename = os.path.join(directory, "overflow.bin")
+            with self.assertRaisesRegex(ValueError, "too large for 32-bit sparse indexes"):
+                write_uccd_binary(filename, [0.0], axis, axis, cube)
+            self.assertFalse(os.path.exists(filename))
+
     def test_writer_clips_negative_demultiplexing_sidelobes(self):
         chromaxis = np.array([0.0, 1.0])
         mzaxis = np.array([1000.0, 1100.0])
@@ -127,6 +136,8 @@ class TestUCCDBinary(unittest.TestCase):
             write_uccd_binary(valid_file, *axes, np.ones((1, 1, 1)))
             with self.assertRaisesRegex(ValueError, "m/z axis does not match"):
                 read_uccd_binary(valid_file, expected_axes=(axes[0], np.array([200.0]), axes[2]))
+            with self.assertRaisesRegex(ValueError, "Expected UCCD m/z axis cannot be converted"):
+                read_uccd_binary(valid_file, expected_axes=(axes[0], ["invalid"], axes[2]))
 
 
 if __name__ == "__main__":

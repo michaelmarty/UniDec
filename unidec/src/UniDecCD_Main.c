@@ -32,77 +32,71 @@ void setup_blur_m(int* mupind, int* mloind, const float* mzdat, const float* zda
 	}
 }
 
-void precompute_fft2D(const float* list2, const int* size, fftwf_complex * out2) {
-	const int length = size[0] * size[1];
-	fftwf_complex *in2 = (fftwf_complex *) fftwf_malloc(sizeof(fftwf_complex) * length);
-	#pragma omp parallel for schedule(dynamic)
-	for (int i = 0; i < length; i++)
-	{
-		in2[i][0] = list2[i];
-		in2[i][1] = 0;
-	}
-	fftwf_plan p2 = fftwf_plan_dft_2d(size[0], size[1], in2, out2, FFTW_FORWARD, FFTW_ESTIMATE);
-	fftwf_execute(p2);
-	fftwf_destroy_plan(p2);
-	fftwf_free(in2);
+typedef struct {
+	int length;
+	int spectrum_length;
+	float *real_work;
+	fftwf_complex *spectrum_work;
+	fftwf_plan forward;
+	fftwf_plan backward;
+} CDFFTContext;
+
+static void destroy_fft_CD(CDFFTContext *fft)
+{
+	if (fft->forward != NULL) { fftwf_destroy_plan(fft->forward); }
+	if (fft->backward != NULL) { fftwf_destroy_plan(fft->backward); }
+	fftwf_free(fft->real_work);
+	fftwf_free(fft->spectrum_work);
 }
 
-void fftconvolve2D_precomputed(float* corr, const float* list1, const fftwf_complex * out2, const int* size, fftwf_plan p1, fftwf_plan p3, fftwf_complex * in1, const fftwf_complex * out1)
+static int initialize_fft_CD(CDFFTContext *fft, const int size[3], const int length)
 {
-	const int length = size[0] * size[1];
+	fft->length = length;
+	fft->spectrum_length = size[0] * (size[1] / 2 + 1);
+	fft->real_work = fftwf_malloc((size_t)length * sizeof(float));
+	fft->spectrum_work = fftwf_malloc((size_t)fft->spectrum_length * sizeof(fftwf_complex));
+	if (fft->real_work == NULL || fft->spectrum_work == NULL) { return 0; }
 
-	#pragma omp parallel for schedule(dynamic)
-	for (int i = 0; i < length; i++)
-	{
-		in1[i][0] = list1[i];
-		in1[i][1] = 0;
-	}
-
-	fftwf_execute(p1);
-
-	#pragma omp parallel for schedule(dynamic)
-	for (int i = 0; i < length; i++)
-	{
-		const float a = out1[i][0];
-		const float b = out1[i][1];
-		const float c = out2[i][0];
-		const float d = out2[i][1];
-		in1[i][0] = a * c - b * d;
-		in1[i][1] = b * c + a * d;
-	}
-
-	fftwf_execute(p3);
-
-	#pragma omp parallel for schedule(dynamic)
-	for (int i = 0; i < length; i++)
-	{
-		corr[i] = out1[i][0] / (float) length;
-	}
+	fft->forward = fftwf_plan_dft_r2c_2d(size[0], size[1], fft->real_work,
+	                                   fft->spectrum_work, FFTW_ESTIMATE);
+	fft->backward = fftwf_plan_dft_c2r_2d(size[0], size[1], fft->spectrum_work,
+	                                    fft->real_work, FFTW_ESTIMATE);
+	return fft->forward != NULL && fft->backward != NULL;
 }
 
-void complex_conjugate(const fftwf_complex* in, fftwf_complex* out, const int length)
+static void precompute_kernel_CD(CDFFTContext *fft, const float *kernel,
+                                 fftwf_complex *kernel_spectrum)
 {
-	#pragma omp parallel for schedule(dynamic)
-	for (int i = 0; i < length; i++)
-	{
-		out[i][0] = in[i][0];
-		out[i][1] = -in[i][1];
+	memcpy(fft->real_work, kernel, (size_t)fft->length * sizeof(float));
+	fftwf_execute(fft->forward);
+	memcpy(kernel_spectrum, fft->spectrum_work,
+	       (size_t)fft->spectrum_length * sizeof(fftwf_complex));
+}
+
+static void fftconvolve_CD(float *output, const float *input, const fftwf_complex *kernel_spectrum,
+                           const int conjugate_kernel, CDFFTContext *fft)
+{
+	memcpy(fft->real_work, input, (size_t)fft->length * sizeof(float));
+	execute_real_fft_convolution(fft->forward, fft->backward, fft->spectrum_work,
+	                             kernel_spectrum, fft->spectrum_length, conjugate_kernel, 32768);
+	#pragma omp parallel for schedule(static) if(fft->length >= 32768)
+	for (int i = 0; i < fft->length; i++) {
+		output[i] = fft->real_work[i] / (float)fft->length;
 	}
 }
 
 
 int run_unidec_CD(int argc, char* argv[], Config config) {
 
-	time_t starttime, endtime;
-	starttime = time(NULL);
+	const time_t starttime = time(NULL);
+	int result = 1;
 
 	printf("Opening File: %s\n", config.infile);
-	int lines=0;
-	lines = getfilelength(config.infile);
-
-	// printf("Length of data: %d\n", lines);
+	const int lines = getfilelength(config.infile);
 
 	int size[3] = { 0,0,0 };
+	CDFFTContext fft = {0};
+	fftwf_complex *kernel_spectrum = NULL;
 
 	int* zupind = NULL, * zloind = NULL, * nztab = NULL;
 	int* mupind = NULL, * mloind = NULL;
@@ -112,54 +106,48 @@ int run_unidec_CD(int argc, char* argv[], Config config) {
 		* zdat = NULL, * zext = NULL,
 		* dataInt = NULL,
 		* peakshape = NULL,
-		*mkernel = NULL,
-		*blur = NULL, *newblur=NULL, *newblur2=NULL, *oldblur=NULL, *smooth_sums=NULL
-		;
+		* blur = NULL, * newblur = NULL, * newblur2 = NULL, * oldblur = NULL,
+		* smooth_sums = NULL;
 
 	//Reading In Data
+	if (lines == 0) {
+		fprintf(stderr, "Invalid CD grid dimensions: input is empty\n");
+		goto cleanup;
+	}
 	mzdat = calloc(lines, sizeof(float));
 	zdat = calloc(lines, sizeof(float));
 	dataInt = calloc(lines, sizeof(float));
 	if (mzdat == NULL || zdat == NULL || dataInt == NULL) {
-		printf("Error allocating memory for data arrays\n");
-		exit(1);
+		fprintf(stderr, "Error allocating memory for data arrays\n");
+		goto cleanup;
 	}
 	readfile3(config.infile, lines, mzdat, zdat, dataInt);
 
-	//Determine the maximum intensity in the data
-	float dmax = Max(dataInt, lines);
-	//float betafactor = 1;
-	//if (dmax > 1) { betafactor = dmax; }
+	if (!ValidateRectangularGrid(mzdat, zdat, lines, size)) {
+		fprintf(stderr, "Invalid CD grid: expected finite, increasing m/z and charge axes with identical charge coordinates in every m/z block\n");
+		goto cleanup;
+	}
+	size[2] = lines;
+	printf("Dimensions of data: %d mz by %d z: %d total\n", size[0], size[1], lines);
+	if (lines > 155E6) { printf("Warning: May exceed system memory capacity\n"); }
 
-
-	//Getting Dimension Sizes of Data
-	size[0] = GetSize0(mzdat, lines);
-	size[1] = GetSize1(zdat, lines);
-	int totlen = size[0] * size[1] ;
-	size[2] = totlen;
-	printf("Dimensions of data: %d mz by %d z: %d total\n", size[0], size[1], totlen);
-	if (totlen > 155E6) { printf("Warning: May exceed system memory capacity\n"); }
-
-	// Set Up FFT stuff
-	fftwf_complex* in1, * out1;
-	fftwf_plan p1, p3;
-	in1 = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * lines);
-	out1 = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * lines);
-	p1 = fftwf_plan_dft_2d(size[0], size[1], in1, out1, FFTW_FORWARD, FFTW_ESTIMATE);
-	p3 = fftwf_plan_dft_2d(size[0], size[1], in1, out1, FFTW_BACKWARD, FFTW_ESTIMATE);
+	if (!initialize_fft_CD(&fft, size, lines)) {
+		fprintf(stderr, "Error creating CD real FFT workspace or plans\n");
+		goto cleanup;
+	}
 
 	//Extracting mz and z ranges
 	mzext = calloc(size[0], sizeof(float));
 	zext = calloc(size[1], sizeof(float));
 	if (mzext == NULL || zext == NULL) {
-		printf("Error allocating memory for mz and z extents\n");
-		exit(1);
+		fprintf(stderr, "Error allocating memory for mz and z extents\n");
+		goto cleanup;
 	}
 	PullXY(mzext, zext, mzdat, zdat, size);
 	nztab = calloc(size[1], sizeof(int));
 	if (nztab == NULL) {
-		printf("Error allocating memory for charge states\n");
-		exit(1);
+		fprintf(stderr, "Error allocating memory for charge states\n");
+		goto cleanup;
 	}
 	int suppression_harmonic = config.suppression_harmonic;
 	if (!setup_suppression_ztab(nztab, zext, size[1]) && suppression_harmonic > 0) {
@@ -173,22 +161,18 @@ int run_unidec_CD(int argc, char* argv[], Config config) {
 	mzranges[3] = zext[size[1] - 1];
 	printf("MZ Range: %f to %f\n", mzranges[0], mzranges[1]);
 	printf("Z Range: %f to %f\n", mzranges[2], mzranges[3]);
-	float maxint = Max(dataInt, lines);
+	const float maxint = Max(dataInt, lines);
+	const int no_signal = maxint == 0 && IsAllZero(dataInt, lines);
 	printf("Max Int: %f\n", maxint);
-	float betafactor = 1;
-	if (dmax > 1) { betafactor=maxint; }
+	const float betafactor = maxint > 1 ? maxint : 1;
 
-	// Set Up Peak Shapes
+	// Set up the kernel and its spectrum.
 	peakshape = calloc(lines, sizeof(float));
-	mkernel = calloc(lines, sizeof(float));
-	if (peakshape == NULL || mkernel == NULL) {
-		printf("Error allocating memory for peak shape and kernel\n");
-		exit(1);
+	kernel_spectrum = fftwf_malloc((size_t)fft.spectrum_length * sizeof(fftwf_complex));
+	if (peakshape == NULL || kernel_spectrum == NULL) {
+		fprintf(stderr, "Error allocating memory for CD peak shape and spectrum\n");
+		goto cleanup;
 	}
-	fftwf_complex* peakshape_FFT, *inverse_peakshape_FFT, *mkernel_FFT;
-	peakshape_FFT = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * lines);
-	inverse_peakshape_FFT = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * lines);
-	mkernel_FFT = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * lines);
 
 	//Make Peak Shape Kernel
 	MakeKernel2D(peakshape, size, mzext, zext, config.mzsig, config.csig, config.psfun, config.zpsfun);
@@ -196,8 +180,7 @@ int run_unidec_CD(int argc, char* argv[], Config config) {
 	// a unit-area response kernel to conserve the input signal.
 	NormSum(peakshape, lines);
 	// Precompute FFTs
-	precompute_fft2D(peakshape, size, peakshape_FFT);
-	complex_conjugate(peakshape_FFT, inverse_peakshape_FFT, lines);
+	precompute_kernel_CD(&fft, peakshape, kernel_spectrum);
 
 	printf("Peak Shape Set, %d %d %f\n", config.psfun, config.zpsfun, Max(peakshape, size[0] * size[1]));
 
@@ -206,8 +189,8 @@ int run_unidec_CD(int argc, char* argv[], Config config) {
 	zupind = calloc(lines, sizeof(int));
 	zloind = calloc(lines, sizeof(int));
 	if (zupind == NULL || zloind == NULL) {
-		printf("Error allocating memory for charge blur indices\n");
-		exit(1);
+		fprintf(stderr, "Error allocating memory for charge blur indices\n");
+		goto cleanup;
 	}
 	if (config.zsig != 0) { setup_blur_z(zupind, zloind, mzdat, zdat, lines, config.adductmass, mzranges, size);
 	printf("Charge Blur Set. Suppression: %d %f %d %d\n", config.suppression_topn, config.suppression_topx, config.suppression_satellite, config.suppression_harmonic);
@@ -217,8 +200,8 @@ int run_unidec_CD(int argc, char* argv[], Config config) {
 	mupind = calloc(lines, sizeof(int));
 	mloind = calloc(lines, sizeof(int));
 	if (mupind == NULL || mloind == NULL) {
-		printf("Error allocating memory for mass blur indices\n");
-		exit(1);
+		fprintf(stderr, "Error allocating memory for mass blur indices\n");
+		goto cleanup;
 	}
 	if (config.msig != 0) { setup_blur_m(mupind, mloind, mzdat, zdat, lines, config.adductmass, mzranges, size, config.molig);
 	printf("Mass Blur Set: %f %f\n", config.molig, config.msig);
@@ -233,8 +216,8 @@ int run_unidec_CD(int argc, char* argv[], Config config) {
 	smooth_sums = calloc(size[1], sizeof(float));
 	barr = calloc(lines, sizeof(char));
 	if (blur == NULL || newblur == NULL || newblur2 == NULL || oldblur == NULL || smooth_sums == NULL || barr == NULL) {
-		printf("Error allocating memory for iteration arrays\n");
-		exit(1);
+		fprintf(stderr, "Error allocating memory for iteration arrays\n");
+		goto cleanup;
 	}
 	for (int i = 0; i < lines; i++) { barr[i] = 1; }
 	size_t matsize = lines * sizeof(float);
@@ -246,7 +229,7 @@ int run_unidec_CD(int argc, char* argv[], Config config) {
 	float conv=0;
 	int off = 0;
 	int m;
-	for (m = 0; m < config.numit; m++) {
+	for (m = 0; !no_signal && m < config.numit; m++) {
 		// Apply softmax
 		if (config.beta > 0) {
 			softargmax(blur, size[0], size[1], config.beta/betafactor);
@@ -265,15 +248,15 @@ int run_unidec_CD(int argc, char* argv[], Config config) {
 		}
 		// Apply charge smoothing
 		if (config.zsig!=0) {
-			blur_neighbors_in_place(blur, newblur, zupind, zloind, lines, config.zsig * maxint);
+			blur_neighbors_in_place(blur, newblur, zupind, zloind, lines, config.zsig);
 		}
 		// Apply mass smoothing
 		if (config.msig != 0) {
-			blur_neighbors_in_place(blur, newblur, mupind, mloind, lines, config.msig * maxint);
+			blur_neighbors_in_place(blur, newblur, mupind, mloind, lines, config.msig);
 		}
 
 		// Richardson Lucy
-		fftconvolve2D_precomputed(newblur, blur, peakshape_FFT, size, p1, p3, in1, out1);
+		fftconvolve_CD(newblur, blur, kernel_spectrum, 0, &fft);
 		#pragma omp parallel for schedule(dynamic)
 		for (int i = 0; i < lines; i++) {
 			if(newblur[i]!=0){
@@ -283,7 +266,7 @@ int run_unidec_CD(int argc, char* argv[], Config config) {
 				newblur2[i] = 0;
 			}
 		}
-		fftconvolve2D_precomputed(newblur, newblur2, inverse_peakshape_FFT, size, p1, p3, in1, out1);
+		fftconvolve_CD(newblur, newblur2, kernel_spectrum, 1, &fft);
 		#pragma omp parallel for schedule(dynamic)
 		for (int i = 0; i < lines; i++) {
 			blur[i] = blur[i] * newblur[i];
@@ -320,63 +303,66 @@ int run_unidec_CD(int argc, char* argv[], Config config) {
 	//Writing outputs
 
 	//Outputting Fit Reconvolved Data as newblur2
-	memcpy(newblur, blur, matsize);
-	fftconvolve2D_precomputed(newblur2, newblur, peakshape_FFT, size, p1, p3, in1, out1);
+	if (!no_signal) { fftconvolve_CD(newblur2, blur, kernel_spectrum, 0, &fft); }
 	//Normalize if necessary
 	if (config.datanorm == 1) {
 		float blurmax = Max(newblur2, lines);
-		if (dmax != 0) {
-			Normalize(lines, newblur2, blurmax / dmax);
+		if (maxint != 0 && blurmax != 0) {
+			Normalize(lines, newblur2, blurmax / maxint);
 		}
 	}
 	ApplyCutoff(newblur2, 0, lines);
 	//Write the fitdat file
 	char* suffixfit = "fitdat";
-	write1D(config.outfile, suffixfit, newblur2, lines);
+	if (!write1D(config.outfile, suffixfit, newblur2, lines)) { goto cleanup; }
 
 	//Writing Main Output
 
 	//Reconvolve if necessary
-	if (config.rawflag == 0) {
-		MakeKernel2D(mkernel, size, mzext, zext, config.mzsig, 0, config.psfun, config.zpsfun);
+	if (config.rawflag == 0 && !no_signal) {
+		MakeKernel2D(peakshape, size, mzext, zext, config.mzsig, 0, config.psfun, config.zpsfun);
 		// Profile reconvolution must not change the total deconvolved signal.
-		NormSum(mkernel, lines);
-		precompute_fft2D(mkernel, size, mkernel_FFT);
+		NormSum(peakshape, lines);
+		precompute_kernel_CD(&fft, peakshape, kernel_spectrum);
 
-		memcpy(newblur, blur, matsize);
-		fftconvolve2D_precomputed(blur, newblur, mkernel_FFT, size, p1, p3, in1, out1);
+		fftconvolve_CD(blur, blur, kernel_spectrum, 0, &fft);
 		printf("Reconvolved with m/z dimension\n");
 	}
 
 	//Normalize if necessary
 	if (config.datanorm == 1) {
 		float blurmax = Max(blur, lines);
-		if (dmax != 0) {
-			Normalize(lines, blur, blurmax / dmax);
+		if (maxint != 0 && blurmax != 0) {
+			Normalize(lines, blur, blurmax / maxint);
 		}
-		printf("Maxes: %f %f\n",blurmax, dmax);
+		printf("Maxes: %f %f\n", blurmax, maxint);
 	}
 	//Write the Output file
 	ApplyCutoff(blur, 0, lines);
 
-	// Write to binary
-	//char* suffixfit = "";
-	//write1D(config.outfile, suffixfit, blur, lines);
-
 	// Write to text
-	FILE* out_ptr = NULL;
 	char outstring4[510];
 	sprintf(outstring4, "%s%s", config.outfile, output_suffix(config.outfile, "_decon.txt"));
-	out_ptr = fopen(outstring4, "w");
-	if (out_ptr == 0) { printf("Error Opening %s\n", outstring4); exit(1); }
+	FILE *out_ptr = fopen(outstring4, "w");
+	if (out_ptr == NULL) {
+		fprintf(stderr, "Error Opening %s\n", outstring4);
+		goto cleanup;
+	}
 	for (int i = 0; i < lines; i++)
 	{
-		fprintf(out_ptr, "%f\n", blur[i]);
+		if (fprintf(out_ptr, "%f\n", blur[i]) < 0) {
+			finish_output_file(out_ptr, outstring4, 1);
+			goto cleanup;
+		}
 	}
-	fclose(out_ptr);
+	if (!finish_output_file(out_ptr, outstring4, 0)) { goto cleanup; }
 	printf("Wrote Deconvolution Output to: %s\n", outstring4);
+	result = no_signal ? UNIDEC_EXIT_NO_SIGNAL : 0;
+	if (no_signal) {
+		fprintf(stderr, "Input intensities are all zero. Wrote blank spectrum outputs.\n");
+	}
 
-	//Free memory
+cleanup:
 	free(mzdat);
 	free(zdat);
 	free(dataInt);
@@ -386,12 +372,10 @@ int run_unidec_CD(int argc, char* argv[], Config config) {
 	free(newblur2);
 	free(oldblur);
 	free(smooth_sums);
+	free(barr);
 
 	free(peakshape);
-	fftwf_free(peakshape_FFT);
-	free(mkernel);
-	fftwf_free(mkernel_FFT);
-	fftwf_free(inverse_peakshape_FFT);
+	fftwf_free(kernel_spectrum);
 
 	free(zloind);
 	free(zupind);
@@ -401,11 +385,10 @@ int run_unidec_CD(int argc, char* argv[], Config config) {
 	free(zext);
 	free(nztab);
 
-	fftwf_destroy_plan(p1);
-	fftwf_destroy_plan(p3);
-	fftwf_free(in1); fftwf_free(out1);
+	destroy_fft_CD(&fft);
 
-	endtime = time(NULL);
-	printf("\nDone in %ds!\n", (int)difftime(endtime, starttime));
-	return 0;
+	if (result == 0) {
+		printf("\nDone in %ds!\n", (int)difftime(time(NULL), starttime));
+	}
+	return result;
 }

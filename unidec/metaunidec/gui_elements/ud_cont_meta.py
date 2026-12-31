@@ -1,4 +1,5 @@
 from operator import index
+from pathlib import Path
 
 import wx
 import wx.lib.agw.foldpanelbar as fpb
@@ -12,6 +13,7 @@ from unidec.modules.gui_elements.parameter_controls import (
 )
 from unidec.modules.unidecstructure import UniDecConfig
 from unidec.modules.unidec_parameters import META_PLOT_CROSSOVER, META_PLOT_TOTAL
+from unidec.modules.isolated_packages import FileDialogs
 
 
 # noinspection PyMissingConstructor
@@ -46,11 +48,11 @@ class main_controls(wx.Panel):
                 self.ud_bmp = wx.ArtProvider.GetBitmap(wx.ART_HELP_SETTINGS, wx.ART_TOOLBAR, tsize)
                 print(ex)
         except Exception as ex:
-            self.open_bmp = None
-            self.next_bmp = None
-            self.report_bmp = None
-            self.A_bmp = None
-            self.ud_bmp = None
+            self.open_bmp = wx.NullBitmap
+            self.next_bmp = wx.NullBitmap
+            self.report_bmp = wx.NullBitmap
+            self.A_bmp = wx.NullBitmap
+            self.ud_bmp = wx.NullBitmap
             print(ex)
 
         # ..........................
@@ -378,6 +380,28 @@ class main_controls(wx.Panel):
         gbox2b.Add(self.ctlrawflag, (i, 0), span=(1, 2), flag=wx.EXPAND)
         i += 1
 
+        if self.chrom_mode:
+            self.ctlrescale_newblur = add_checkbox_control(
+                self.controls, panel2b, "rescale_newblur", "Rescale Reconvolved Output"
+            )
+            self.ctlrescale_newblur.SetToolTip(
+                "In coupled mode, scale all reconvolved windows by the same factor. "
+                "Normalize Data takes precedence."
+            )
+            gbox2b.Add(self.ctlrescale_newblur, (i, 0), span=(1, 2), flag=wx.ALIGN_CENTER_VERTICAL)
+            i += 1
+            self.ctldoubledec = add_checkbox_control(
+                self.controls, panel2b, "doubledec", "Double Deconvolution", save_type=bool
+            )
+            self.ctldoubledec.SetToolTip(
+                "Sharpen the mass spectrum in each coupled window while preserving its integrated intensity."
+            )
+            self.doubledec_kernel_button = wx.Button(panel2b, label="Open Kernel...")
+            self.doubledec_kernel_button.Bind(wx.EVT_BUTTON, self.on_open_doubledec_kernel)
+            gbox2b.Add(self.ctldoubledec, (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
+            gbox2b.Add(self.doubledec_kernel_button, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
+            i += 1
+
         self.ctlmetafast = add_choice_control(
             self.controls, panel2b, "meta_fast", "Per-Spectrum Output", selection_type=index
         )
@@ -625,6 +649,7 @@ class main_controls(wx.Panel):
             if self.chrom_mode:
                 self.ctlUCtype.SetSelection(self.config.UCtype if self.config.UCtype in (0, 1) else 0)
                 self.on_uctype()
+                self.update_doubledec_kernel_button()
             self.ctlmasslistflag.SetValue(self.config.mfileflag)
             # self.subtypectl.SetSelection(int(self.config.subtype))
             # self.ctlsmooth.SetValue(str(self.config.smooth))
@@ -844,6 +869,35 @@ class main_controls(wx.Panel):
             if len(self.config.masslist) < 1:
                 self.ctlmasslistflag.SetValue(False)
 
+    def update_doubledec_kernel_button(self):
+        has_kernel = np.size(self.config.kerneldata) > 0
+        self.doubledec_kernel_button.SetLabel("Replace Kernel..." if has_kernel else "Open Kernel...")
+        if has_kernel:
+            name = Path(self.config.kernel).name if self.config.kernel else "Embedded project kernel"
+            self.doubledec_kernel_button.SetToolTip(name)
+        else:
+            self.doubledec_kernel_button.SetToolTip("Open a text file with mass and intensity columns.")
+
+    def on_open_doubledec_kernel(self, e):
+        path = FileDialogs.open_file_dialog(
+            message="Select a DoubleDec mass kernel", file_types="Mass spectra (*.txt;*.dat)|*.txt;*.dat|All files|*.*"
+        )
+        if not path:
+            return
+        try:
+            kernel = np.loadtxt(path, ndmin=2)
+            if (kernel.shape[1] != 2 or not np.isfinite(kernel).all() or
+                    not np.all(np.diff(kernel[:, 0]) > 0) or
+                    np.any(kernel[:, 1] < 0) or not np.any(kernel[:, 1] > 0)):
+                raise ValueError("Expected two columns with increasing mass and nonnegative intensity, "
+                                 "including at least one positive intensity.")
+        except (OSError, ValueError) as error:
+            wx.MessageBox(str(error), "Invalid DoubleDec Kernel", wx.OK | wx.ICON_ERROR, parent=self.parent)
+            return
+        self.config.kernel = path
+        self.config.kerneldata = kernel
+        self.update_doubledec_kernel_button()
+
     def on_z_smooth(self, e):
         value = self.ctlzsmoothcheck.Get3StateValue()
         if value == 1:
@@ -1009,7 +1063,7 @@ class main_controls(wx.Panel):
             try:
                 value = float(self.ctlbeta.GetValue())
             except:
-                valu = -1
+                value = -1
             if value == self.betasettings[0]:
                 self.ctlbselect.SetSelection(0)
             elif value == self.betasettings[1]:

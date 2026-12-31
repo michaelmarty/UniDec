@@ -9,7 +9,7 @@ import numpy as np
 
 from unidec.session import UniDecSession, UniDecSessionEngineAdapter
 
-from tests._test_support import copy_unidec_example
+from tests._test_support import configure_synthetic_triangle, copy_unidec_example, require_engine, synthetic_triangle
 
 
 class TestUniDecSession(unittest.TestCase):
@@ -285,10 +285,12 @@ class TestUniDecSession(unittest.TestCase):
                     self.assertFalse(session._lock.locked())
             self.assertFalse(target.exists())
 
-    def test_bundled_adh_headless_rerun_produces_fresh_bounded_results(self):
+    @require_engine
+    def test_synthetic_headless_rerun_produces_fresh_bounded_results(self):
         with tempfile.TemporaryDirectory(prefix="unidec-session-adh-") as directory:
             root = Path(directory)
-            spectrum = copy_unidec_example(root, "ADH.txt")
+            spectrum = root / "triangle.txt"
+            np.savetxt(spectrum, synthetic_triangle())
             session = UniDecSession(
                 working_directory=root / "session",
                 allowed_input_roots=[root],
@@ -298,6 +300,7 @@ class TestUniDecSession(unittest.TestCase):
             self.assertEqual(failed["error"]["code"], "empty")
             opened = session.open_spectrum(spectrum)
             self.assertTrue(opened["ok"], opened)
+            configure_synthetic_triangle(session.engine)
             first_revision = session.revision
             first_run = session.run("all")
             self.assertTrue(first_run["ok"], first_run)
@@ -315,6 +318,7 @@ class TestUniDecSession(unittest.TestCase):
             self.assertEqual(len(first_manifest["manifest"]["input"]["sha256"]), 64)
             first_results = session.get_results(max_peaks=2)
             self.assertTrue(first_results["ok"])
+            self.assertEqual(first_results["peaks"][0]["mass"], 1000)
             failed_id = failed["error"]["operation_id"]
             manifest_results = first_manifest["manifest"]["results"]
             metrics = {
@@ -341,7 +345,7 @@ class TestUniDecSession(unittest.TestCase):
             self.assertGreater(plot["source_points"], 0)
             self.assertEqual(plot["xlabel"], "Mass (Da)")
 
-            updated = session.set_parameters({"startz": 8, "endz": 24})
+            updated = session.set_parameters({"startz": 1, "endz": 3})
             self.assertTrue(updated["ok"], updated)
             self.assertGreater(session.revision, first_revision)
             self.assertEqual(session.get_results()["error"]["code"], "stale_results")
@@ -352,11 +356,11 @@ class TestUniDecSession(unittest.TestCase):
             self.assertTrue(comparison["ok"], comparison)
             self.assertEqual(
                 comparison["parameter_changes"]["startz"],
-                {"before": first_manifest["manifest"]["parameters"]["startz"], "after": 8},
+                {"before": first_manifest["manifest"]["parameters"]["startz"], "after": 1},
             )
             self.assertEqual(
                 comparison["parameter_changes"]["endz"],
-                {"before": first_manifest["manifest"]["parameters"]["endz"], "after": 24},
+                {"before": first_manifest["manifest"]["parameters"]["endz"], "after": 3},
             )
             self.assertIsNotNone(comparison["r_squared"]["delta"])
             self.assertIsNotNone(comparison["dominant_peak_mass"]["delta"])

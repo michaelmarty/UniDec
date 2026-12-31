@@ -2,6 +2,7 @@ import os
 import numpy as np
 import unidec.tools as ud
 from UniDecImporter.ImporterFactory import ImporterFactory
+from unidec.modules import dia_ptcr
 from unidec.metaunidec.mudeng import MetaUniDec, metaunidec_call
 from copy import deepcopy
 
@@ -38,8 +39,6 @@ def chromatographic_peak_scores(xvalues, intensities):
 
     apex_start = int(np.argmax(intensities))
     apex_end = apex_start
-    while apex_start > 0 and intensities[apex_start - 1] == height:
-        apex_start -= 1
     while apex_end < len(intensities) - 1 and intensities[apex_end + 1] == height:
         apex_end += 1
     apex_x = (xvalues[apex_start] + xvalues[apex_end]) / 2.
@@ -104,6 +103,8 @@ class ChromEngine(MetaUniDec):
     """
     UniChrom Engine.
     """
+
+    dia_ptcr = None
 
     def __init__(self):
         MetaUniDec.__init__(self)
@@ -182,7 +183,8 @@ class ChromEngine(MetaUniDec):
         self.data.peaks = current_peaks
         self.data.export_unichrom_scores(np.asarray(score_rows).reshape((-1, 5)), self.pks.uniscore)
 
-    def open_chrom(self, path, load_hdf5=True, refresh=False, output_path=None, *, carry_config=False):
+    def open_chrom(self, path, load_hdf5=True, refresh=False, output_path=None, *, carry_config=False,
+                   dia_ptcr_mode=None):
         """Open a chromatogram and initialize its derived HDF5 project.
 
         For raw sources, use ``output_path`` to place the project in a chosen
@@ -198,17 +200,21 @@ class ChromEngine(MetaUniDec):
             print("Opening: ", self.filename)
             self.path = path
             load_hdf5 = self.load_mzml(
-                self.path, load_hdf5, refresh=refresh, output_path=output_path, carry_config=carry_config)
+                self.path, load_hdf5, refresh=refresh, output_path=output_path, carry_config=carry_config,
+                dia_ptcr_mode=dia_ptcr_mode)
             return load_hdf5
 
     def open_hdf5_file(self, path):
         print("Opening HDF5 File: ", path)
         header = os.path.splitext(path)[0]
+        is_dia_project = header.endswith(dia_ptcr.PROJECT_SUFFIX)
+        if is_dia_project:
+            header = header[:-len(dia_ptcr.PROJECT_SUFFIX)]
         for ext in chrom_file_exts:
             testpath = header + ext
             if os.path.isfile(testpath) or os.path.isdir(testpath):
                 try:
-                    self.open_chrom(testpath)
+                    self.open_chrom(testpath, output_path=path, dia_ptcr_mode=is_dia_project)
                     # TODO: Make it so that you could match HDF5 file and data with different name
                     return True, testpath
                 except Exception as e:
@@ -220,16 +226,31 @@ class ChromEngine(MetaUniDec):
         raise FileNotFoundError
         # return False, header
 
-    def load_mzml(self, path, load_hdf5=True, refresh=False, output_path=None, *args, carry_config=False, **kwargs):
+    def load_mzml(self, path, load_hdf5=True, refresh=False, output_path=None, *args, carry_config=False,
+                  dia_ptcr_mode=None, **kwargs):
         self.path = path
+        self.dia_ptcr = None
         name = os.path.splitext(path)[0]
         if name[-5:].lower() == ".mzml":
             name = name[:-5]
-        self.outpath = str(output_path) if output_path is not None else name + ".hdf5"
+        is_dia = self.should_import_dia_ptcr(path) if dia_ptcr_mode is None else dia_ptcr_mode
+        self.outpath = str(output_path) if output_path is not None else (
+            dia_ptcr.project_path(path) if is_dia else name + ".hdf5")
+        grouped_spectra = None
+        if is_dia:
+            importer = ImporterFactory.create_importer(path)
+            try:
+                self.dia_ptcr = dia_ptcr.DIAPTCRScans(importer)
+                self.ticdat, self.bpcdat = self.dia_ptcr.traces()
+                if refresh or not load_hdf5 or not os.path.isfile(self.outpath):
+                    grouped_spectra = list(self.dia_ptcr.spectra())
+            except Exception:
+                importer.close()
+                raise
         self.setup_filenames(self.outpath)
-        self.data.filename = self.outpath
         hdf5 = False
         self.clear()
+        self.data.filename = self.outpath
         if os.path.isfile(self.outpath) and load_hdf5 and not refresh:
             print('Opening HDF5 File:', self.outpath)
             try:
@@ -245,14 +266,35 @@ class ChromEngine(MetaUniDec):
 
         self.update_history()
 
-        self.chromdat = ImporterFactory.create_importer(path)
+        if is_dia and hdf5 and self.data.len and self.data.v1name != dia_ptcr.SETPOINT:
+            importer.close()
+            raise ValueError("This UniChrom project uses a different axis. Open the DIA-PTCR RAW file directly.")
+        self.chromdat = importer if is_dia else ImporterFactory.create_importer(path)
         self.polarity = self.chromdat.get_polarity()
-        self.tic = self.chromdat.get_tic()
-        self.ticdat = np.array(self.tic)
-        self.bpc = self.chromdat.get_bpc()
-        self.bpcdat = np.array(self.bpc)
         self.fullscans = self.chromdat.scans
+        if is_dia:
+            self.tic, self.bpc = self.ticdat, self.bpcdat
+            if not hdf5:
+                self.add_isolation_groups(grouped_spectra)
+                self.reset_vars()
+        else:
+            self.tic = self.chromdat.get_tic()
+            self.ticdat = np.array(self.tic)
+            self.bpc = self.chromdat.get_bpc()
+            self.bpcdat = np.array(self.bpc)
         return hdf5
+
+    def add_isolation_groups(self, spectra=None):
+        if spectra is None:
+            spectra = list(self.dia_ptcr.spectra())
+        self.data.spectra = []
+        self.data.len = 0
+        for spectrum, attrs in spectra:
+            self.data.add_data(spectrum, name=str(attrs[dia_ptcr.SETPOINT]), attrs=attrs, export=False)
+
+    @property
+    def axis_label(self):
+        return dia_ptcr.SETPOINT if self.dia_ptcr is not None else "Time (min)"
 
     def get_selected_chromatogram(self):
         """Return the cached chromatogram selected for plotting and parsing."""
@@ -279,9 +321,30 @@ class ChromEngine(MetaUniDec):
         return self.mzdata
 
     def get_data_from_times(self, minval, maxval):
-        scan_range = self.chromdat.get_scans_from_times([minval, maxval])
+        if self.dia_ptcr is not None:
+            selected = [(mz, entries) for (mz, _), entries in self.dia_ptcr.groups if minval <= mz <= maxval]
+            if len(selected) != 1:
+                self.mzdata = self.scans = None
+                return None
+            mz, entries = selected[0]
+            scans = [scan for scan, _ in entries]
+            self.mzdata = self.dia_ptcr.average(scans)
+            self.procdata = None
+            self.scans = [scans[0], scans[-1], mz, mz]
+            return self.mzdata
+        scan_range = self.get_scans_inside_times(minval, maxval)
+        if scan_range is None:
+            # A single time, or a selection between two scans
+            scan_range = self.chromdat.get_scans_from_times([minval, maxval])
         self.get_data_from_scans(scan_range)
         return self.mzdata
+
+    def get_scans_inside_times(self, minval, maxval):
+        """Return the first and last scans between two times, including both times, or None without any."""
+        rounding = 1e-6  # Keeps a scan exactly at a limit when its time was stored with less precision
+        times = np.asarray(self.chromdat.times, dtype=float)
+        scans = np.asarray(self.chromdat.scans)[(times >= minval - rounding) & (times <= maxval + rounding)]
+        return [scans[0], scans[-1]] if len(scans) else None
 
     def get_minmax_times(self):
         chromatogram, _ = self.get_selected_chromatogram()
@@ -296,6 +359,13 @@ class ChromEngine(MetaUniDec):
         return np.array(starts), np.array(ends)
 
     def reset_vars(self, export=True):
+        if self.dia_ptcr is not None:
+            self.data.v1name = dia_ptcr.SETPOINT
+            self.data.v2name = dia_ptcr.WIDTH
+            self.data.update_var_array()
+            if export:
+                self.data.export_hdf5(delete=True)
+            return
         self.data.update_var_array()
         if export:
             self.data.export_hdf5(delete=True)
@@ -306,11 +376,16 @@ class ChromEngine(MetaUniDec):
     def get_chrom_peaks(self, window=None):
         # Clean up the selected TIC or BPC data.
         chromatogram, _ = self.get_selected_chromatogram()
-        chromdat = deepcopy(chromatogram)
-        chromdat = ud.gsmooth(chromdat, 2)
+        self.chrompeaks = []
+        self.chrompeaks_tranges = []
+        if chromatogram is None or len(chromatogram) < 3:
+            return self.chrompeaks, self.chrompeaks_tranges
+        chromdat = ud.gsmooth(deepcopy(chromatogram), 2)
         chromdat[:, 1] -= np.amin(chromdat[:, 1])
         # chromdat = ud.gaussian_backgroud_subtract(chromdat, 100)
         maxval = np.amax(chromdat[:, 1])
+        if not np.isfinite(maxval) or maxval <= 0:
+            return self.chrompeaks, self.chrompeaks_tranges
         chromdat[:, 1] /= maxval
         maxt = np.amax(chromdat[:, 0])
         mint = np.amin(chromdat[:, 0])
@@ -352,40 +427,52 @@ class ChromEngine(MetaUniDec):
         self.data.add_data(self.mzdata, name=str(self.scans[2]), attrs=self.attrs, export=False)
 
     def add_regular_times(self):
+        if self.dia_ptcr is not None:
+            raise ValueError("DIA-PTCR projects are grouped by isolation setpoint.")
         chromatogram, _ = self.get_selected_chromatogram()
-        times = np.arange(np.amin(chromatogram[:, 0]), np.amax(chromatogram[:, 0]), self.config.time_window)
-
+        start, limit = np.amin(chromatogram[:, 0]), np.inf
         if self.config.time_start is not None and self.config.time_end is not None:
-            times = np.arange(self.config.time_start, np.amax(chromatogram[:, 0]), self.config.time_window)
-            boo1 = times >= self.config.time_start
-            boo2 = times <= self.config.time_end
-            boo3 = np.logical_and(boo1, boo2)
-            times = times[boo3]
+            start, limit = self.config.time_start, self.config.time_end
+        times = np.arange(start, min(limit, np.amax(chromatogram[:, 0])), self.config.time_window)
+        if not len(times):
+            times = [start]  # The first scan is also the last
 
         self.data.clear()
-        for i, t in enumerate(times):
+        for t in times:
+            end = min(t + self.config.time_window, limit)
+            if self.get_scans_inside_times(t, end) is None:
+                print("Skipping time window without scans:", t, end)
+                continue
             print(t)
-            data = self.get_data_from_times(t, t + self.config.time_window)
+            data = self.get_data_from_times(t, end)
             self.data.add_data(data, name=str(t), attrs=self.attrs, export=False)
 
     def add_regular_scans(self):
+        if self.dia_ptcr is not None:
+            self.add_isolation_groups()
+            return
         if self.config.time_start is not None and self.config.time_end is not None:
-            # get scan for self.config.time_start and self.config.time_end
-            scan_range = self.chromdat.get_scans_from_times([self.config.time_start, self.config.time_end])
-            scans = np.arange(scan_range[0], scan_range[1]+self.config.scan_window, self.config.scan_window)
+            limits = self.get_scans_inside_times(self.config.time_start, self.config.time_end)
+            if limits is None:
+                print("No scans between the time limits:", self.config.time_start, self.config.time_end)
+                self.data.clear()
+                return
+            first, last = limits
         else:
-            scans = np.arange(np.amin(self.chromdat.scans), len(self.chromdat.scans), self.config.scan_window)
+            first, last = np.amin(self.chromdat.scans), np.amax(self.chromdat.scans)
 
+        # Scan ranges include both ends, so each window stops one scan before the next one starts.
+        window = max(1, int(round(self.config.scan_window)))
 
         self.data.clear()
-        for i, t in enumerate(scans):
+        for t in np.arange(first, last + 1, window):
             print(t)
-            data = self.get_data_from_scans([t, t + self.config.scan_window])
+            data = self.get_data_from_scans([t, min(t + window - 1, last)])
             self.data.add_data(data, name=str(t), attrs=self.attrs, export=False)
 
     def add_chrom_peaks(self):
         self.get_chrom_peaks()
-        times = np.array(self.chrompeaks_tranges)
+        times = np.asarray(self.chrompeaks_tranges).reshape(-1, 2)
 
         if self.config.time_start is not None and self.config.time_end is not None:
             boo1 = times[:, 0] >= self.config.time_start
@@ -423,11 +510,3 @@ class ChromEngine(MetaUniDec):
         for i, t in enumerate(starts):
             data = self.get_data_from_times(t, ends[i])
             self.data.add_data(data, name=str(t), attrs=self.attrs, export=False)
-
-
-if __name__ == "__main__":
-    inpath = "C:\\Python\\UniDec3\\unidec\\bin\\Example Data\\UniChrom\\SEC_Native_Herceptin.raw"
-    eng = ChromEngine()
-    eng.open_chrom(inpath)
-    #eng.gen_html_report()
-    pass

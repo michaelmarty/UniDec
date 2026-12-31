@@ -4,7 +4,7 @@ import numpy as np
 from copy import deepcopy
 from unidec.modules import miscwindows
 from unidec.modules.gui_elements.list_controls import MarkerDialog
-from unidec import tools as ud
+from unidec.modules.plotting.color_utils import get_luminance
 
 luminance_cutoff = 135
 white_text = wx.Colour(250, 250, 250)
@@ -44,7 +44,6 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
             self.list_ctrl.SetColumnWidth(4, 55)
 
         listmix.ColumnSorterMixin.__init__(self, 5)
-        self.Bind(wx.EVT_LIST_COL_CLICK, self.on_column_click, self.list_ctrl)
         self.Bind(wx.EVT_LIST_ITEM_RIGHT_CLICK, self.on_right_click, self.list_ctrl)
 
         sizer = wx.BoxSizer(wx.VERTICAL)
@@ -124,13 +123,13 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
         self.remove = []
         self._row_peaks = []
 
+    def _item_peak(self, row):
+        return self._row_peaks[self.list_ctrl.GetItemData(row)]
+
     def _item_mass(self, row):
-        if self.isodec:
-            return self._row_peaks[self.list_ctrl.GetItemData(row)].mass
-        return tofloat(self.list_ctrl.GetItem(row, col=1).GetText())
+        return self._item_peak(row).mass
 
     def fix_text_color(self):
-        print("test")
         self.add_data(self.pks, show="dscore")
 
     def add_data(self, pks, show="area", collab1="Mass (Da)", show2="height"):
@@ -146,6 +145,9 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
         :param collab1: Column 1 label
         :return: None
         """
+        selected = {id(self._item_peak(row)) for row in range(self.list_ctrl.GetItemCount())
+                    if self.list_ctrl.IsSelected(row)}
+        sort_column, ascending = self.GetSortState()
         self.list_ctrl.DeleteAllItems()
         self.pks = pks
         self._row_peaks = []
@@ -179,13 +181,10 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
         self.list_ctrl.SetColumn(3, col)
         self.list_ctrl.SetColumnWidth(3, width)
         self.errorsdisplayed = False
-        try:
-            col = self.list_ctrl.GetColumn(1)
-            col.SetText(collab1)
-            self.list_ctrl.SetColumn(1, col)
-            self.list_ctrl.SetColumnWidth(1, 80 if self.isodec else -2)
-        except Exception as e:
-            pass
+        col = self.list_ctrl.GetColumn(1)
+        col.SetText(collab1)
+        self.list_ctrl.SetColumn(1, col)
+        self.list_ctrl.SetColumnWidth(1, 80 if self.isodec else -2)
 
         i = 0
         for j in range(0, self.pks.plen):
@@ -242,13 +241,15 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
                 self.list_ctrl.SetItem(i, 4, str(p.label))
                 self.list_ctrl.SetItemData(i, i)
                 self._row_peaks.append(p)
+                if id(p) in selected:
+                    self.list_ctrl.Select(i)
                 color = wx.Colour(int(round(p.color[0] * 255)), int(round(p.color[1] * 255)),
                                   int(round(p.color[2] * 255)),
                                   alpha=255)
                 self.list_ctrl.SetItemBackgroundColour(i, col=color)
 
                 # textcolor = wx.Colour(255 - color.Red(), 255 - color.Green(), 255-color.Blue()) #Inverted. Looks bad.
-                luminance = ud.get_luminance(color, type=2)
+                luminance = get_luminance(color, type=2)
                 # print(color, luminance)
                 if luminance < luminance_cutoff:
                     self.list_ctrl.SetItemTextColour(i, col=white_text)
@@ -259,15 +260,25 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
         col.SetText("Name")
         self.list_ctrl.SetColumn(4, col)
 
-        listmix.ColumnSorterMixin.__init__(self, 4)
+        if sort_column >= 0:
+            self.SortListItems(sort_column, ascending)
 
     def GetListCtrl(self):
         # Used by the ColumnSorterMixin, see wx/lib/mixins/listctrl.py
         return self.list_ctrl
 
-    def on_column_click(self, event):
-        # print "column clicked"
-        event.Skip()
+    def GetColumnSorter(self):
+        self.itemDataMap = {}
+        for row in range(self.list_ctrl.GetItemCount()):
+            values = [self.list_ctrl.GetItemText(row, col) for col in range(5)]
+            for col in (1, 2, 3):
+                value = values[col]
+                try:
+                    values[col] = (0, tofloat(value))
+                except ValueError:
+                    values[col] = (1, value)
+            self.itemDataMap[self.list_ctrl.GetItemData(row)] = values
+        return listmix.ColumnSorterMixin.GetColumnSorter(self)
 
     def on_right_click(self, event=None):
         """
@@ -388,44 +399,16 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
         self.selection2 = self._item_mass(item)
 
         self.pks.diffs_from(self.selection2)
-
-        self.list_ctrl.DeleteAllItems()
-
-        self.add_data(self.pks, show="diff")
-
-        col = self.list_ctrl.GetColumn(3)
-        col.SetText("Diff.")
-        self.list_ctrl.SetColumn(3, col)
-        self.list_ctrl.SetColumnWidth(3, 65)
-        if self.errorsdisplayed is True:
-            col = self.list_ctrl.GetColumn(4)
-            col.SetText("Name")
-            self.list_ctrl.SetColumn(4, col)
-
-        self.errorsdisplayed = False
-        newevent = wx.PyCommandEvent(self.EVT_DIFFERENCES._getEvtType(), self.GetId())
-        self.GetEventHandler().ProcessEvent(newevent)
+        self._show_differences()
 
     def on_popup_consec_diff(self, e=None):
-        # Show Differences
         self.pks.diffs_consecutive()
-        self.list_ctrl.DeleteAllItems()
+        self._show_differences()
 
+    def _show_differences(self):
         self.add_data(self.pks, show="diff")
-
-        col = self.list_ctrl.GetColumn(3)
-        col.SetText("Diff.")
-        self.list_ctrl.SetColumn(3, col)
-        self.list_ctrl.SetColumnWidth(3, 65)
-        if self.errorsdisplayed is True:
-            col = self.list_ctrl.GetColumn(4)
-            col.SetText("Name")
-            self.list_ctrl.SetColumn(4, col)
-
-        self.errorsdisplayed = False
         newevent = wx.PyCommandEvent(self.EVT_DIFFERENCES._getEvtType(), self.GetId())
         self.GetEventHandler().ProcessEvent(newevent)
-
 
     def on_popup_three(self, event=None):
         """
@@ -433,13 +416,11 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
         :param event: Unused event
         :return: None
         """
-        # Repopluate
-        self.list_ctrl.DeleteAllItems()
+        # Repopulate
         for p in self.pks.peaks:
             p.ignore = 0
         self.add_data(self.pks)
         self.remove = []
-        listmix.ColumnSorterMixin.__init__(self, 4)
 
         newevent = wx.PyCommandEvent(self.EVT_DELETE_SELECTION_2._getEvtType(), self.GetId())
         self.GetEventHandler().ProcessEvent(newevent)
@@ -596,16 +577,14 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
         topcolor = ([colout[0] / 255., colout[1] / 255., colout[2] / 255.])
         self.list_ctrl.SetItemBackgroundColour(item, col=colout)
 
-        luminance = ud.get_luminance(wx.Colour(colout), type=2)
+        luminance = get_luminance(wx.Colour(colout), type=2)
         # print(wx.Colour(colout), luminance)
         if luminance < luminance_cutoff:
             self.list_ctrl.SetItemTextColour(item, col=white_text)
         else:
             self.list_ctrl.SetItemTextColour(item, col=black_text)
 
-        peak = self._item_mass(item)
-        i = ud.nearest(self.pks.masses, peak)
-        self.pks.peaks[i].color = topcolor
+        self._item_peak(item).color = topcolor
 
         num = self.list_ctrl.GetSelectedItemCount()
         for i in range(1, num):
@@ -617,9 +596,7 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
             else:
                 self.list_ctrl.SetItemTextColour(item, col=black_text)
 
-            peak = self._item_mass(item)
-            i = ud.nearest(self.pks.masses, peak)
-            self.pks.peaks[i].color = topcolor
+            self._item_peak(item).color = topcolor
 
         newevent = wx.PyCommandEvent(self.EVT_DELETE_SELECTION_2._getEvtType(), self.GetId())
         self.GetEventHandler().ProcessEvent(newevent)
@@ -637,8 +614,8 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
         col.SetText("Centroid")
         self.list_ctrl.SetColumn(1, col)
         first = 1
-        for i in range(0, self.pks.plen):
-            p = self.pks.peaks[i]
+        for i in range(self.list_ctrl.GetItemCount()):
+            p = self._item_peak(i)
             self.list_ctrl.SetItem(i, 1, str(p.centroid))
             self.list_ctrl.SetItem(i, 3, str(p.errorFWHM))
             if p.errormean == -1:
@@ -675,8 +652,8 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
         col = self.list_ctrl.GetColumn(4)
         col.SetText("Name")
         self.list_ctrl.SetColumn(4, col)
-        for i in range(0, self.pks.plen):
-            p = self.pks.peaks[i]
+        for i in range(self.list_ctrl.GetItemCount()):
+            p = self._item_peak(i)
             # self.list_ctrl.SetItem(i, 1, str(p.mass))
             if p.mass == round(p.mass):
                 p.mass = int(p.mass)
@@ -692,21 +669,19 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
         Changes the marker
         """
         item = self.list_ctrl.GetFirstSelected()
-        peak = self._item_mass(item)
-        i = ud.nearest(self.pks.masses, peak)
+        peak = self._item_peak(item)
         dlg = SelectMarker(self)
-        dlg.initialize_interface(self.pks, i)
-        self.list_ctrl.SetItem(item, 0, self.pks.peaks[i].textmarker)
-        textmarker = self.pks.peaks[i].textmarker
-        marker = self.pks.peaks[i].marker
+        dlg.initialize_interface(self.pks, self.pks.peaks.index(peak))
+        self.list_ctrl.SetItem(item, 0, peak.textmarker)
+        textmarker = peak.textmarker
+        marker = peak.marker
         num = self.list_ctrl.GetSelectedItemCount()
         for i in range(1, num):
             item = self.list_ctrl.GetNextSelected(item)
-            peak = self._item_mass(item)
-            i = ud.nearest(self.pks.masses, peak)
-            self.pks.peaks[i].textmarker = textmarker
-            self.pks.peaks[i].marker = marker
-            self.list_ctrl.SetItem(item, 0, self.pks.peaks[i].textmarker)
+            peak = self._item_peak(item)
+            peak.textmarker = textmarker
+            peak.marker = marker
+            self.list_ctrl.SetItem(item, 0, textmarker)
 
         newevent = wx.PyCommandEvent(self.EVT_DELETE_SELECTION_2._getEvtType(), self.GetId())
         self.GetEventHandler().ProcessEvent(newevent)
@@ -714,7 +689,6 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
     def on_popup_twelve(self, e=None, type="Basic"):
         print("Copying...")
         outstring = self.pks.copy(type=type)
-        print("Outputs:", outstring)
 
         # Create text data object
         clipboard = wx.TextDataObject()
@@ -742,33 +716,22 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
     def on_popup_rename(self, e=None):
         print("Renaming Peak")
         item = self.list_ctrl.GetFirstSelected()
-        peak = self._item_mass(item)
-        i = ud.nearest(self.pks.masses, peak)
+        peak = self._item_peak(item)
         dialog = miscwindows.SingleInputDialog(self)
-        dialog.initialize_interface(title="Rename Peak",
-                                    message="Rename the Peak As:")
-        dialog.ShowModal()
-        oldname = self.pks.peaks[i].label
-        try:
-            result = dialog.value
-            if result != "None":
-                newname = result
-            else:
-                newname = oldname
-            print("New Name:", newname)
-        except Exception as e:
-            print("Rename failed:", e)
-        self.pks.peaks[i].label = newname
-        self.list_ctrl.SetItem(item, 4, self.pks.peaks[i].label)
+        dialog.initialize_interface(title="Rename Peak", message="Rename the Peak As:",
+                                    defaultvalue=str(peak.label))
+        if dialog.ShowModal() != wx.ID_OK:
+            return
+        peak.label = dialog.value
+        self.list_ctrl.SetItem(item, 4, peak.label)
         newevent = wx.PyCommandEvent(self.EVT_DELETE_SELECTION_2._getEvtType(), self.GetId())
         self.GetEventHandler().ProcessEvent(newevent)
 
     def on_popup_image(self, e=None):
         item = self.list_ctrl.GetFirstSelected()
-        peak = self._item_mass(item)
-        i = ud.nearest(self.pks.masses, peak)
+        peak = self._item_peak(item)
         newevent = wx.PyCommandEvent(self.EVT_IMAGE._getEvtType(), self.GetId())
-        newevent.id = i
+        newevent.id = self.pks.peaks.index(peak)
         self.GetEventHandler().ProcessEvent(newevent)
 
 # TODO: Add in a column label drop down or some other way to select which information of self.pks is displayed

@@ -5,6 +5,7 @@ import os
 
 class HelpDlg(wx.Frame):
     def __init__(self, num, *args, **kw):
+        kw.setdefault("title", "Help")
         super().__init__(*args, **kw)
         pathtofile = os.path.dirname(os.path.abspath(__file__))
         self.imagepath = os.path.join(pathtofile, "images")
@@ -53,7 +54,7 @@ class HelpDlg(wx.Frame):
             html.SetPage("<html><body>You shouldn't see this!!! ERROR!!!!</body></html>")
 
     def _set_topic_page(self, page, size=(400, 400)):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=size)
+        self.SetSize(size)
         html = wx.html.HtmlWindow(self)
         html.SetPage(page)
 

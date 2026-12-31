@@ -21,7 +21,7 @@ jobs:
   platform-workflows:
     name: ${{ matrix.name }} / Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.timeout || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -36,6 +36,12 @@ jobs:
             python-version: "3.12"
             build_native: true
             gui_tests: false
+          - name: Linux
+            os: ubuntu-24.04
+            python-version: "3.10"
+            build_native: true
+            gui_tests: false
+            timeout: 15
           - name: macOS ARM64
             os: macos-15
             python-version: "3.12"
@@ -53,7 +59,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out UniDecImporter fixtures
-        if: matrix.gui_tests
+        if: matrix.gui_tests || matrix.python-version == '3.10'
         uses: actions/checkout@v7
         with:
           repository: michaelmarty/UniDecImporter
@@ -123,10 +129,16 @@ jobs:
         run: python tests/run_automatic_tests.py
 
       - name: Run headless engine and native tests
-        if: ${{ !matrix.gui_tests }}
+        if: ${{ !matrix.gui_tests && matrix.python-version != '3.10' }}
         run: |
           python -m unittest discover -s tests -p "test_im_engine_split.py" -v
           python -m unittest discover -s tests -p "test_native_build.py" -v
+
+      - name: Run every headless test on the oldest supported Python
+        if: matrix.python-version == '3.10'
+        env:
+          UNIDEC_REQUIRE_NATIVE_WORKFLOWS: "1"
+        run: python tests/run_headless_tests.py
 
   windows-native-builds:
     if: github.event_name != 'push'

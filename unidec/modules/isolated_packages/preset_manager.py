@@ -1,14 +1,17 @@
 import wx
 import os
 import numpy as np
+from pathlib import Path
+
+
+DEFAULT_PRESET_DIR = Path(__file__).resolve().parents[2] / "bin" / "Presets"
 
 
 def make_preset_menu(toppath=None, exclude_dir=None, topi=1500, ext="", exclude_ext=None, exclude_dir_list=None):
     if exclude_dir_list is None:
         exclude_dir_list = []
     if toppath is None:
-        # TODO: Danger here hard coded
-        toppath = "C:\\Python\\UniDec3\\unidec\\bin\\Presets\\"
+        toppath = DEFAULT_PRESET_DIR
     custommenu = wx.Menu()
     opmenu = custommenu
     masterd = []
@@ -80,13 +83,12 @@ def make_preset_menu(toppath=None, exclude_dir=None, topi=1500, ext="", exclude_
 
 
 class TestWindow(wx.Frame):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, directory=None):
         wx.Frame.__init__(self, parent, title="Test")
         menu_bar = wx.MenuBar()
         filemenu = wx.Menu()
 
-        custommenu, self.masterd = make_preset_menu(toppath="C:\\Python\\UniDec3\\bin\\Example Data",
-                                                    exclude_dir="_unidecfiles")
+        custommenu, self.masterd = make_preset_menu(toppath=directory, exclude_dir="_unidecfiles")
         filemenu.AppendSubMenu(custommenu, "Custom")
         for i, path, item in self.masterd:
             self.Bind(wx.EVT_MENU, self.on_defaults, item)
@@ -110,6 +112,11 @@ class TestWindow(wx.Frame):
 
 
 if __name__ == "__main__":
+    from argparse import ArgumentParser
+
+    parser = ArgumentParser(description="Browse preset and example data folders.")
+    parser.add_argument("directory", nargs="?", default=DEFAULT_PRESET_DIR)
+    args = parser.parse_args()
     app = wx.App(False)
-    frame = TestWindow()
+    frame = TestWindow(directory=args.directory)
     app.MainLoop()

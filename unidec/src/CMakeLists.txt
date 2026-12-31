@@ -48,6 +48,7 @@ message(STATUS "HDF5 include directories: ${HDF5_INCLUDE_DIRS}")
 
 add_library(unideclib SHARED udmain.c udmain.h
         udcompat.h
+        udfastmath.h
         udtools.c
         udtools.h
         udstruct.c
@@ -77,6 +78,7 @@ add_executable(unidec
         UniDec.c
         UniDec.h
         udcompat.h
+        udfastmath.h
         udtools.c
         udtools.h
         udstruct.c
@@ -241,10 +243,11 @@ target_compile_options(unideclib PRIVATE
 )
 
 # Keep the arithmetic feeding the iterative deconvolution consistent across compilers.
+# udstruct.c converts the peak width. One rounding difference there grows over the iterations.
 if(WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "IntelLLVM")
-    set_property(SOURCE udcore.c udmain.c APPEND PROPERTY COMPILE_OPTIONS /fp:precise)
+    set_property(SOURCE udcore.c udmain.c udstruct.c APPEND PROPERTY COMPILE_OPTIONS /fp:precise)
 elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-    set_property(SOURCE udcore.c udmain.c udtools.c APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+    set_property(SOURCE udcore.c udmain.c udstruct.c udtools.c APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 endif()
 
 # Install the executable

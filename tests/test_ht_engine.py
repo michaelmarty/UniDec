@@ -3,17 +3,25 @@ import zlib
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 import scipy.fft as fft
+from scipy.ndimage import gaussian_filter1d
+from scipy.signal import savgol_filter
 
-from unidec.modules.HTEng import HTEng
-from unidec.modules.unidecstructure import UniDecConfig
+from unidec.modules.HTEng import HTEng, UniChromCDEng
+from unidec.modules.unidecstructure import DataContainer, UniDecConfig
+
+from tests._test_support import configure_synthetic_cd_events, require_native, synthetic_cd_events
 
 
 class TestHTAcquisitionSettings(unittest.TestCase):
+    def test_unichrom_cd_defaults_to_integrating_mass_bins(self):
+        self.assertEqual(UniChromCDEng().config.poolflag, 0)
+
     def setUp(self):
         self.engine = HTEng.__new__(HTEng)
         self.engine.config = UniDecConfig()
@@ -45,6 +53,57 @@ class TestHTAcquisitionSettings(unittest.TestCase):
         self.assertIn("Error setting FTstart", output.getvalue())
         self.assertIn("Error setting FTend", output.getvalue())
 
+    def test_standalone_engine_defaults_and_incomplete_filename_fields(self):
+        engine = HTEng()
+        self.assertTrue(engine.config.htmode)
+        self.assertEqual(engine.config.htseq, "1110100")
+        original_end = engine.config.FTend
+        with redirect_stdout(StringIO()) as output:
+            engine.parse_file_name("sample_cyc_bad_bit-_frange_12")
+        self.assertIn("Error setting HT cycle time", output.getvalue())
+        self.assertIn("Error setting HT bit", output.getvalue())
+        self.assertIn("Incomplete FT frequency range", output.getvalue())
+        self.assertEqual(engine.config.HTcycletime, 2)
+        self.assertEqual(engine.config.htbit, 3)
+        self.assertEqual((engine.config.FTstart, engine.config.FTend), (12, original_end))
+        engine.parse_file_name("sample.raw")
+        self.assertEqual((engine.config.FTstart, engine.config.FTend), (12, original_end))
+
+    def test_open_file_refreshes_cdms_data_and_reads_filename_parameters(self):
+        # Stub the format-specific importer while exercising the UniChromCD
+        # entry point and its state changes.
+        engine = UniChromCDEng()
+        engine.fullhstack = np.ones((2, 2, 2))
+        engine.fullmstack_ht = np.ones((2, 2, 2))
+        path = Path("sample_cyc4_bit4_data.raw")
+        with patch.object(engine, "open_cdms_file") as open_cdms:
+            engine.open_file(path, refresh=True)
+        open_cdms.assert_called_once_with(path, refresh=True)
+        self.assertIsNone(engine.fullhstack)
+        self.assertIsNone(engine.fullmstack_ht)
+        self.assertEqual(engine.config.htbit, 4)
+        self.assertEqual(engine.config.HTcycletime, 4)
+
+    def test_correct_cycle_time_rebuilds_pooling_kernel_from_current_tic(self):
+        engine = HTEng()
+        engine.config.CDScanCompress = 55
+        engine.config.demultiplexmode = "MRS"
+        engine.fullscans = np.arange(1, 25)
+        engine.fulltime = engine.fullscans / 4
+        engine.fulltic = np.zeros(24)
+        engine.fulltic[::4] = 1
+
+        engine.correct_cycle_time()
+
+        self.assertEqual(engine.cycleindex, 4)
+        self.assertEqual(engine.config.HTcycletime, 1)
+        np.testing.assert_array_equal(engine.htkernel, engine.fulltic)
+        np.testing.assert_array_equal(engine.decontime, engine.fulltime[:4])
+
+    def test_first_peak_reports_post_apex_crossing_or_zero_without_signal(self):
+        self.assertEqual(self.engine.get_first_peak([0., 4., 3., 1.]), 3)
+        self.assertEqual(self.engine.get_first_peak(np.zeros(4)), 0)
+
     def test_cycle_time_from_periodic_tic_and_compressed_scan_width(self):
         tic = np.zeros(24)
         tic[[0, 4, 8, 12]] = 1.0
@@ -66,7 +125,286 @@ class TestHTAcquisitionSettings(unittest.TestCase):
         self.assertEqual(self.engine.config.HTcycletime, 1.0)
 
 
+class TestHTTimeDomain(unittest.TestCase):
+    def setUp(self):
+        self.engine = UniChromCDEng.__new__(UniChromCDEng)
+        self.engine.config = UniDecConfig()
+        self.engine.config.HTanalysistime = 12
+        self.engine.config.HTmaxscans = -1
+
+    def _assert_axes(self, scans, times):
+        np.testing.assert_array_equal(self.engine.scans, scans)
+        fullscans = np.arange(1, len(times) + 1)
+        np.testing.assert_array_equal(self.engine.fullscans, fullscans)
+        np.testing.assert_array_equal(self.engine.deconscans, fullscans)
+        np.testing.assert_allclose(self.engine.fulltime, times)
+        np.testing.assert_allclose(self.engine.decontime, times)
+
+    def test_prep_time_domain_interpolates_sparse_scans_with_nonuniform_times(self):
+        self.engine.farray = np.array([[100, 4, 5, 1, 6], [101, 3, 1, 1, 1],
+                                       [102, 2, 3, 1, 2], [103, 1, 3, 1, 2]])
+
+        self.engine.prep_time_domain()
+
+        self._assert_axes([1, 3, 5], [1, 1.5, 2, 4, 6])
+
+    def test_prep_time_domain_uses_compressed_scan_count_when_times_are_missing(self):
+        self.engine.config.HTmaxscans = 12
+        self.engine.config.CDScanCompress = 2
+        self.engine.farray = np.array([[100, 4, 1, 1, -1], [101, 3, 4, 1, -1]])
+
+        self.engine.prep_time_domain()
+
+        self._assert_axes([1, 4], [2, 4, 6, 8, 10, 12])
+
+    def test_prep_time_domain_uses_observed_scan_limit_when_configured_limit_is_too_small(self):
+        self.engine.config.HTmaxscans = 2
+        self.engine.config.CDScanCompress = 1
+        self.engine.farray = np.array([[100, 4, 1, 1, 1], [101, 3, 4, 1, 1]])
+
+        self.engine.prep_time_domain()
+
+        self._assert_axes([1, 4], [3, 6, 9, 12])
+
+
+class TestHTScanSelection(unittest.TestCase):
+    def setUp(self):
+        self.engine = UniChromCDEng.__new__(UniChromCDEng)
+        self.engine.config = UniDecConfig()
+
+    def test_real_scan_events_conserve_ions_through_native_stack_and_mass_export(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory, "two_scans.npz")
+            # Charge 3 has one occupied bin (1020 Da), in scans with other ions.
+            extra = [[341, 30, 1, 1, 1], [341, 30, 2, 1, 2], [341, 30, 2, 1, 2]]
+            np.savez(source, data=np.vstack((synthetic_cd_events(), extra)))
+            engine = UniChromCDEng()
+            require_native(Path(engine.config.UniDecPath).is_file(), "Requires native UniDec")
+            engine.open_file(str(source))
+            self.addCleanup(engine.importer.close)
+            configure_synthetic_cd_events(engine)
+            # Automatic limits include the observed high-m/z edge. All occupied
+            # mass bins are interior to the integration grid.
+            engine.config.minmz = engine.config.maxmz = None
+            self.assertEqual(len(engine.darray), 33)
+            self.assertEqual(engine.process_data(), 1)
+            self.assertEqual(len(engine.farray), 33)
+            engine.process_data_scans()
+            np.testing.assert_array_equal(engine.fullhstack.sum(axis=2), [[10, 1], [20, 2]])
+            np.testing.assert_array_equal(engine.fullhstack[:, 0, -1], [1, 2])
+
+            engine.decon_full_stack()
+            engine.transform_stacks()
+            np.testing.assert_allclose(engine.mstack.sum(axis=1), [11, 22], rtol=0, atol=1e-5)
+            marker = np.flatnonzero(engine.massaxis == 1020).item()
+            np.testing.assert_allclose(engine.fullmstack[:, marker, 1], [1, 2], rtol=0, atol=1e-5)
+            apex = np.argmax(engine.mstack, axis=1)
+            np.testing.assert_allclose(engine.massaxis[apex], [1000, 1000], rtol=0, atol=1e-6)
+            engine.pick_peaks()
+            engine.export_params(silent=True)
+
+            self.assertEqual(engine.pks.masses.tolist(), [1000])
+            expected_area = 2 * (3 + 6 + 9 + 6 + 3)
+            self.assertAlmostEqual(engine.pks.peaks[0].integral, expected_area, delta=1e-5)
+            peaks = np.loadtxt(engine.config.output_file("peakparam.dat"), skiprows=1, ndmin=2)
+            np.testing.assert_allclose(peaks[:, [0, 2, 4, 5]], [[1000, 2, 9, expected_area]], rtol=0, atol=1e-5)
+
+    def test_histogram_lc_keeps_boundary_ions_and_supports_injection_time_weights(self):
+        engine = self.engine
+        engine.mzaxis = np.array([100, 101, 102, 103])
+        engine.zaxis = np.array([1, 2, 3])
+        engine.farray = np.array([[100, 7, 1, 2, 1], [101, 7, 1, 3, 1],
+                                  [103, 7, 2, 5, 2], [104, 7, 2, 11, 2]])
+        engine.zarray = np.array([1, 2, 3, 3])
+
+        engine.config.CDiitflag = 0
+        np.testing.assert_array_equal(engine.histogramLC(), [[1, 0, 0], [0, 1, 1]])
+        engine.config.CDiitflag = 1
+        np.testing.assert_array_equal(engine.histogramLC(), [[2, 0, 0], [0, 3, 5]])
+        x, z = engine.farray[:2, 0], engine.zarray[:2]
+        np.testing.assert_array_equal(engine.histogramLC(x, z), [[1, 0, 0], [0, 1, 0]])
+        np.testing.assert_array_equal(engine.histogramLC(x, z, w=[10, 20]), [[10, 0, 0], [0, 20, 0]])
+
+    def test_histogram_lc_counts_a_single_ion_and_returns_zeros_for_empty_scans(self):
+        self.engine.topharray = np.ones((2, 3))
+        self.engine.mzaxis = np.array([99.5, 100.5, 101.5, 102.5])
+        self.engine.zaxis = np.array([1.5, 2.5, 3.5])
+        np.testing.assert_array_equal(self.engine.histogramLC([], []), np.zeros((2, 3)))
+        np.testing.assert_array_equal(self.engine.histogramLC([100], [2]), [[1, 0, 0], [0, 0, 0]])
+
+    def test_prep_hist_builds_configured_axes_for_weighted_scans(self):
+        engine = self.engine
+        engine.config.CDiitflag = True
+        engine.config.adductmass = 1
+        engine.data = DataContainer()
+        engine.farray = np.array([[100, 7, 1, 2, 1], [101, 7, 1, 3, 1], [105, 7, 2, 8, 2]])
+        engine.zarray = np.array([2, 4, 4])
+
+        engine.prep_hist(mzbins=0, zbins=2, mzrange=(100, 103), zrange=(2, 6))
+
+        self.assertEqual(engine.config.mzbins, 1)
+        self.assertEqual(engine.config.CDzbins, 2)
+        np.testing.assert_array_equal(engine.mzaxis, [99.5, 100.5, 101.5, 102.5])
+        np.testing.assert_array_equal(engine.zaxis, [1, 3, 5])
+        np.testing.assert_array_equal(engine.mz, [100, 101, 102])
+        np.testing.assert_array_equal(engine.ztab, [2, 4])
+        np.testing.assert_array_equal(engine.data.ztab, engine.ztab)
+        np.testing.assert_array_equal(engine.mass, [[198, 200, 202], [396, 400, 404]])
+        np.testing.assert_array_equal(engine.topharray, np.zeros((2, 3)))
+        np.testing.assert_array_equal(engine.histogramLC(), [[2, 0, 0], [0, 3, 0]])
+        # A sliced scan without matching weights falls back to unweighted counts.
+        np.testing.assert_array_equal(
+            engine.histogramLC(engine.farray[:2, 0], engine.zarray[:2]), [[1, 0, 0], [0, 1, 0]],
+        )
+
+    def test_automatic_scan_histogram_keeps_maximum_mz_and_charge(self):
+        engine = self.engine
+        engine.data = DataContainer()
+        engine.farray = np.array([[100., 0], [103., 0]])
+        engine.zarray = np.array([2., 4.])
+        engine.prep_hist()
+        histogram = engine.histogramLC()
+        self.assertEqual(histogram.sum(), 2)
+        self.assertEqual(histogram[-1, -1], 1)
+
+    def test_process_data_scans_pads_missing_scans_and_keeps_injection_weights(self):
+        engine = self.engine
+        config = engine.config
+        config.minmz, config.maxmz = -100, -103
+        config.startz, config.endz = -2, -5
+        config.mzbins = config.CDzbins = 1
+        config.smooth = config.smoothz = config.subbuff = config.subbufz = 0
+        config.intthresh = config.reductionpercent = 0
+        config.datanorm = config.CDiitflag = 1
+        engine.data = DataContainer()
+        engine.farray = np.array([
+            [100, 7, 1, 2, 1], [101, 7, 1, 4, 1],
+            [102, 8, 3, 20, 3],
+            [100, 7, 4, 6, 4], [101, 7, 4, 8, 4],
+        ])
+        engine.zarray = np.array([2, 3, 3, 2, 3])
+
+        engine.process_data_scans()
+
+        expected = np.zeros((4, 2, 4))
+        expected[0, 0, 0], expected[0, 1, 1] = 2, 4
+        expected[2, 1, 2] = 20
+        expected[3, 0, 0], expected[3, 1, 1] = 6, 8
+        np.testing.assert_array_equal(engine.fulltime, [1, 2, 3, 4])
+        np.testing.assert_array_equal(engine.fullhstack, expected)
+        np.testing.assert_allclose(engine.topharray, expected.sum(axis=0) / 20)
+        self.assertEqual(engine.fullhstack.sum(), 40)
+        self.assertEqual(engine.get_tic(normalize=False)[:, 1].sum(), 40)
+
+        # Retain the ion in each now-singleton scan and leave the missing scan empty.
+        engine.farray = engine.farray[::2]
+        engine.zarray = engine.zarray[::2]
+        config.CDiitflag = 0
+        engine.process_data_scans()
+        tic = engine.get_tic(normalize=False)[:, 1]
+        np.testing.assert_array_equal(tic, [1, 0, 1, 1])
+        np.testing.assert_array_equal(engine.fullhstack.sum(axis=(1, 2)), tic)
+
+    def test_raw_range_builds_missing_stack_and_includes_both_endpoints(self):
+        engine = self.engine
+        engine.fullhstack = None
+        stack = np.array([[[1, 2], [3, 4]], [[5, 6], [7, 8]], [[9, 10], [11, 12]]])
+
+        def build_stack():
+            engine.fulltime = np.array([0.5, 1.0, 2.0])
+            engine.fullhstack = stack.copy()
+
+        with patch.object(engine, "process_data_scans", side_effect=build_stack) as process_scans, \
+                patch.object(engine, "harray_process") as process_histogram:
+            np.testing.assert_array_equal(engine.select_raw_range((0.5, 1.0)), [[6, 8], [10, 12]])
+            np.testing.assert_array_equal(engine.select_raw_range(), [[15, 18], [21, 24]])
+
+        process_scans.assert_called_once_with()
+        self.assertEqual(process_histogram.call_count, 2)
+        np.testing.assert_array_equal(engine.fullhstack, stack)
+
+    def test_demultiplexed_range_sums_real_components_before_clipping(self):
+        engine = self.engine
+        engine.decontime = np.array([0.5, 1.0, 2.0])
+        engine.fullhstack_ht = np.array([
+            [[-4 + 8j, 1], [2, -2]],
+            [[1, -2 + 9j], [3, 1]],
+            [[8, 5], [-2, 4]],
+        ])
+        original = engine.fullhstack_ht.copy()
+
+        with patch.object(engine, "harray_process") as process_histogram:
+            np.testing.assert_array_equal(engine.select_ht_range((0.5, 1.0)), [[0, 0], [5, 0]])
+            np.testing.assert_array_equal(engine.select_ht_range(), [[5, 4], [3, 3]])
+
+        self.assertEqual(process_histogram.call_count, 2)
+        np.testing.assert_array_equal(engine.fullhstack_ht, original)
+
+    def test_extract_subdata_masks_mz_and_charge_without_changing_source(self):
+        engine = self.engine
+        engine.config.massbins = 1
+        engine.config.masslb = 0
+        engine.config.massub = 1000
+        engine.config.poolflag = 0
+        engine.mz = np.array([100, 101, 102, 103])
+        engine.ztab = np.array([1, 2, 3])
+        engine.X, engine.Y = np.meshgrid(engine.mz, engine.ztab, indexing="xy")
+        engine.mass = engine.X * engine.Y
+        histogram = np.arange(1., 13.).reshape(3, 4)
+        engine.harray = histogram.copy()
+        engine.data = DataContainer()
+        engine.transform()
+        original = engine.data.data2.copy()
+
+        selected = engine.extract_subdata((101, 102), (2, 3))
+        np.testing.assert_array_equal(selected.data2, [[100, 0], [101, 16], [102, 18], [103, 0]])
+        np.testing.assert_array_equal(selected.zdat, [[1, 0], [2, 13], [3, 21]])
+        np.testing.assert_array_equal(selected.massdat[selected.massdat[:, 1] > 0],
+                                      [[202, 6], [204, 7], [303, 10], [306, 11]])
+
+        empty = engine.extract_subdata((104, 105), (1, 3))
+        self.assertIsNot(empty, engine.data)
+        self.assertFalse(np.shares_memory(empty.data2, engine.data.data2))
+        np.testing.assert_array_equal(empty.data2, original)
+        np.testing.assert_array_equal(engine.data.data2, original)
+        np.testing.assert_array_equal(engine.harray, histogram)
+
+    def test_extract_mass_subdata_combines_inclusive_masks_without_changing_source(self):
+        engine = self.engine
+        engine.config.massbins = 1
+        engine.config.masslb = 0
+        engine.config.massub = 1000
+        engine.config.poolflag = 1
+        engine.mz = np.array([100, 101, 102])
+        engine.ztab = np.array([1, 2])
+        engine.X, engine.Y = np.meshgrid(engine.mz, engine.ztab, indexing="xy")
+        engine.mass = engine.X * engine.Y
+        engine.harray = np.array([[1., 2., 3.], [4., 5., 6.]])
+        engine.data = DataContainer()
+        engine.transform()
+
+        for charges, by_mz, by_charge in ((None, [4, 7, 3], [5, 9]), ((2, 2), [4, 5, 0], [0, 9])):
+            with self.subTest(charges=charges):
+                selected = engine.extract_mass_subdata((101, 202), zrange=charges)
+                np.testing.assert_array_equal(selected.data2, np.column_stack((engine.mz, by_mz)))
+                np.testing.assert_array_equal(selected.zdat, np.column_stack((engine.ztab, by_charge)))
+                self.assertAlmostEqual(selected.massdat[:, 1].sum(), sum(by_mz))
+
+        np.testing.assert_array_equal(engine.harray, [[1, 2, 3], [4, 5, 6]])
+        np.testing.assert_array_equal(engine.data.data2[:, 1], [5, 7, 9])
+
+
 class TestHTDemultiplexing(unittest.TestCase):
+    def test_explicit_cycle_spaces_signed_kernel_bits_by_three_scans(self):
+        engine = HTEng()
+        engine.fullscans = np.arange(21)
+        engine.fulltime = np.arange(21.)
+        engine.config.HTtimeshift = -1
+        engine.config.HTksmooth = 0
+        engine.setup_ht(cycleindex=3)
+        np.testing.assert_array_equal(engine.htkernel,
+            [1, 0, 0, 1, 0, 0, 1, 0, 0, -1, 0, 0, 1, 0, 0, -1, 0, 0, -1, 0, 0])
+
     @staticmethod
     def _engine(**config):
         engine = HTEng.__new__(HTEng)
@@ -92,6 +430,100 @@ class TestHTDemultiplexing(unittest.TestCase):
 
         np.testing.assert_allclose(output, data, atol=1e-12)
         self.assertIs(returned_data, data)
+
+    def test_ht_smoothing_and_normalization_keep_odd_trace_length(self):
+        engine = HTEng()
+        engine.fullscans = np.arange(21)
+        engine.fulltime = np.arange(21.)
+        engine.config.HTcycleindex = 3
+        engine.config.HTtimeshift = 2
+        engine.config.HTksmooth = 1
+        engine.setup_ht()
+        self.assertEqual(engine.shiftindex, 0)
+        self.assertEqual(engine.cycleindex, 3)
+        self.assertEqual(len(engine.htkernel), 21)
+        kernel = engine.htkernel.copy()
+        engine.setup_ht(cycleindex=3)
+        np.testing.assert_allclose(engine.htkernel, kernel)
+        impulse = np.zeros(21)
+        impulse[0] = 1
+        expected = savgol_filter(gaussian_filter1d(impulse, 1), 5, 2)
+        transformed, processed = engine.htdecon(impulse, gsmooth=1, sgsmooth=5, normalize=True)
+        correlation = np.array([
+            np.dot(np.roll(expected, -i), engine.htkernel) for i in range(len(expected))
+        ])
+        np.testing.assert_allclose(processed, expected)
+        np.testing.assert_allclose(transformed, correlation / max(correlation), atol=1e-12)
+
+    def test_automatic_ccs_axis_has_one_bin_per_drift_time(self):
+        engine = UniChromCDEng()
+        engine.dtype = float
+        engine.decontime = np.arange(1., 11.)
+        engine.massaxis, engine.ztab = np.array([10000.]), np.array([5.])
+        engine.config.ccsbins = -1
+        stack = np.arange(1., 11.).reshape(10, 1, 1)
+        with patch("unidec.modules.HTEng.calc_linear_ccsconst"), \
+                patch("unidec.modules.HTEng.calc_linear_ccs", side_effect=lambda m, z, dt, config: 100 * dt):
+            result = engine.transform_dt_ccs_array(stack)
+        np.testing.assert_allclose(engine.ccsaxis, np.arange(100, 1001, 90))
+        self.assertEqual(result.sum(), stack.sum())
+
+    def test_setup_ht_does_not_depend_on_earlier_calls(self):
+        def prepare(engine, timepad):
+            engine.fullscans = np.arange(1, 101)
+            engine.fulltime = np.arange(100.)
+            engine.config.htbit = 3
+            engine.config.HTcycleindex = 10
+            engine.config.HTtimeshift = 2
+            engine.config.HTtimepad = timepad
+            engine.setup_ht()
+            return engine.padindex, engine.shiftindex, engine.rollindex, engine.htdecon(np.eye(100)[60])[0]
+
+        used = HTEng()
+        for timepad in (0, 0, 3, 0):
+            with self.subTest(timepad=timepad):
+                result, fresh = prepare(used, timepad), prepare(HTEng(), timepad)
+                self.assertEqual(result[:3], fresh[:3])
+                np.testing.assert_allclose(result[3], fresh[3])
+
+    def test_setup_ht_builds_prefix_when_trace_has_fewer_scans_than_sequence_bits(self):
+        engine = HTEng()
+        engine.fullscans = np.arange(5)
+        engine.fulltime = np.arange(5.)
+        engine.config.HTtimeshift = -1
+        engine.setup_ht()
+        np.testing.assert_array_equal(engine.htkernel, [1, 1, 1, -1, 1])
+        self.assertEqual(len(engine.decontime), 5)
+
+    def test_setup_ignores_unknown_mode_and_selects_explicit_mode(self):
+        engine = HTEng()
+        engine.fullscans = np.arange(21)
+        engine.fulltime = np.arange(21.)
+        engine.config.HTtimeshift = -1
+        engine.setup_demultiplex(mode="unknown")
+        self.assertEqual(engine.htkernel, [])
+        engine.setup_demultiplex(mode="mHT")
+        self.assertEqual(engine.dtype, float)
+        self.assertEqual(len(engine.htkernel), 21)
+
+    def test_masked_ht_accepts_default_settings_and_precomputed_baseline(self):
+        engine = HTEng()
+        engine.fullscans = np.arange(14)
+        engine.fulltime = np.arange(14.)
+        engine.config.HTtimeshift = -1
+        engine.config.HTwin = 2
+        engine.config.HTmaskn = 1
+        data = np.arange(14.)
+        with patch("numpy.random.randint", return_value=np.array([1, 2])):
+            output, raw = engine.run_demultiplex(data, mode="mHT")
+        self.assertIs(raw, data)
+        self.assertEqual(len(output), len(data))
+        with patch("numpy.random.randint", return_value=0), patch.object(
+                engine, "htdecon", return_value=(-np.ones(14), data)) as decon:
+            output, raw = engine.masked_demultiplex_ht(data, demult=np.full(14, 8.), mode="custom")
+        decon.assert_called_once()
+        self.assertIs(raw, data)
+        np.testing.assert_array_equal(output, np.full(14, 4.))
 
     def test_bgal_ht_peak_matches_single_injection_controls(self):
         """Compare the Figure 2 multiplexed TIC with separately acquired runs."""
@@ -128,6 +560,48 @@ class TestHTDemultiplexing(unittest.TestCase):
         np.testing.assert_allclose(output, [1 + 3 + 5 + 7, 2 + 4 + 6 + 8])
         np.testing.assert_array_equal(engine.decontime, [0.0, 1.0])
         self.assertIs(returned_data, data)
+
+    def test_mrs_resets_skipped_cycles_and_keeps_last_position_of_odd_segment(self):
+        engine = HTEng()
+        engine.fulltime = np.arange(15.)
+        engine.fullscans = np.arange(1, 16)
+        engine.config.HTtimepad = 1
+        engine.setup_mrs(cycleindex=5)
+        self.assertEqual(engine.ppstartindex, 5)
+        engine.config.HTtimepad = -1
+        engine.setup_mrs(cycleindex=5)
+        self.assertEqual(engine.ppstartindex, 0)
+        data = np.arange(1., 16.)
+        combined = data.reshape(3, 5).sum(axis=0)
+        output, _ = engine.run_demultiplex(data, mode="PP", normalize=True)
+        np.testing.assert_allclose(output, combined / max(combined))
+        output, _ = engine.run_demultiplex(np.zeros(15), mode="MRS", normalize=True)
+        np.testing.assert_array_equal(output, np.zeros(5))
+
+    def test_ft_smoothing_sets_small_and_large_window_fallbacks(self):
+        engine = HTEng()
+        data = np.arange(16.) ** 2 + (-1.) ** np.arange(16)
+        for requested, expected in ((2, 4), (5, 5), (20, 10)):
+            with self.subTest(requested=requested):
+                engine.config.HTksmooth = requested
+                transformed, processed = engine.ftdecon(data, flatten=False, apodize=0)
+                direct = savgol_filter(data, expected, 3)
+                np.testing.assert_allclose(processed, direct)
+                np.testing.assert_allclose(transformed, np.abs(np.fft.rfft(direct)))
+                self.assertEqual(engine.config.HTksmooth, expected)
+
+    def test_padded_zero_ft_uses_drift_time_axis_for_real_and_complex_output(self):
+        engine = HTEng()
+        engine.fulltime = np.arange(4.) / 60
+        engine.fullscans = np.arange(1, 5)
+        engine.setup_ft(FTstart=0, FTend=1, nzp=4)
+        self.assertEqual(len(engine.decontime), 9)
+        np.testing.assert_array_equal(engine.deconscans, np.arange(1, 10))
+        for complex_output in (False, True):
+            with self.subTest(complex_output=complex_output):
+                result, _ = engine.ftdecon(np.zeros(4), nzp=4, keepcomplex=complex_output)
+                self.assertEqual(np.iscomplexobj(result), complex_output)
+                np.testing.assert_array_equal(result, np.zeros(9))
 
     def test_protein_mix_mrs_peak_matches_ensemble_control(self):
         fixture = Path(__file__).parent / "fixtures" / "mrs" / "protein_mix_two_injections.u8.zlib"
@@ -166,6 +640,25 @@ class TestHTDemultiplexing(unittest.TestCase):
 
         zeros, _ = engine.ftdecon(np.zeros(8))
         np.testing.assert_array_equal(zeros, np.zeros(5))
+
+    def test_ft_padding_apodizes_impulse_and_keeps_complex_bin_phase(self):
+        engine = self._engine()
+        impulse = np.array([0., 2., 0., 0.])
+        output, trace = engine.ftdecon(impulse, apodize=0, nzp=2, keepcomplex=True)
+
+        amplitude = 1 - np.cos(10 * np.pi / 7)
+        expected = amplitude * np.exp(-2j * np.pi * np.arange(5) / 8)
+        self.assertEqual(engine.config.FTapodize, 1)
+        np.testing.assert_allclose(output, expected, atol=1e-12)
+        np.testing.assert_allclose(trace, [0, amplitude, 0, 0])
+        np.testing.assert_array_equal(impulse, [0, 2, 0, 0])
+
+    def test_ft_flatten_removes_linear_trend(self):
+        engine = self._engine()
+        data = 2 * np.arange(20.) + 3
+        output, trace = engine.ftdecon(data, flatten=1, nzp=0)
+        np.testing.assert_allclose(trace, 0, atol=1e-10)
+        np.testing.assert_allclose(output, 0, atol=1e-10)
 
     def test_setup_ft_constructs_frequency_derived_time_axis(self):
         engine = self._engine()
@@ -212,7 +705,9 @@ class TestHTDemultiplexing(unittest.TestCase):
                     expected[6] = 48.0
                     expected[9] = 16 * np.exp(1j * (np.pi / 6 - phase))
 
-                    output, returned_data = engine.ftdecon(data, aFT=True, keepcomplex=keepcomplex)
+                    output, returned_data = engine.run_demultiplex(
+                        data, mode="aFT", chop=False, keepcomplex=keepcomplex
+                    )
 
                     if not keepcomplex:
                         expected = expected.real

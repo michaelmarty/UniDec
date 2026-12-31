@@ -1,7 +1,6 @@
 import os
 from math import floor
 import sys
-import platform
 
 from unidec.modules.waters_import_wizard import TagTypes as tt
 from unidec.modules.waters_import_wizard import get_data_wrapper
@@ -9,6 +8,7 @@ from unidec.modules.waters_import_wizard import get_data_wrapper
 try:
     from UniDecImporter.Waters.Waters import WatersDataImporter as WDI
 except Exception as e:
+    WDI = None
     print("Error importing Waters Importer, data_importer.py, ", e)
 
 param_file_cache = {}
@@ -47,7 +47,7 @@ def auto_from_wizard(lines, exedir):
 
         # set mode type
         if c == 0:  # first line is header
-            mode = l[1]
+            mode = l[1].strip().lower()
 
         elif c == 1:  # second line is headers too
             # map column headers
@@ -57,41 +57,39 @@ def auto_from_wizard(lines, exedir):
 
         # 3rd line and onwards are data line
         # process the line
-        elif c > 1:
+        else:
             parse = {'2D': None,
                      '1D': None,
                      tt.RANGE: None,
                      tt.BIN: "1",
+                     tt.START: None,
+                     tt.END: None,
+                     tt.PUSHER: None,
                      tt.FILE_NAME: None,
                      tt.FILE_PATH: None,
                      tt.ATOM: None,
                      # tt.DESCRIPTION: None,
                      tt.COLLISION_V: None,
-                     tt.TYPE: mode.lower(),  # 'ims mode'
+                     tt.TYPE: mode,  # 'ims mode'
                      tt.FUNCTION: '0',
                      'exedir': exedir}
 
-            if mode.lower() == 'linear':
+            if mode == 'linear':
                 parse[tt.DRIFT_PRESSURE] = None
                 parse[tt.TEMP] = None
                 parse[tt.DRIFT_V] = None
-            elif mode.lower() == "ms":
-                pass
-            elif mode.lower() == "ms times":
-                pass
-            else:  # t-wave
+            elif mode not in ("ms", "ms times"):
                 parse[tt.TCAL1] = None
                 parse[tt.TCAL2] = None
                 parse[tt.EDC] = None
 
-            for index in mapper:
-                if l[index] == "None":
-                    l[index] = None
-                if mapper[index] != '':
-                    try:
-                        parse[conv[mapper[index]]] = l[index]
-                    except Exception as e:
-                        print("Unable to import: ", index, mapper[index], l[index], e)
+            for index, value in enumerate(l[:len(mapper)]):
+                label = mapper[index]
+                if label in conv:
+                    if value != "":
+                        parse[conv[label]] = None if value == "None" else value
+                elif label:
+                    print("Unable to import: ", index, label, value)
 
             # fix range
             parse[tt.RANGE] = (parse[tt.START], parse[tt.END])
@@ -100,7 +98,7 @@ def auto_from_wizard(lines, exedir):
             if parse[tt.COLLISION_V] is not None:
                 parse[tt.COLLISION_V] = float(parse[tt.COLLISION_V])
 
-            if mode.lower() == 't-wave':
+            if mode == 't-wave':
                 if parse[tt.TCAL1] is not None:
                     parse[tt.TCAL1] = float(parse[tt.TCAL1])
 
@@ -111,7 +109,7 @@ def auto_from_wizard(lines, exedir):
                     parse[tt.EDC] = float(parse[tt.EDC])
 
             # alter atom from string to integar
-            if not mode.lower() == "ms" and not mode.lower() == "ms times":
+            if mode not in ("ms", "ms times"):
                 atoms = {'He': 4, 'N2': 28}
                 parse[tt.ATOM] = atoms[parse[tt.ATOM]]
 
@@ -140,7 +138,8 @@ def run_get_data(job_kwargs):
     if int(job_kwargs[tt.FUNCTION]) != 1:
         job_kwargs[tt.FILE_NAME] = job_kwargs[tt.FILE_NAME] + '_%02d' % int(job_kwargs[tt.FUNCTION])
         # print job_kwargs[tt.FILE_NAME]
-    if job_kwargs[tt.TYPE].lower() != 'ms' and job_kwargs[tt.TYPE].lower() != 'ms times':
+    mode = job_kwargs[tt.TYPE].lower()
+    if mode not in ("ms", "ms times"):
         A, B, X, Y, C = get_data_wrapper.get_imms_data(start,
                                                       end,
                                                       job_kwargs[tt.BIN],
@@ -164,34 +163,22 @@ def run_get_data(job_kwargs):
         job_kwargs['1D'] = (A, B)
 
         MakeUniDecConfig(job_kwargs)
+    elif mode == "ms":
+        get_data_wrapper.new_get_data_MS(start, end, job_kwargs[tt.BIN], job_kwargs[tt.FILE_PATH],
+                                         job_kwargs[tt.FUNCTION], scan_start, scan_end)
     else:
-        if job_kwargs[tt.TYPE].lower() == 'ms':
-            get_data_wrapper.new_get_data_MS(start,
-                                             end,
-                                             job_kwargs[tt.BIN],
-                                             job_kwargs[tt.FILE_PATH],
-                                             job_kwargs[tt.FUNCTION],
-                                             scan_start,
-                                             scan_end)
-        elif job_kwargs[tt.TYPE].lower() == 'ms times':
-            try:
-                time_start = float(job_kwargs[tt.TIME_START])
-            except (ValueError, KeyError, AttributeError, TypeError):
-                time_start = 0
+        try:
+            time_start = float(job_kwargs[tt.TIME_START])
+        except (ValueError, KeyError, TypeError):
+            time_start = 0
 
-            try:
-                time_end = float(job_kwargs[tt.TIME_END])
-            except (ValueError, KeyError, AttributeError, TypeError):
-                time_end = None
+        try:
+            time_end = float(job_kwargs[tt.TIME_END])
+        except (ValueError, KeyError, TypeError):
+            time_end = None
 
-            get_data_wrapper.new_get_data_MS(start,
-                                             end,
-                                             job_kwargs[tt.BIN],
-                                             job_kwargs[tt.FILE_PATH],
-                                             job_kwargs[tt.FUNCTION],
-                                             time_start=time_start,
-                                             time_end=time_end)
-        # job_kwargs['1D'] = (A, B)
+        get_data_wrapper.new_get_data_MS(start, end, job_kwargs[tt.BIN], job_kwargs[tt.FILE_PATH],
+                                         job_kwargs[tt.FUNCTION], time_start=time_start, time_end=time_end)
 
 
 def MakeUniDecConfig(job_kwargs):
@@ -236,22 +223,14 @@ def MakeUniDecConfig(job_kwargs):
 
 
 def split_and_strip(line, delimiter=','):
-    tmp = []
-    for l in line.split(delimiter):
-        if '\n' in l and l != '\n':
-            l = l.rsplit('\n')[0]
-
-        tmp.append(l)
-
-    return tmp
+    return line.rstrip("\r\n").split(delimiter)
 
 
 def parse_file(file_path, exp_type='linear', collision=None, debug=False, directory=None):
     file_name = os.path.split(file_path)[1]
-    exedir = directory
     # check a data folder
     if file_name.endswith('.raw'):
-        des = header_desc(file_path)
+        des = header_desc(file_path) or ""
 
         # encapsulate
         out = {tt.FILE_PATH: file_path,
@@ -302,49 +281,25 @@ def parse_file(file_path, exp_type='linear', collision=None, debug=False, direct
                 # print des.split()
                 out[tt.DRIFT_PRESSURE] = str(float(des.split()[2]))
                 out[tt.TEMP] = str(float(des.split()[4]))
-            except Exception as e:
-                # modified for jon's format
-                des = des.replace("=", " ")
-                weird_des = des.split()
-
-                for c, item in enumerate(weird_des):
-                    # print item
-                    # get temp
-                    if item.lower() == 'temp' or item.lower() == 't':
-                        if ',' in weird_des[c + 1]:
-                            x = float(weird_des[c + 1].split(',')[0])
-                        else:
-                            try:
-                                x = float(weird_des[c + 1])
-                            except (ValueError, IndexError):
-                                x = ''
-                        out[tt.TEMP] = x
-
-                    # get drift pressure
-                    if item.lower() == 'pres' or item.lower() == 'p':
-                        if ',' in weird_des[c + 1]:
-                            x = float(weird_des[c + 1].split(',')[0])
-                        else:
-                            x = float(weird_des[c + 1])
-                        out[tt.DRIFT_PRESSURE] = x
-
-                    # get collision voltage
-                    if item.lower() == 'trap':
-                        if ',' in weird_des[c + 1]:
-                            x = float(weird_des[c + 1].split(',')[0])
-                        else:
-                            x = float(weird_des[c + 1])
-                        out[tt.COLLISION_V] = x
-
-                pass
+            except (ValueError, IndexError):
+                tags = {"temp": tt.TEMP, "t": tt.TEMP, "pres": tt.DRIFT_PRESSURE,
+                        "p": tt.DRIFT_PRESSURE, "trap": tt.COLLISION_V}
+                tokens = des.replace("=", " ").split()
+                for item, value in zip(tokens, tokens[1:]):
+                    tag = tags.get(item.lower())
+                    if tag is not None:
+                        try:
+                            out[tag] = float(value.split(",", 1)[0])
+                        except ValueError:
+                            continue
 
             out[tt.DRIFT_V] = search_extern(file_path, 'Transfer Collision Energy')
 
-        if out[tt.TYPE] != 'ms' and out[tt.TYPE] != 'ms times':
+        if out[tt.TYPE] not in ("ms", "ms times"):
             # try to grab the pusher frequency from the stat code
             # pusher = get_stat_code(file_path, 76, dir=exedir)
             pusher = get_stat_name(file_path, "Transport RF")
-            if pusher is not None:
+            if pusher:
                 out[tt.PUSHER] = floor((1. / pusher) * 1000 * 1000)
         else:
             out[tt.FUNCTION] = "0"
@@ -395,10 +350,7 @@ def GetLines(InputFileName):
 
 def GetStartEndMass(RawFile):
     ce, s, e = None, None, None
-    if platform.uname()[0] == 'Windows':
-        ParamFile = RawFile + "\\_extern.inf"
-    else:
-        ParamFile = RawFile + "/_extern.inf"
+    ParamFile = os.path.join(RawFile, "_extern.inf")
 
     if os.path.exists(ParamFile) == 0:
         sys.stdout.write('Cannot find param file %s\n' % ParamFile)
@@ -421,24 +373,28 @@ def GetStartEndMass(RawFile):
 
 
 def get_stat_code(raw_file, stat_code, directory=None):
+    if WDI is None:
+        return None
     param = WDI(raw_file).get_stat_code(stat_code)
     # print(param)
     try:
         param = float(param)
         # print(param)
         return param
-    except Exception:
+    except (ValueError, TypeError):
         return None
 
 
 def get_stat_name(raw_file, stat_name):
+    if WDI is None:
+        return None
     param = WDI(raw_file).get_stat_name(stat_name)
     # print(param)
     try:
         param = float(param)
         # print(param)
         return param
-    except Exception:
+    except (ValueError, TypeError):
         return None
 
 
@@ -453,8 +409,6 @@ def header_desc(file_path):
             if line.startswith('$$ Sample Description:'):
                 return line.split('$$ Sample Description:')[1].strip()
 
-    else:
-        return None
 
 
 def search_extern(file_path, search_string, split_skip=False):
@@ -472,51 +426,25 @@ def search_extern(file_path, search_string, split_skip=False):
     :param split_skip: Whether to skip one additional field.
     :return: The matching value, if found.
     """
-    global param_file_cache
-
-    param_path = os.path.join(file_path, '_extern.inf')
-    if os.path.isfile(param_path):
-        if param_path in param_file_cache:
-            size, mtime, lines = param_file_cache[param_path]
-            try:
-                stat = os.stat(param_path)
-
-            except os.error:
-                del param_file_cache[param_path]
-
-            if size != stat.st_size or mtime != stat.st_mtime:
-                del param_file_cache[param_path]
-
+    param_path = os.path.join(file_path, "_extern.inf")
+    try:
+        stat = os.stat(param_path)
+        signature = (stat.st_size, stat.st_mtime_ns)
+        cached = param_file_cache.get(param_path)
+        if cached is None or cached[:2] != signature:
+            with open(param_path) as param_file:
+                lines = param_file.readlines()
+            param_file_cache[param_path] = (*signature, lines)
         else:
-            # load the file and add it to the cache
+            lines = cached[2]
+    except OSError:
+        param_file_cache.pop(param_path, None)
+        return None
+
+    for line in lines:
+        if line.startswith(search_string):
+            fields = line[len(search_string):].split()
             try:
-                stat = os.stat(param_path)
-
-            except os.error:
-                pass
-
-            f = open(param_path, 'r')
-            lines = f.readlines()
-            f.close()
-            param_file_cache[param_path] = (stat.st_size, stat.st_mtime, lines)
-
-        for line in lines:
-            if line.startswith(search_string):
-                if split_skip:
-                    index = 1
-
-                else:
-                    index = 0
-
-                tmp = line.split(search_string)[1].split()[index]
-                try:
-                    tmp = str(float(tmp))
-
-                except ValueError:
-                    tmp = None
-
-                return tmp
-
-
-if __name__ == '__main__':
-    pass
+                return str(float(fields[int(split_skip)]))
+            except (IndexError, ValueError):
+                return None

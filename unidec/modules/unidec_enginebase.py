@@ -2,10 +2,24 @@ from unidec.modules import peakstructure
 from unidec.modules.plotting import plot1d, plot2d
 from unidec._version import __version__
 import unidec.modules.unidecstructure as unidecstructure
+import unidec.tools as ud
 import numpy as np
+import os
 import time
+import webbrowser
 from copy import deepcopy
-from unidec.modules.html_writer import *
+from unidec.modules.html_writer import (
+    df_to_html,
+    dict_to_html,
+    html_close,
+    html_open,
+    html_pagebreak,
+    html_title,
+    png_to_html,
+    to_html_collapsible,
+    to_html_paragraph,
+    wrap_to_grid,
+)
 
 
 
@@ -167,11 +181,16 @@ class UniDecEngine:
         pass
 
     def get_auto_peak_width(self, set_it=True):
+        """Estimate peak width and shape, optionally applying them to the active settings."""
         has_signal = self.data.data2.size and np.any(
             np.isfinite(self.data.data2[:, 1]) & (self.data.data2[:, 1] > 0)
         )
         if not has_signal:
-            raise ValueError("Automatic peak width requires data with at least one positive finite intensity")
+            message = "Automatic peak width requires data with at least one positive finite intensity"
+            if set_it:
+                raise ValueError(message)
+            print(f"Skipping automatic peak width: {message}")
+            return
         try:
             fwhm, psfun, mid = ud.auto_peak_width(self.data.data2)
             self.config.automzsig = fwhm
@@ -219,19 +238,23 @@ class UniDecEngine:
         fit = [0, 0]
         rsquared = 0
         if self.config.molig != 0:
-            x = []
             y = []
             z = []
             for p in self.pks.peaks:
                 if p.ignore == 0:
                     y.append(p.mass)
                     z.append(p.height)
-                    mnum = np.floor(p.mass / self.config.molig)
-                    x.append(mnum)
 
-            x = np.array(x)
+            if not y:
+                print("No included peaks for linear regression")
+                return fit, rsquared
+
             y = np.array(y)
             z = np.array(z)
+            x = ud.count_repeats(y, z, self.config.molig)
+            if np.unique(x[z != 0]).size < 2:
+                print("Linear regression needs at least two peaks with different numbers of repeats")
+                return fit, rsquared
 
             fit = np.polyfit(x, y, 1, w=z ** 2)
             slope = fit[0]
@@ -247,17 +270,15 @@ class UniDecEngine:
 
             residuals = np.abs(fitdat - y)
             cutoff = self.config.molig * 0.1
-            boo1 = residuals > cutoff
-            if np.any(boo1):
+            inliers = residuals <= cutoff
+            if not np.all(inliers) and np.unique(x[inliers & (z != 0)]).size >= 2:
                 print("Removing outliers with residuals greater than:", cutoff)
                 print(residuals)
-                boo2 = residuals < cutoff
-                fit = np.polyfit(x[boo2], y[boo2], 1, w=np.array(z[boo2]) ** 2)
-                slope = fit[0]
-                intercept = fit[1]
-                fitdat = x[boo2] * slope + intercept
-                sse = np.sum((fitdat - y[boo2]) ** 2)
-                denom = np.sum((y[boo2] - np.mean([boo2])) ** 2)
+                inlier_masses = y[inliers]
+                fit = np.polyfit(x[inliers], inlier_masses, 1, w=z[inliers] ** 2)
+                fitdat = np.polyval(fit, x[inliers])
+                sse = np.sum((fitdat - inlier_masses) ** 2)
+                denom = np.sum((inlier_masses - np.mean(inlier_masses)) ** 2)
                 rsquared = 1 - ud.safedivide1(sse, denom)
                 print("New Slope:", fit[0], "New Intercept:", fit[1], "R-Squared:", rsquared)
 
@@ -309,11 +330,8 @@ class UniDecEngine:
             # area = ud.data_extract(data, (high+low)/2., window=(high-low)/2., extract_method=1) # Peak Height
             areas.append(area)
             print("Peak:", m, "Number of Oxidations:", nox[i], "Range:", low, "to", high, "Local Max:", area)
-        areas = np.array(areas)
-        try:
-            areas /= np.amax(areas)
-        except Exception as e:
-            pass
+        areas = np.array(areas, dtype=float)
+        areas /= np.amax(areas)
         print("Relative Heights:", areas)
 
         totox = np.sum(nox * areas) / np.sum(areas)
@@ -327,8 +345,6 @@ class UniDecEngine:
 
         if os.path.isfile(file):
             self.config.oligomerlist = unidecstructure.ofile_reader(file)
-            if self.config.oligomerlist.shape == (4,) or self.config.oligomerlist.shape == (5,):
-                self.config.oligomerlist = np.array([self.config.oligomerlist])
         else:
             print("Ofile Not Found: ", file)
 
@@ -399,6 +415,7 @@ class UniDecEngine:
             # If alts are not considered, just use the matches and assume they have all the peak height
             intensities = np.array([p.height for p in self.pks.peaks])
             snumbers = self.matchindexes[:, index]
+            basenumber = 0  # match() already includes the minimum count
             sunique = np.unique(snumbers)
 
         sint = []
@@ -612,20 +629,11 @@ class UniDecEngine:
             for i, p in enumerate(pks.peaks):
                 # Check if the peak is ignored
                 if p.ignore == 0:
-                    # Check if the mztabs are empty
-                    if (not ud.isempty(p.mztab)) and (not ud.isempty(p.mztab2)):
-                        mztab = np.array(p.mztab)
-                        mztab2 = np.array(p.mztab2)
-                        maxval = np.amax(mztab[:, 1])
-                        # Filter all peaks where the deconvolved intensity is above the relative threshold
-                        b1 = mztab[:, 1] > config.peakplotthresh * maxval
-                        # To avoid bugs with no peaks passing the threshold
-                        if np.sum(b1) == 0:
+                    points = peakstructure.spectrum_peak_points(p, config.peakplotthresh)
+                    if points is not None:
+                        if len(points) == 0:
                             continue
-                        if ud.isempty(mztab2[b1]):
-                            continue
-                        # Plot the filtered peaks as dots on the spectrum
-                        plot.plotadddot(mztab2[b1, 0], mztab2[b1, 1], p.color, p.marker)
+                        plot.plotadddot(points[:, 0], points[:, 1], p.color, p.marker)
                     # Check if convolved data is present
                     if not ud.isempty(p.stickdat):
                         # Plot the offset reconvolved data from the isolated species
@@ -678,14 +686,10 @@ class UniDecEngine:
             # plot3 = self.makeplot3()
             # plot6 = self.makeplot6()
             plots = [[plot, plot2]]  # , [plot5, plot3], [plot6, None]]
-        if len(np.shape(plots)) != 2 and len(plots) > 0:
-            try:
-                # Reshape 1D array to 2D with 2 columns
-                plots = np.reshape(plots, (int(len(plots) / 2), 2))
-            except Exception:
-                plots = np.reshape(plots[:-1], (int(len(plots[:-1]) / 2), 2))
-                lastrow = np.array([plots[-1], None])
-                plots = np.vstack((plots, lastrow))
+        if len(np.shape(plots)) == 1 and len(plots) > 0:
+            plots = [list(plots[i:i + 2]) for i in range(0, len(plots), 2)]
+            if len(plots[-1]) == 1:
+                plots[-1].append(None)
 
         svg_grid = []
         for row in plots:

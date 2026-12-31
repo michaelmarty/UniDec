@@ -143,7 +143,7 @@ def splitdis(x, mid, fwhm, a=1, norm_area=False):
         else:
             return ndis_std(x, mid, sig2, a=a2)
     except ValueError:
-        output = np.zeros_like(x)
+        output = np.zeros_like(x, dtype=float)
         output[x > mid] = ldis(x[x > mid], mid, fwhm, a=a1)
         output[x <= mid] = ndis_std(x[x <= mid], mid, sig2, a=a2)
         return output
@@ -254,8 +254,8 @@ def gaussfit(xvals, yvals, mguess=None, sguess=0.1, aguess=None, cleanup=True):
     :return: Gaussian fit parameters [mid, sig, amp]
     """
     if cleanup:
-        yvals -= np.amin(yvals)
-        yvals /= np.amax(yvals)
+        yvals = yvals - np.amin(yvals)
+        yvals = yvals / np.amax(yvals)
     if mguess is None:
         mguess = xvals[np.argmax(yvals)]
     if aguess is None:
@@ -325,10 +325,7 @@ def fit_peak(xvals, yvals, psfun, midguess, fwhmguess, aguess, bguess):
         print("Failed")
 
     fitdat = psfit(xvals, popt[0], popt[1], popt[2], popt[3], psfun)
-    try:
-        out2 = np.sqrt(np.diag(pcov))
-    except:
-        out2 = 0
+    out2 = np.sqrt(np.diag(pcov))
     return popt, out2, fitdat
 
 

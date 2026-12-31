@@ -1,8 +1,8 @@
+import csv
 import string
 import wx.lib.mixins.listctrl as listmix
 import wx
 import os
-import pandas as pd
 import numpy as np
 from scipy.interpolate import interp1d
 from unidec.modules.AutocorrWindow import AutocorrWindow
@@ -10,6 +10,7 @@ from unidec.modules.isolated_packages import FileDialogs
 from unidec.modules.isolated_packages import biopolymer_calculator, spreadsheet
 from unidec.modules import matchtools
 import unidec.tools as ud
+from unidec.modules.plotting.color_utils import get_luminance
 from unidec.modules.gui_elements.list_controls import EditableListCtrl, delete_rows, selected_rows
 
 '''
@@ -230,13 +231,7 @@ class OligomerListCtrl(EditableListCtrl):
         :param event: Unused event
         :return: None
         """
-        item = self.GetFirstSelected()
-        num = self.GetSelectedItemCount()
-        selection = [item]
-        for i in range(1, num):
-            item = self.GetNextSelected(item)
-            selection.append(item)
-        olist = self.get_items(selection)
+        olist = self.get_items(selected_rows(self))
         for o in olist:
             self.parent.add_to_common_masses(o[4], o[1], "User")
             print('Added', o[4], 'to common mass table')
@@ -341,7 +336,7 @@ class MatchListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEdi
         self.SetItemBackgroundColour(i, col=color)
 
         # Adjust Text Color
-        luminance = ud.get_luminance(color, type=2)
+        luminance = get_luminance(color, type=2)
         # print(wx.Colour(colout), luminance)
         if luminance < ud.luminance_cutoff:
             self.SetItemTextColour(i, col=white_text)
@@ -477,14 +472,8 @@ class CommonMasses(wx.ListCtrl,  # listmix.ListCtrlAutoWidthMixin,
         return np.array(list_out)
 
     def get_selection(self):
-        i = self.GetFirstSelected()
-        num = self.GetSelectedItemCount()
         list_out = []
-        sublist = [str(self.GetItem(i, col=0).GetText()), str(self.GetItem(i, col=1).GetText()),
-                   str(self.GetItem(i, col=2).GetText())]
-        list_out.append(sublist)
-        for j in range(1, num):
-            i = self.GetNextSelected(i)
+        for i in selected_rows(self):
             sublist = [str(self.GetItem(i, col=0).GetText()), str(self.GetItem(i, col=1).GetText()),
                        str(self.GetItem(i, col=2).GetText())]
             list_out.append(sublist)
@@ -548,6 +537,7 @@ class MassSelection(wx.Dialog):
         self.commonmassespanel = None
         self.diffmatrix = None
         self.matchlist = None
+        self._original_matches = None
         self.oligomasslist = None
         self.oligonames = None
         self.peakindex = None
@@ -886,8 +876,9 @@ class MassSelection(wx.Dialog):
         outdata = self.commonmassespanel.get_list()
         cmfilename = FileDialogs.save_file_dialog("Save Common Masses File", "*.csv*", self.config.masstablefile)
         if cmfilename is not None:
-            np.savetxt(cmfilename, outdata, delimiter=",", fmt="%s")
-        print("Saving Common Masses to:", cmfilename)
+            with open(cmfilename, "w", encoding="utf-8", newline="") as stream:
+                csv.writer(stream).writerows(outdata)
+            print("Saving Common Masses to:", cmfilename)
 
     def on_load_common_masses(self, e):
         cmfilename = FileDialogs.open_file_dialog("Open Common Masses File", file_types="*.csv*",
@@ -897,7 +888,11 @@ class MassSelection(wx.Dialog):
 
     def load_common_masses(self, file):
         print("Loading Common Masses From File:", file)
-        self.commonmasses = np.genfromtxt(file, delimiter=',', usecols=(0, 1, 2), dtype=str, skip_header=1)
+        with open(file, encoding="utf-8-sig", newline="") as stream:
+            rows = [row[:3] for row in csv.reader(stream) if len(row) >= 3]
+        if rows and [cell.strip().lower() for cell in rows[0][:2]] == ["name", "mass"]:
+            rows.pop(0)
+        self.commonmasses = np.asarray(rows, dtype=str).reshape(-1, 3)
         self.commonmassespanel.populate(self.commonmasses[:, 0], self.commonmasses[:, 1], self.commonmasses[:, 2])
 
     def on_simulate(self, e):
@@ -982,9 +977,12 @@ class MassSelection(wx.Dialog):
         else:
             print("Match type not recognized")
             return
+        self.diffmatrix = None
         if ud.isempty(self.oligomasslist):
             print("ERROR: Need to specify the Potential Oligomers")
             return
+        if self._original_matches is None:
+            self._original_matches = [(p, p.label, p.match, p.matcherror) for p in self.pks.peaks]
         if type != "site":
             self.matchlist = ud.match(self.pks, self.oligomasslist, self.oligonames, self.oligos,
                                       tolerance=self.tolerance)
@@ -993,26 +991,26 @@ class MassSelection(wx.Dialog):
                                                    self.get_site_headers(), tolerance=self.tolerance)
         self.matchlistbox.populate(self.matchlist[0], self.matchlist[1], self.matchlist[2], self.matchlist[3])
         self.matchlistbox.mode = 0
-        self.diffmatrix = None
 
     def on_check_for_alt_match(self, e=None):
+        self.read_tolerance()
+        if ud.isempty(self.oligomasslist):
+            self.on_match(type=self.matchtype or "all")
+        if ud.isempty(self.oligomasslist):
+            return
         self.matchlistbox.populate(self.matchlist[0], self.matchlist[1], self.matchlist[2], self.matchlist[3])
         self.matchlistbox.mode = 0
-        self.read_tolerance()
         peakmasses = [p.mass for p in self.pks.peaks]
-        if self.oligomasslist is None:
-            self.on_match()
         self.diffmatrix = np.subtract.outer(peakmasses, self.oligomasslist)
-        matchcount = np.sum(np.abs(self.diffmatrix) < self.tolerance, axis=1)
+        tolerance = self.tolerance if self.tolerance is not None else np.inf
+        matchcount = np.sum(np.abs(self.diffmatrix) < tolerance, axis=1)
         for i, c in enumerate(matchcount):
             if c == 0:
                 color = [1, 0, 0]
             elif c == 1:
                 color = [0, 1, 0]
-            elif c > 1:
-                color = [1, 1, 0]
             else:
-                color = [0, 0, 1]
+                color = [1, 1, 0]
             self.matchlistbox.color_item(i, color)
 
     def on_view_alt(self, index=None):
@@ -1020,12 +1018,17 @@ class MassSelection(wx.Dialog):
             self.read_tolerance()
             if self.diffmatrix is None:
                 self.on_check_for_alt_match()
+            if self.diffmatrix is None:
+                return
             if index is None:
                 index = 0
+            if not 0 <= index < len(self.pks.peaks):
+                return
 
             self.peakindex = index
             self.peakmass = self.pks.peaks[index].mass
-            b1 = np.abs(self.diffmatrix[index]) < self.tolerance
+            tolerance = self.tolerance if self.tolerance is not None else np.inf
+            b1 = np.abs(self.diffmatrix[index]) < tolerance
             l = np.sum(b1)
             peakmass = [self.peakmass for i in range(l)]
             self.diffs = self.diffmatrix[index][b1]
@@ -1041,23 +1044,22 @@ class MassSelection(wx.Dialog):
 
             self.matchlistbox.populate(peakmass, self.mmasses, self.diffs, self.mnames)
 
-            for i in range(l):
+            if l:
                 absdiff = np.abs(self.diffs)
-                min = np.amin(absdiff)
-                max = np.amax(absdiff)  # self.tolerance
-                if max != min:
-                    try:
-                        r = np.sqrt(np.abs(np.abs(self.diffs[i]) - min) / (max - min))
-                    except Exception:
-                        r = 1
-                else:
-                    r = 1
+                minimum = np.amin(absdiff)
+                spread = np.amax(absdiff) - minimum
+                colors = np.sqrt((absdiff - minimum) / spread) if spread else np.ones(l)
+            else:
+                colors = []
+            for i, r in enumerate(colors):
                 color = [r, r, 1]
                 self.matchlistbox.color_item(i, color)
 
             self.matchlistbox.mode = 1
 
         elif self.matchlistbox.mode == 1:
+            if index is None or not 0 <= index < len(self.diffs):
+                return
             selected_diff = self.diffs[index]
             selected_name = self.mnames[index]
             selected_match = self.mmasses[index]
@@ -1097,16 +1099,9 @@ class MassSelection(wx.Dialog):
         self.read_tolerance()
         self.config.matchtolerance = self.tolerance
 
-        newmasslist = self.masslistbox.get_list()
-        # print newmasslist
-        if not ud.isempty(newmasslist):
-            newmasslist = np.array(newmasslist)
-            newmasslist = newmasslist[newmasslist > 0]
-            # print newmasslist
-            if len(newmasslist) > 0:
-                self.config.masslist = newmasslist
-            else:
-                self.config.masslist = []
+        newmasslist = np.asarray(self.masslistbox.get_list())
+        newmasslist = newmasslist[newmasslist > 0]
+        self.config.masslist = newmasslist if newmasslist.size else []
         oligos = self.oligomerlistbox.get_list()
         if not ud.isempty(oligos):
             oligos = np.array(oligos)
@@ -1132,6 +1127,9 @@ class MassSelection(wx.Dialog):
         :param e: Unused event
         :return: None
         """
+        if self._original_matches is not None:
+            for peak, label, match, error in self._original_matches:
+                peak.label, peak.match, peak.matcherror = label, match, error
         self.Destroy()
         self.EndModal(wx.ID_CANCEL)
 
@@ -1177,8 +1175,8 @@ class MassSelection(wx.Dialog):
         :return: None
         """
         self.notebook.SetSelection(1)
-        self.oligomasslist, self.oligoindexes, self.oligonames = self.get_site_masses_names()
-        self.masslistbox.populate(np.unique(self.oligomasslist))
+        masses, _, _ = self.get_site_masses_names()
+        self.masslistbox.populate(np.unique(masses))
 
     def on_clear_masslist(self, e):
         """
@@ -1236,8 +1234,8 @@ class MassSelection(wx.Dialog):
         """
         mfilename = FileDialogs.open_file_dialog("Open Mass File (mfile)", file_types="*.*")
         if mfilename is not None:
-            importmass = np.loadtxt(mfilename)
-            if importmass[0] > 0:
+            importmass = np.loadtxt(mfilename, ndmin=1)
+            if importmass.size and importmass[0] > 0:
                 self.masslistbox.populate(importmass)
 
     def on_import_oligos(self, e):
@@ -1267,6 +1265,7 @@ class MassSelection(wx.Dialog):
     def import_sites(self, path):
         if path is not None:
             df = spreadsheet.file_to_df(path)
+            self.ss.ss.delete_all()
             self.ss.ss.set_df(df)
 
 

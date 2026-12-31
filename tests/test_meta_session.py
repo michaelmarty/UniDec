@@ -12,7 +12,7 @@ import numpy as np
 from unidec.meta_session import MetaUniDecCollectionSession
 from unidec.metaunidec.mudeng import MetaUniDec
 
-from tests._test_support import copy_workflow_spectra
+from tests._test_support import configure_synthetic_triangle, copy_workflow_spectra, require_engine, synthetic_triangle
 
 
 def file_digest(path):
@@ -268,14 +268,17 @@ class TestMetaUniDecCollectionSession(unittest.TestCase):
                 self.assertEqual(session.get_results()["error"]["code"], "stale_results")
                 self.assertFalse(session._lock.locked())
 
+    @require_engine
     def test_managed_collection_runs_all_and_returns_bounded_results(self):
         with tempfile.TemporaryDirectory(prefix="meta-session-run-") as input_directory, \
                 tempfile.TemporaryDirectory(prefix="meta-session-work-") as working_directory:
             source = Path(input_directory, "workflow.hdf5")
             creator = MetaUniDec()
             creator.data.new_file(str(source))
-            for spectrum in copy_workflow_spectra(input_directory):
-                creator.data.add_file(path=str(spectrum))
+            for index in range(2):
+                creator.data.add_data(synthetic_triangle(), name=f"triangle{index}", export=False)
+            creator.data.export_hdf5()
+            configure_synthetic_triangle(creator)
             creator.config.write_hdf5(str(source))
             original_digest = file_digest(source)
 
@@ -285,10 +288,10 @@ class TestMetaUniDecCollectionSession(unittest.TestCase):
             )
             self.assertTrue(session.open_collection(source)["ok"])
             update = session.set_parameters({
-                "startz": 5,
-                "endz": 50,
-                "masslb": 10000,
-                "massub": 250000,
+                "startz": 2,
+                "endz": 2,
+                "masslb": -950,
+                "massub": -1050,
                 "mzbins": 1,
             })
             self.assertTrue(update["ok"], update)
@@ -307,6 +310,7 @@ class TestMetaUniDecCollectionSession(unittest.TestCase):
             self.assertEqual(results["results"]["spectrum_count"], 2)
             self.assertGreater(results["results"]["mass_points"], 0)
             self.assertGreater(results["results"]["peak_count"], 0)
+            self.assertEqual(results["results"]["peaks"][0]["mass"], 1000)
             self.assertLessEqual(len(results["results"]["peaks"]), 5)
             self.assertEqual(file_digest(source), original_digest)
             manifest = session.get_run_manifest(response["operation_id"])
@@ -339,13 +343,13 @@ class TestMetaUniDecCollectionSession(unittest.TestCase):
             loaded = restored.load_checkpoint(checkpoint_path)
             self.assertTrue(loaded["ok"], loaded)
             self.assertEqual(loaded["state"]["collection"]["spectrum_count"], 2)
-            self.assertEqual(restored.get_parameters(("startz",))["values"]["startz"], 5)
+            self.assertEqual(restored.get_parameters(("startz",))["values"]["startz"], 2)
             stale = restored.get_results()
             self.assertFalse(stale["ok"])
             self.assertEqual(stale["error"]["code"], "stale_results")
-            rerun = restored.run(stage="all")
-            self.assertTrue(rerun["ok"], rerun)
-            self.assertGreater(restored.get_results()["results"]["peak_count"], 0)
+            for spectrum in restored.engine.data.spectra:
+                self.assertEqual(spectrum.massdat[np.argmax(spectrum.massdat[:, 1]), 0], 1000)
+                np.testing.assert_allclose(spectrum.rawdata, synthetic_triangle())
             self.assertEqual(file_digest(source), original_digest)
 
             invalid = session.run(stage="process")

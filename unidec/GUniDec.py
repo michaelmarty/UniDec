@@ -1,15 +1,17 @@
 import time
 import os
 import _thread
+import traceback
+from zipfile import BadZipFile
 import wx
 import numpy as np
 import unidec.engine as unidec
 
 
 import unidec.tools as ud
+from unidec.modules import run_binary
 from unidec.modules import mainwindow
 from unidec.modules.isolated_packages import FileDialogs
-import platform
 import multiprocessing
 from unidec.modules.unidec_presbase import UniDecPres
 from unidec.modules.unidec_enginebase import copy_config
@@ -23,6 +25,8 @@ class UniDecApp(UniDecPres):
     Main UniDec GUI application for conventional mass spectra.
     Presenter contains UniDec engine at self.eng and main GUI window at self.view
     """
+
+    dev_startup_name = "UniDec"
 
     def __init__(self, *args, **kwargs):
         """
@@ -76,29 +80,6 @@ class UniDecApp(UniDecPres):
                 pass
             # self.on_dataprep_button(0)
             # self.on_auto(0)
-
-        # For testing, load up a spectrum at startup. Used only on MTM's computer.
-        if True and platform.node() == "CHEM-A90237":
-            # fname = "HSPCID.txt"
-            fname = "0.txt"
-            # fname = "test.raw"
-            # fname = "250313_AQPZ_POPC_100_imraw_input.dat"
-            # newdir = os.path.join(os.getcwd(), "TestSpectra")
-            newdir = "C:\\Data\\TestSpectra"
-            file = "C:\\Data\\Volker noisy protein spectra\\Protein+cov-binder_#212#141.txt"
-            # newdir = "C:\\cprog\\UniDecDemo"
-            # self.on_open_file(file)
-            # self.view.on_save_figure_dialog(0)
-            # self.view.on_save_figure_eps(0)
-            # self.on_dataprep_button(0)
-            # self.on_auto(0)
-            # self.on_integrate()
-            # self.on_grid_decon(0)
-            # self.make_cube_plot(0)
-            # self.on_plot_peaks(0)
-            # self.on_flip_tabbed(None)
-            # self.on_label_max_charge_states(0)
-            # self.view.plot1.copy_to_clipboard()
 
     def import_config(self, file_name=None):
         """Load configuration while keeping this application in MS mode."""
@@ -195,14 +176,16 @@ class UniDecApp(UniDecPres):
         :return: A string indicating the chosen file path
         """
         dlg = wx.FileDialog(self.view, "Open a kernel file")
-        if dlg.ShowModal() == wx.ID_CANCEL:
-            return
-        file_path = dlg.GetPath()
-        if os.path.splitext(os.path.basename(file_path))[1] == ".zip":
-            print("Can't open zip")
-            return
-        dlg.Destroy()
-        return file_path
+        try:
+            if dlg.ShowModal() == wx.ID_CANCEL:
+                return
+            file_path = dlg.GetPath()
+            if os.path.splitext(os.path.basename(file_path))[1] == ".zip":
+                print("Can't open zip")
+                return
+            return file_path
+        finally:
+            dlg.Destroy()
 
     def on_load_everything(self, e=None):
         self.eng.unidec_imports(everything=False)
@@ -249,7 +232,9 @@ class UniDecApp(UniDecPres):
             self.view.SetStatusText("R\u00B2 ", number=3)
             self.view.SetStatusText("Data Length: ", number=2)
             # Load Into Engine and Presenter
-            self.eng.load_state(filenew)
+            if not self.eng.load_state(filenew):
+                self.view.SetStatusText("Unable to load state", number=5)
+                return
             self.on_open_file(filename, dirname, skipengine=True)
 
             # Load Processed Data
@@ -282,9 +267,10 @@ class UniDecApp(UniDecPres):
         """
         self.export_config(self.eng.config.confname)
         if dirname is None:
-            self.eng.config.dirname = FileDialogs.open_single_dir_dialog("Choose a raw file", '')
-        else:
-            self.eng.config.dirname = dirname
+            dirname = FileDialogs.open_single_dir_dialog("Choose a raw file", '')
+        if not dirname:
+            return
+        self.eng.config.dirname = dirname
 
         binsize = None
 
@@ -405,12 +391,15 @@ class UniDecApp(UniDecPres):
         """
         Prepares data. Runs eng.process_data() and then updates and plots in view
         :param e: unused space for event
-        :return: None
+        :return: Nonzero processing code on failure, otherwise None.
         """
         tstart = time.perf_counter()
         self.view.SetStatusText("Data Prep", number=5)
         self.export_config(self.eng.config.confname)
-        self.eng.process_data()
+        out = self.eng.process_data()
+        if out:
+            self.view.SetStatusText("Data Prep Failed", number=5)
+            return out
         self.eng.get_auto_peak_width(set_it=False)
         self.import_config()
         # print("Data Prep Time1: %.2gs" % (time.perf_counter() - tstart))
@@ -427,15 +416,16 @@ class UniDecApp(UniDecPres):
         """
         Runs UniDec, imports the results, and plots the output.
         :param e: unused space for event
-        :return: None
+        :return: Native UniDec return code or the data prep failure code.
         """
         if self.eng.config.rawflag == 2:
             self.eng.config.rawflag = 0
         if self.eng.config.rawflag == 3:
             self.eng.config.rawflag = 1
         if self.eng.config.procflag == 0:
-            # self.warn("Need to process data first.")
-            self.on_dataprep_button()
+            out = self.on_dataprep_button()
+            if out:
+                return out
         self.export_config(self.eng.config.confname)
         self.view.SetStatusText("UniDec Run", number=5)
 
@@ -446,12 +436,13 @@ class UniDecApp(UniDecPres):
         else:
             self.view.SetStatusText("Error %.0g" % out, number=5)
             print("Error ", out)
-            self.warn("Error %.0g" % out)
+            if not self.eng.config.batchflag:
+                self.warn("Error %.0g" % out)
         if self.eng.check_isomode():
             self.view.SetStatusText("Warning: Isotope Mode On!", number=4)
         else:
             self.view.SetStatusText("", number=4)
-        pass
+        return out
 
     def after_unidec_run(self):
         """Refresh the fit and mass plots after successful result import.
@@ -511,7 +502,10 @@ class UniDecApp(UniDecPres):
         self.view.SetStatusText("Convolving", number=5)
         self.export_config(None)
         tstart = time.perf_counter()
-        self.eng.convolve_peaks()
+        if self.eng.convolve_peaks() is None:
+            self.view.plot4.clear_plot()
+            self.view.SetStatusText("Peak convolution failed", number=5)
+            return
         tend = time.perf_counter()
         print("Convolving: %.2gs" % (tend - tstart))
         self.view.SetStatusText("Plotting", number=5)
@@ -797,12 +791,11 @@ class UniDecApp(UniDecPres):
         if show:
             result = dlg.ShowModal()
         else:
-            result = 0
+            result = wx.ID_OK
             dlg.on_match_all(0)
             dlg.on_close(0)
 
-        # TODO: Rewrite so p.match isn't overwritten somehow if cancel is selected
-        if not ud.isempty(self.eng.config.matchlist) and result == 5100:
+        if not ud.isempty(self.eng.config.matchlist) and result == wx.ID_OK:
             if len(self.eng.config.matchlist[3]) == self.eng.pks.plen:
                 self.view.SetStatusText("Matching", number=5)
                 np.savetxt(self.eng.config.matchfile, np.transpose(self.eng.config.matchlist), fmt='%s', delimiter=",")
@@ -853,7 +846,7 @@ class UniDecApp(UniDecPres):
             self.eng.config.UniDecName = dlg.GetFilename()
             self.eng.config.UniDecDir = dlg.GetDirectory()
             self.eng.config.UniDecPath = os.path.join(self.eng.config.UniDecDir, self.eng.config.UniDecName)
-            print("New Path:", self.eng.config.UnIDecPath)
+            print("New Path:", self.eng.config.UniDecPath)
         dlg.Destroy()
 
     def on_file_name(self, e=None):
@@ -951,6 +944,8 @@ class UniDecApp(UniDecPres):
         self.makeplot2(0)
 
     def on_calibrate(self, e=None):
+        from unidec.modules import miscwindows
+
         # Launch window to input calibration parameters
         dialog = miscwindows.SingleInputDialog(self.view)
         dialog.initialize_interface(title="Calibration Parameters",
@@ -1057,29 +1052,48 @@ class UniDecApp(UniDecPres):
                 message="Select Files To Process With Current Parameters",
                 file_type="Any Type|*.*|Text (.txt)|*.txt|Thermo (.raw)|*.raw|mzML (.mzML)|*.mzML")
 
-        self.eng.config.batchflag = 1 + flag
         tstarttop = time.perf_counter()
         print(batchfiles)
-        if batchfiles is not None:
-            self.view.clear_all_plots()
-            for i, path in enumerate(batchfiles):
-                print(path)
-                tstart = time.perf_counter()
-                dirname, filename = os.path.split(path)
-                self.on_open_file(filename, dirname)
-                self.on_dataprep_button(e)
-                self.on_unidec_button(e)
-                self.on_pick_peaks(e)
-                self.on_export_params(e)
-                # outfile = os.path.join(dirname, self.eng.config.outfname + ".zip")
-                # self.on_save_state(0, outfile)
-                # print "File saved to: " + str(outfile)
-                print("Completed: " + path)
-                tend = time.perf_counter()
-                print("Run Time: %.2gs" % (tend - tstart))
-                print("\n")
-        self.eng.config.batchflag = 0
+        succeeded = failed = 0
+        self.eng.config.batchflag = 1 + flag
+        try:
+            if batchfiles is not None:
+                self.view.clear_all_plots()
+                for path in batchfiles:
+                    print(path)
+                    tstart = time.perf_counter()
+                    dirname, filename = os.path.split(path)
+                    try:
+                        try:
+                            self.on_open_file(filename, dirname)
+                        except (OSError, ValueError, ImportError, BadZipFile) as error:
+                            print(f"Failed: {path}: {error}")
+                            failed += 1
+                            continue
+                        out = self.on_dataprep_button(e)
+                        if out:
+                            print(f"Failed: {path}: data preparation returned code {out}")
+                            failed += 1
+                            continue
+                        out = self.on_unidec_button(e)
+                        if out:
+                            print(f"Failed: {path}: UniDec exited with code {out}")
+                            failed += 1
+                            continue
+                        self.on_pick_peaks(e)
+                        self.on_export_params(e)
+                    except Exception as error:
+                        print(f"Failed: {path}: {error}")
+                        traceback.print_exc()
+                        failed += 1
+                        continue
+                    succeeded += 1
+                    print("Completed: " + path)
+                    print("Run Time: %.2gs\n" % (time.perf_counter() - tstart))
+        finally:
+            self.eng.config.batchflag = 0
         tend = time.perf_counter()
+        print(f"Batch results: {succeeded} succeeded, {failed} failed")
         print("\nTotal Batch Run Time: %.3gs" % (tend - tstarttop))
 
     def on_batch2(self, e=None):
@@ -1128,7 +1142,7 @@ class UniDecApp(UniDecPres):
                 # Write New Config and Run It
                 self.export_config(self.eng.config.confname)
 
-                ud.unidec_call(self.eng.config)
+                run_binary.unidec_call(self.eng.config)
 
                 tend = time.perf_counter()
                 print("Run Time: %.2gs" % (tend - tstart))
@@ -1137,32 +1151,25 @@ class UniDecApp(UniDecPres):
             print("\nTotal Speedy Batch Run Time: %.2gs" % (tend - tstarttop))
 
     def on_pdf_report(self, e=None):
-        """
-        Creates PDF report.
-        First, writes figures to PDF.
-        Then sends results to texmaker, which creates a .tex file.
-        Finally, runs pdflatex as commandline subprocess to convert .tex to PDF.
-        :param e: event passed to self.view.on_save_figur_pdf
-        :return: None
-        """
-        from unidec.modules.isolated_packages import texmaker
+        """Export the current analysis and available plots as one PDF."""
+        from unidec.modules.isolated_packages.pdf_writer import write_pdf_report
 
-        figureflags, files = self.view.on_save_figure_pdf(e)
-        textmarkertab = [p.textmarker for p in self.eng.pks.peaks]
-        peaklabels = [p.label for p in self.eng.pks.peaks]
-        peakcolors = [p.color for p in self.eng.pks.peaks]
-        peaks = np.array([[p.mass, p.height] for p in self.eng.pks.peaks])
-        report_path = self.eng.config.output_file('report.tex')
-        texmaker.MakeTexReport(report_path, self.eng.config, self.eng.config.udir,
-                               peaks, textmarkertab, peaklabels, peakcolors, figureflags)
-        self.view.SetStatusText("TeX file Written", number=5)
+        config = self.eng.config
+        report_path = config.output_file("report.pdf")
+        mass_plot = self.view.plot2
+        mass_figure = mass_plot.figure if mass_plot.flag else None
+        spectrum_plot = self.view.plot1
+        spectrum_axes = spectrum_plot.subplot1 if spectrum_plot.flag else None
+        figures = [plot.figure for plot in self.view.plots if plot is not mass_plot and plot.flag]
+        self.view.SetStatusText("Generating PDF Report", number=5)
         try:
-            texmaker.PDFTexReport(report_path)
+            write_pdf_report(report_path, config, self.eng.pks.peaks, figures,
+                             mass_figure=mass_figure, spectrum_axes=spectrum_axes)
             self.view.SetStatusText("PDF Report Finished", number=5)
+            print("Saved PDF report:", report_path)
         except Exception as ex:
             self.view.SetStatusText("PDF Report Failed", number=5)
-            print("PDF Report Failed to Generate. Check LaTeX installation.Need pdflatex in path.", ex)
-        pass
+            print(f"Failed to save PDF report to {report_path}: {ex}")
 
     def on_fft_window(self, e):
         from unidec.modules import fft_window

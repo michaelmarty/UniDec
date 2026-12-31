@@ -1,3 +1,4 @@
+import numpy as np
 import wx.lib.mixins.listctrl as listmix
 import wx
 
@@ -149,14 +150,17 @@ class AutocorrWindow(wx.Dialog):
             corr, peaks = ud.autocorr(self.massdat, config=None, window=self.window)
         else:
             corr, peaks = ud.autocorr(self.massdat, self.config)
+        if not np.size(corr):
+            self.plot1.clear_plot()
+            self.listpanel.list.clear_list()
+            return
         self.plot1.plotrefreshtop(corr[:, 0], corr[:, 1], "Autocorrelation", "Difference", "", "", self.config)
         pks2 = peakstructure.Peaks()
         pks2.add_peaks(peaks, self.config.massbins)
         pks2.default_params()
         if pks2.plen > 0:
             for p in pks2.peaks:
-                if p.ignore == 0:
-                    self.plot1.plotadddot(p.mass, p.height, p.color, p.marker)
+                self.plot1.plotadddot(p.mass, p.height, p.color, p.marker)
             self.plot1.repaint()
         print(peaks)
         self.listpanel.list.populate(pks2)
@@ -167,8 +171,8 @@ class AutocorrWindow(wx.Dialog):
         :param e: Unused event
         :return: None
         """
-        self.Destroy()
         self.EndModal(wx.ID_OK)
+        self.Destroy()
 
     def on_close_cancel(self, e):
         """
@@ -176,5 +180,5 @@ class AutocorrWindow(wx.Dialog):
         :param e: Unused event
         :return: None
         """
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)
+        self.Destroy()

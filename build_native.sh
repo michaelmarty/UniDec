@@ -30,7 +30,19 @@ elif [[ "$(uname -s)" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
     )
 fi
 
-cmake "${cmake_args[@]}"
+show_dependencies() {
+    cat >&2 <<'EOF'
+Could not configure the UniDec build. It needs a C compiler, CMake 3.25 or later,
+pkg-config, FFTW, and HDF5. To install them:
+  Debian/Ubuntu: sudo apt install build-essential cmake pkg-config libfftw3-dev libhdf5-dev
+  Fedora/RHEL:   sudo dnf install gcc cmake pkgconf-pkg-config fftw-devel hdf5-devel
+  macOS:         brew install cmake pkg-config fftw hdf5 libomp
+EOF
+    exit 1
+}
+
+command -v cmake >/dev/null 2>&1 || show_dependencies
+cmake "${cmake_args[@]}" || show_dependencies
 cmake --build "${build_dir}" --config "${build_type}" --parallel
 
 case "$(uname -s)" in

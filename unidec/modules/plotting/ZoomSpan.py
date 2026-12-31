@@ -1,7 +1,7 @@
 from matplotlib.transforms import blended_transform_factory
 from matplotlib.patches import Rectangle
 
-from unidec.modules.plotting.ZoomCommon import *
+from unidec.modules.plotting.ZoomCommon import GetMaxes, GetStart, ResetVisible, ZoomCommon
 
 
 class _SpanSelector(ZoomCommon):
@@ -43,10 +43,15 @@ class _SpanSelector(ZoomCommon):
         self.data_lims = GetStart(self.axes)
 
     def new_axes(self, axes):
+        for rect in self.rect:
+            if rect.axes is not None:
+                rect.remove()
+        self.rect.clear()
         self.axes = axes
         if self.canvas is not axes[0].figure.canvas:
             for cid in self.cids:
                 self.canvas.mpl_disconnect(cid)
+            self.cids.clear()
 
             self.canvas = axes[0].figure.canvas
 
@@ -76,11 +81,6 @@ class _SpanSelector(ZoomCommon):
             return
         self.buttonDown = True
 
-        for axes, rect in zip(self.axes, self.rect):
-            if rect in axes.patches:
-                axes.patches.remove(rect)
-                self.canvas.draw()
-
         for rect in self.rect:
             rect.set_visible(self.visible)
         self.pressv = event.xdata
@@ -105,7 +105,7 @@ class _SpanSelector(ZoomCommon):
 
     def _span_bounds(self, event):
         vmin = self.pressv
-        vmax = event.xdata or self.prev[0]
+        vmax = self.prev[0] if event.xdata is None else event.xdata
         if vmin > vmax:
             vmin, vmax = vmax, vmin
         return vmin, vmax
@@ -113,16 +113,16 @@ class _SpanSelector(ZoomCommon):
     @staticmethod
     def _line_values(event):
         axes = event.inaxes
-        x0, _, x1, _ = axes.dataLim.bounds
-        npts = len(axes.lines[0].get_ydata())
-        index = int(round((npts - 1) * (event.xdata - x0) / (x1 - x0)))
-        index = max(0, min(index, npts - 1))
+        xdata = axes.lines[0].get_xdata(orig=False)
+        if not len(xdata):
+            return 0.0
+        index = abs(xdata - event.xdata).argmin()
         values = []
         for line in axes.lines:
             data = line.get_ydata()
             if index < len(data):
                 values.append(data[index])
-        return values or 0.0
+        return values
 
     def update(self):
         """draw using newfangled blit or oldfangled draw depending on useblit"""
@@ -151,7 +151,7 @@ class _SpanSelector(ZoomCommon):
             rect.set_x(minv)
             rect.set_width(maxv - minv)
 
-        if self.onmove_callback is not None and event.inaxes.lines != []:
+        if self.onmove_callback is not None and event.inaxes.lines:
             vmin, vmax = self._span_bounds(event)
             value = self._line_values(event)
             self.onmove_callback(vmin, vmax, value, 0, 0)  # zeros for consistency with box zoom
@@ -213,10 +213,12 @@ class ZoomSpan(_SpanSelector):
 
         if event.xdata == self.pressv:
             self._reset_view()
+            self.pressv = None
             return
 
         vmin, vmax = self._span_bounds(event)
         if self.minspan is not None and vmax - vmin < self.minspan:
+            self.pressv = None
             return
 
         for axes in self.axes:
@@ -225,7 +227,7 @@ class ZoomSpan(_SpanSelector):
             axes.set_ylim((ymin, ymax))
         self.canvas.draw()
 
-        if self.onselect is not None and event.inaxes.lines != []:
+        if self.onselect is not None and event.inaxes is not None and event.inaxes.lines:
             value = self._line_values(event)
             self.onselect(vmin, vmax, value, 0, 0)  # zeros for consistency with box zoom
 
@@ -233,27 +235,17 @@ class ZoomSpan(_SpanSelector):
         return False
 
     def zoomout(self, event=None):
-        # print("Zoom Out")
-        # x0,y0,x1,y1=GetMaxes(event.inaxes)
-        # print GetMaxes(event.inaxes)
-
         xmin, ymin, xmax, ymax = self.data_lims
-        if xmin > xmax: xmin, xmax = xmax, xmin
-        if ymin > ymax: ymin, ymax = ymax, ymin
-        # assure that x and y values are not equal
-        if xmin == xmax: xmax = xmin * 1.01
-        if ymin == ymax: ymax = ymin * 1.01
-
-        # Check if a zoom out is necessary
-        zoomout = False
+        xmin, xmax = sorted((xmin, xmax))
+        ymin, ymax = sorted((ymin, ymax))
+        if xmin == xmax:
+            xmax += max(abs(xmin) * 0.01, 0.01)
+        if ymin == ymax:
+            ymax += max(abs(ymin) * 0.01, 0.01)
+        xpad = (xmax - xmin) * self.pad
+        ypad = (ymax - ymin) * self.pad
         for axes in self.axes:
-            if axes.get_xlim() != (xmin, xmax) and axes.get_ylim() != (ymin, ymax):
-                zoomout = True
-
-                xspan = xmax - xmin
-                yspan = ymax - ymin
-                if xmin - xspan * self.pad != xmax + xspan * self.pad:
-                    axes.set_xlim(xmin - xspan * self.pad, xmax + xspan * self.pad)
-                axes.set_ylim(ymin - yspan * self.pad, ymax + yspan * self.pad)
-                ResetVisible(axes)
+            axes.set_xlim(xmin - xpad, xmax + xpad)
+            axes.set_ylim(ymin - ypad, ymax + ypad)
+            ResetVisible(axes)
         self.canvas.draw()

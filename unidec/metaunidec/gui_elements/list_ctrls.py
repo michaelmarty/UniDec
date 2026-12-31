@@ -51,10 +51,8 @@ class YValueListCtrl(EditableListCtrl):
             except:
                 self.SetItem(index, 3, "")
             self.SetItemData(index, i)
-            if colors is not None:
-                set_row_colour(self, index, colors[i])
-
-                s.color = colors[i]
+            set_row_colour(self, index, colors[i])
+            s.color = colors[i]
         self.data = dataset
         self.colors = colors
         self.rename_column(1, dataset.v1name)
@@ -76,9 +74,8 @@ class YValueListCtrl(EditableListCtrl):
             s = dataset.spectra[i]
             index = int(s.index)
             # print(s.index, s.var1)
-            if colors is not None:
-                set_row_colour(self, index, colors[i])
-                s.color = colors[i]
+            set_row_colour(self, index, colors[i])
+            s.color = colors[i]
         self.colors = colors
 
     def clear_list(self):
@@ -140,8 +137,6 @@ class YValueListCtrl(EditableListCtrl):
 
     def repopulate(self):
         self.populate(self.data, self.colors)
-        self.freeze_reorder = False
-        pass
 
     def rename_column(self, num, text):
         col = self.GetColumn(num)
@@ -221,25 +216,32 @@ class ListCtrlPanel(ListPanel):
             self.PopupMenu(menu)
             menu.Destroy()
 
+    def selected_spectrum_indexes(self):
+        return [self.list.GetItemData(row) for row in selected_rows(self.list)]
+
     def on_popup_one(self, event):
-        self.delete_selection()
-        self.pres.on_delete_spectrum(indexes=self.selection)
+        indexes = self.selected_spectrum_indexes()
+        if indexes:
+            self.pres.on_delete_spectrum(indexes=indexes)
 
     def on_popup_two(self, event):
-        item = self.list.GetFirstSelected()
-        self.pres.make_top(item)
+        row = self.list.GetFirstSelected()
+        if row != wx.NOT_FOUND:
+            self.pres.make_top(self.list.GetItemData(row))
 
     def on_popup_eight(self, event):
-        item = self.list.GetFirstSelected()
-        self.pres.make_selection(item)
+        row = self.list.GetFirstSelected()
+        if row != wx.NOT_FOUND:
+            self.pres.make_selection(self.list.GetItemData(row))
 
     def on_popup_three(self, event):
         self.fill_down(2)
 
     def on_popup_four(self, event):
+        indexes = self.selected_spectrum_indexes()
         self.delete_selection()
         self.list.freeze_reorder = True
-        self.pres.on_ignore(self.selection)
+        self.pres.on_ignore(indexes)
 
         if self.list.GetItemCount() < 1:
             print("Ignored everything; repopulating...")
@@ -247,12 +249,15 @@ class ListCtrlPanel(ListPanel):
 
     def on_popup_five(self, event):
         tot = self.list.GetItemCount()
-        self.selection = selected_rows(self.list) or [wx.NOT_FOUND]
-        for i in range(tot - 1, -1, -1):
-            if not np.any(np.array(self.selection) == i):
-                self.list.DeleteItem(i)
+        self.selection = selected_rows(self.list)
+        if not self.selection:
+            return
+        indexes = [self.list.GetItemData(row) for row in self.selection]
+        for row in range(tot - 1, -1, -1):
+            if row not in self.selection:
+                self.list.DeleteItem(row)
         self.list.freeze_reorder = True
-        self.pres.on_isolate(self.selection)
+        self.pres.on_isolate(indexes)
 
     def on_popup_six(self, event=None):
         self.list.get_list()
@@ -273,5 +278,6 @@ class ListCtrlPanel(ListPanel):
         self.pres.on_fft_window2(item)
 
     def on_popup_twelve(self, event=None):
-        item = self.list.GetFirstSelected()
-        self.pres.on_open_ud(item)
+        row = self.list.GetFirstSelected()
+        if row != wx.NOT_FOUND:
+            self.pres.on_open_ud(self.list.GetItemData(row))

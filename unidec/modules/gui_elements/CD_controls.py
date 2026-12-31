@@ -8,12 +8,11 @@ from unidec.modules.gui_elements.fold_panels import add_section_content, caption
 import unidec.tools as ud
 import numpy as np
 import wx.lib.scrolledpanel as scrolled
-from unidec.modules.HTEng import HTseqDict
 from unidec.modules.gui_elements.parameter_controls import (
     NumericParameterCtrl, add_checkbox_control, add_choice_control, add_colormap_controls, add_numeric_control,
     add_dropdown_control, apply_adduct_polarity, save_parameter_controls,
 )
-from unidec.modules.unidecstructure import UniDecConfig
+from unidec.modules.unidecstructure import HTseqDict, UniDecConfig
 
 
 class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
@@ -50,11 +49,11 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
                 self.ud_bmp = wx.ArtProvider.GetBitmap(wx.ART_HELP_SETTINGS, wx.ART_TOOLBAR, tsize)
                 print(ex)
         except Exception as ex:
-            self.open_bmp = None
-            self.next_bmp = None
-            self.report_bmp = None
-            self.A_bmp = None
-            self.ud_bmp = None
+            self.open_bmp = wx.NullBitmap
+            self.next_bmp = wx.NullBitmap
+            self.report_bmp = wx.NullBitmap
+            self.A_bmp = wx.NullBitmap
+            self.ud_bmp = wx.NullBitmap
             print(ex)
 
         # ..........................
@@ -280,10 +279,9 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
 
         # Check box for inv inj time
         self.ctlinjtime = add_checkbox_control(
-            self.controls, panel1b, "CDiitflag", "DMT Inverse Injection Time", load_type=index
+            self.controls, panel1b, "CDiitflag", "DMT Inverse Injection Time (Experimental)", load_type=index
         )
         gbox1b.Add(self.ctlinjtime, (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
-        self.ctlinjtime.SetToolTip(wx.ToolTip("Use inverse injection time for histogram."))
         i += 1
 
         gbox1b.Add(wx.StaticText(panel1b, label=""), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)

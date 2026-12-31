@@ -62,7 +62,7 @@ def get_dna_mass(letter):
 
 
 def calc_pep_mass(sequence, allow_float=True, remove_nan=True, all_cyst_ox=False, pyroglu=False, round_to=2):
-    if all_cyst_ox:
+    if all_cyst_ox and isinstance(sequence, str):
         # Count number of c in sequence
         c = sequence.lower().count("c")
         # Multiply by -1 * mass of H
@@ -71,7 +71,7 @@ def calc_pep_mass(sequence, allow_float=True, remove_nan=True, all_cyst_ox=False
         modmass = 0
 
     if remove_nan:
-        if sequence.lower() == "nan":
+        if str(sequence).lower() == "nan":
             return 0.0
 
     if allow_float:
@@ -85,7 +85,7 @@ def calc_pep_mass(sequence, allow_float=True, remove_nan=True, all_cyst_ox=False
         mass = np.sum([get_aa_mass(s) for s in seq]) + mass_water
     # print(sequence, mass)
     # Look for pyroglutamate mod if set
-    if pyroglu and isinstance(sequence, str):
+    if pyroglu and isinstance(sequence, str) and sequence:
         n_terminal = sequence[0].upper()
         if n_terminal == "E":
             modmass -= mass_water
@@ -131,34 +131,18 @@ def calc_dna_mass(sequence, threeend="OH", fiveend="MP"):
 
 
 def read_fasta(path):
-    f = open(path, 'r')
-    lines = f.readlines()
-
     hre = re.compile(r'>(\S+)')
     lre = re.compile(r'^(\S+)$')
 
     gene = {}
-
-    for line in lines:
-        outh = hre.search(line)
-        if outh:
-            id = outh.group(1)
-        else:
-            outl = lre.search(line)
-            if id in gene.keys():
-                gene[id] += outl.group(1)
+    identifier = None
+    with open(path) as stream:
+        for line in stream:
+            header = hre.search(line)
+            if header:
+                identifier = header.group(1)
             else:
-                gene[id] = outl.group(1)
+                sequence = lre.search(line)
+                if sequence and identifier is not None:
+                    gene[identifier] = gene.get(identifier, "") + sequence.group(1)
     return gene
-
-
-if __name__ == "__main__":
-    #print(mass_HPO4 + mass_HPO4 - mass_O - mass_O + mass_H + mass_H)
-    os.chdir("..\\..\\Scripts\\old\\Jessica")
-    file = "ecoli.fasta"
-    genes = read_fasta(file)
-    print(genes)
-    exit()
-    oligo = "aacauucaACgcugucggugAgu"
-    mass = calc_rna_mass(oligo)
-    print(mass)

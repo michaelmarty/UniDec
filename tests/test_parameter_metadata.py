@@ -1,5 +1,11 @@
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 
+import h5py
 import numpy as np
 
 from unidec.modules import isodec_config, unidec_data, unidec_parameters, unidecstructure
@@ -7,6 +13,196 @@ from unidec.modules.unidecstructure import UniDecConfig
 
 
 class TestConventionalParameterMetadata(unittest.TestCase):
+    def test_every_scalar_round_trips_with_a_nondefault_value(self):
+        with TemporaryDirectory() as directory, redirect_stdout(StringIO()):
+            text = Path(directory, "conf.dat")
+            hdf = Path(directory, "settings.hdf5")
+            for spec in UniDecConfig.scalar_parameter_specs():
+                with self.subTest(parameter=spec.attribute):
+                    source = UniDecConfig()
+                    if spec.attribute == "htbit":
+                        value = "-5"
+                    elif spec.choices:
+                        value = next(value for value in spec.choices if value != spec.default)
+                    elif spec.dtype is str:
+                        value = "viridis" if "cmap" in spec.attribute else "test value"
+                    elif spec.dtype is bool:
+                        value = not spec.default
+                    elif spec.attribute in ("masslb", "massub"):
+                        value = -spec.default
+                    elif spec.attribute == "ccslb":
+                        value = 110
+                    elif spec.attribute == "ccsub":
+                        value = 300
+                    elif spec.attribute in ("ccssig", "cdzsig", "HTmaxscans", "HTtimeshift", "adductmass"):
+                        value = spec.dtype(-2)
+                    elif spec.attribute == "nativezlb":
+                        value = -12
+                    elif spec.attribute in ("variablepw", "imflag", "cdmsflag", "smashflag",
+                                           "manualfileflag", "mfileflag"):
+                        value = 1
+                    else:
+                        value = spec.dtype(2 if spec.default != 2 else 3)
+                        if spec.maximum is not None and value > spec.maximum:
+                            value = spec.dtype(spec.maximum)
+                        if spec.exclusive_maximum == 1:
+                            value = 0.25
+                    self.assertNotEqual(value, spec.default)
+                    setattr(source, spec.attribute, value)
+                    if spec.attribute == "smashflag":
+                        source.smashfile = str(Path(directory, "smash.dat"))
+                        source.smashlist = [[100, 1]]
+                    elif spec.attribute == "manualfileflag":
+                        source.manualfile = str(Path(directory, "manual.dat"))
+                        source.manuallist = [[100, 1, 2]]
+                    elif spec.attribute == "mfileflag":
+                        source.mfile = str(Path(directory, "mfile.dat"))
+                        source.masslist = [1000, 1002]
+                    elif spec.attribute == "doubledec":
+                        source.kernel = str(Path(directory, "kernel.dat"))
+                        np.savetxt(source.kernel, [[0, 1], [2, 0.5]])
+                    if spec.attribute == "variablepw":
+                        source.fwhmfile = str(Path(directory, "fwhm.dat"))
+                        np.savetxt(source.fwhmfile, [0.5, 0.5])
+                        with h5py.File(hdf, "a") as handle:
+                            handle["ms_data/fwhm"] = [0.5, 0.5]
+                            handle["ms_data/processed_data"] = [[100, 1], [101, 2]]
+                    source.config_export(text)
+                    source.write_hdf5(hdf)
+                    for path, method in ((text, "config_import"), (hdf, "read_hdf5")):
+                        with self.subTest(format=path.suffix):
+                            restored = UniDecConfig()
+                            if spec.attribute == "smashflag":
+                                restored.smashfile = source.smashfile
+                            getattr(restored, method)(path)
+                            self.assertEqual(getattr(restored, spec.attribute), value)
+
+    def test_scalar_limits_are_inclusive_except_for_exclusive_maxima(self):
+        # These scalar limits cannot form a valid complete range. Their scalar
+        # values are still legal, but importing them leaves the old range in place.
+        incompatible_ranges = {("masslb", -1e9), ("masslb", 1e9), ("ccslb", 1e9), ("ccsub", 0)}
+        with TemporaryDirectory() as directory, redirect_stdout(StringIO()):
+            text = Path(directory, "boundary.dat")
+            hdf = Path(directory, "boundary.hdf5")
+            for spec in UniDecConfig.scalar_parameter_specs():
+                for limit, step, inclusive in ((spec.minimum, -1, True),
+                                               (spec.maximum, 1, True),
+                                               (spec.exclusive_maximum, 1, False)):
+                    if limit is None:
+                        continue
+                    with self.subTest(parameter=spec.attribute, limit=limit, inclusive=inclusive):
+                        # Use the adjacent representable float, or the adjacent integer.
+                        inside = spec.dtype(limit) if inclusive else np.nextafter(float(limit), -np.inf)
+                        adjacent = limit + step if spec.dtype is int else np.nextafter(float(limit), step * np.inf)
+                        outside = adjacent if inclusive else limit
+                        for file_format, encode in (("text", str), ("hdf5", spec.dtype)):
+                            with self.subTest(format=file_format):
+                                self.assertEqual(unidec_parameters.parse_parameter_value(spec, encode(inside), file_format),
+                                                 inside)
+                                with self.assertRaises(ValueError):
+                                    unidec_parameters.parse_parameter_value(spec, encode(outside), file_format)
+                                restored = UniDecConfig()
+                                # Equality is valid for charge limits. Supply an
+                                # upper bound that accommodates either startz endpoint.
+                                restored.endz = 1000
+                                expected = (getattr(restored, spec.attribute)
+                                            if (spec.attribute, inside) in incompatible_ranges else inside)
+                                if file_format == "text":
+                                    text.write_text(f"{spec.text_key} {inside}\n", encoding="utf-8")
+                                    restored.config_import(text)
+                                else:
+                                    with h5py.File(hdf, "w") as handle:
+                                        handle.create_group("config").attrs[spec.hdf5_key or spec.text_key] = inside
+                                    restored.read_hdf5(hdf)
+                                self.assertEqual(getattr(restored, spec.attribute), expected)
+
+    def test_isodec_scan_metadata_and_polarity_update(self):
+        config = isodec_config.IsoDecConfig()
+        config.set_scan_info(4)
+        self.assertEqual((config.activescan, config.activescanrt), (4, -1))
+        reader = SimpleNamespace(get_scan_time=lambda i: i * 0.5, get_ms_order=lambda i: 2, polarity="Negative")
+        config.set_scan_info(6, reader)
+        self.assertEqual((config.activescan, config.activescanrt, config.activescanorder), (6, 3., 2))
+        self.assertLess(config.adductmass, 0)
+        reader.polarity = "Positive"
+        config.set_scan_info(8, reader)
+        self.assertGreater(config.adductmass, 0)
+
+    def test_isodec_legacy_settings_round_trip_through_files_and_streams(self):
+        config = isodec_config.IsoDecConfig()
+        original_window = config.peakwindow
+        fixture = StringIO("# legacy flags\niso_write_msalign yes\niso_write_tsv false\n"
+                           "iso_report_multiple_monoisos 1\niso_peak_window invalid\n"
+                           "iso_analyte_type Intact Protein\niso_minpeaks 4\n")
+        with redirect_stdout(StringIO()) as output:
+            config.config_import(fixture)
+        self.assertIn("Skipping iso_peak_window", output.getvalue())
+        self.assertEqual(config.peakwindow, original_window)
+        self.assertEqual((config.write_msalign, config.write_tsv, config.minpeaks), (1, 0, 4))
+        self.assertEqual(config.analyte_type, "Intact Protein")
+        self.assertIn("Minimum Peaks: 4", str(config))
+        minpeaks = next(spec for spec in config.parameters if spec.attribute == "minpeaks")
+        self.assertEqual(config.parse_value(minpeaks, np.array([4]), legacy_text=False), 4)
+        stream = StringIO()
+        text = config.config_export()
+        self.assertEqual(config.config_export(stream), text)
+        self.assertEqual(stream.getvalue(), text)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "isodec.conf"
+            config.config_export(path)
+            restored = isodec_config.IsoDecConfig()
+            restored.config_import(path)
+            self.assertEqual(restored.config_export(), text)
+
+    def test_registry_reports_invalid_defaults_and_duplicate_aliases_together(self):
+        spec = unidec_parameters.ParameterSpec
+        registry = (
+            spec("setting", bool, "flag", default=1),
+            spec("setting", int, "int", default=True, text_aliases=("flag",)),
+            spec("float", float, "float", default="bad"),
+            spec("text", str, "text", default=1, default_scope="unsupported"),
+            spec("unsupported", list, "unsupported", default=[]),
+            spec("missing", float, None),
+            spec("unset", int, "unset", default=None, optional=True),
+        )
+        with self.assertRaises(ValueError) as failure:
+            unidec_parameters.validate_parameter_registry(registry)
+        message = str(failure.exception)
+        for error in ("duplicate attribute setting", "unsupported dtype", "invalid default scope", "missing default",
+                      "invalid bool default", "invalid int default", "invalid float default", "invalid string default",
+                      "no persistence key", "duplicate text key flag"):
+            self.assertIn(error, message)
+        valid = unidec_parameters.serialized_parameter_index(registry[2:], "text")
+        self.assertNotIn(None, valid)
+
+    def test_parameter_parser_converts_legacy_scalar_encodings_and_rejects_wrong_types(self):
+        spec = unidec_parameters.ParameterSpec
+        label = spec("label", str, "label")
+        count = spec("count", int, "count")
+        mass = spec("mass", float, "mass")
+        parse = unidec_parameters.parse_parameter_value
+        self.assertEqual(parse(label, np.array([b"legacy label"]), "hdf5"), "legacy label")
+        self.assertEqual(parse(count, b"4", "text"), 4)
+        flag = spec("flag", bool, "flag")
+        self.assertIs(unidec_parameters.validate_parameter_value(flag, np.bool_(True)), True)
+        with self.assertRaisesRegex(ValueError, "must be a boolean"):
+            unidec_parameters.validate_parameter_value(flag, 1)
+        for parameter, value, message in ((mass, "mass", "must be a number"), (label, 4, "must be str")):
+            with self.subTest(parameter=parameter.attribute), self.assertRaisesRegex(ValueError, message):
+                unidec_parameters.validate_parameter_value(parameter, value)
+        with self.assertRaisesRegex(ValueError, "expected an integer"):
+            parse(count, "2.5", "text")
+        with self.assertRaisesRegex(ValueError, "single value"):
+            parse(count, np.array([1, 2]), "hdf5")
+
+    def test_invalid_ion_mobility_calibrant_names_the_field_and_mode(self):
+        config = UniDecConfig()
+        specs = {item.attribute: item for item in config.scalar_parameter_specs()}
+        proposed = {name: getattr(config, name) for name in specs}
+        proposed.update(twaveflag=1, tcal1="invalid")
+        with self.assertRaisesRegex(ValueError, "tcal1 must be a number for twaveflag=1"):
+            unidec_parameters.validate_im_calibration(proposed, specs)
+
     def test_extracted_types_keep_legacy_imports(self):
         for module, names in (
                 (unidec_parameters, ("ParameterSpec", "HTseqDict")),

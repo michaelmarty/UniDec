@@ -3,7 +3,6 @@ from operator import index
 import wx
 import wx.lib.agw.foldpanelbar as fpb
 from unidec.modules.gui_elements.fold_panels import add_section_content, caption_style
-import unidec.tools as ud
 import time
 import wx.lib.scrolledpanel as scrolled
 from unidec.modules.gui_elements.parameter_controls import (

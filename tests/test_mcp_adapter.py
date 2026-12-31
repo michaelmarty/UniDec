@@ -146,7 +146,7 @@ class TestMCPAdapter(unittest.TestCase):
                 with self.subTest(actionable=actionable), \
                         patch.object(engine, "check_badness", return_value=0), \
                         patch.object(engine, "export_config"), \
-                        patch("unidec.tools.subprocess.run",
+                        patch("unidec.modules.run_binary.subprocess.run",
                               return_value=CompletedProcess([], 12, stdout, stderr)), \
                         redirect_stdout(StringIO()) as protocol, redirect_stderr(StringIO()) as console:
                     response = run("deconvolve")

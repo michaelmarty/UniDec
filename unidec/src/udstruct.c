@@ -3,6 +3,7 @@
 //
 
 #include "udstruct.h"
+#include <stddef.h>
 
 static int path_is_absolute(const char *path) {
     return path[0] == '/' || path[0] == '\\' ||
@@ -276,7 +277,7 @@ void PostImport(Config *config) {
 
     // Only constant-spacing axes can use a kernel sampled at one bin size.
     if (config->linflag != -1) {
-        config->speedyflag = config->linflag == 0 || config->linflag == 3;
+        config->speedyflag = config->linflag == 0 || config->linflag == 3 || config->linflag == 5;
     }
     if (config->variablepw != 0) { config->speedyflag = 0; }
     if (config->speedyflag == 1) { UD_PRINTF("Speedy mode: Assuming Linearized Data\n"); }
@@ -569,90 +570,91 @@ void PrintHelp() {
     UD_PRINTF("Test 3rd Order CCS: %f => Dt: %f\n", ccs, test);*/
 }
 
-void PrintConfig(Config config) {
-    UD_PRINTF("infile: %s\n", config.infile);
-    UD_PRINTF("outfile: %s\n", config.outfile);
-    UD_PRINTF("mfile: %s\n", config.mfile);
-    UD_PRINTF("numit: %d\n", config.numit);
-    UD_PRINTF("startz: %d\n", config.startz);
-    UD_PRINTF("endz: %d\n", config.endz);
-    UD_PRINTF("zsig: %f\n", config.zsig);
-    UD_PRINTF("psig: %f\n", config.psig);
-    UD_PRINTF("beta: %f\n", config.beta);
-    UD_PRINTF("mzsig: %f\n", config.mzsig);
-    UD_PRINTF("msig: %f\n", config.msig);
-    UD_PRINTF("molig: %f\n", config.molig);
-    UD_PRINTF("massub: %f\n", config.massub);
-    UD_PRINTF("masslb: %f\n", config.masslb);
-    UD_PRINTF("psfun: %d\n", config.psfun);
-    UD_PRINTF("zpsfun: %d\n", config.zpsfun);
-    UD_PRINTF("mtabsig: %f\n", config.mtabsig);
-    UD_PRINTF("massbins: %f\n", config.massbins);
-    UD_PRINTF("psthresh: %f\n", config.psthresh);
-    UD_PRINTF("speedyflag: %d\n", config.speedyflag);
-    UD_PRINTF("aggressiveflag: %d\n", config.aggressiveflag);
-    UD_PRINTF("netflag: %d netfile:%s\n", config.netflag, config.netfile);
-    UD_PRINTF("adductmass: %f\n", config.adductmass);
-    UD_PRINTF("rawflag: %d\n", config.rawflag);
-    UD_PRINTF("nativezub: %f\n", config.nativezub);
-    UD_PRINTF("nativezlb: %f\n", config.nativezlb);
-    UD_PRINTF("poolflag: %d\n", config.poolflag);
-    UD_PRINTF("manualflag: %d manualfile:%s \n", config.manualflag, config.manualfile);
-    UD_PRINTF("intthresh:%f \n", config.intthresh);
-    //IM Parameters
-    if (config.imflag == 1) {
-        UD_PRINTF("\nIM-MS Parameters:\n");
-        UD_PRINTF("\tcsig:%f \n\tdtsig:%f \n\tccsub:%f \n\tccslb:%f \n\tccsbins:%f \n",
-               config.csig, config.dtsig, config.ccsub, config.ccslb, config.ccsbins);
-
-        UD_PRINTF("\ttemp:%f \n\tpress:%f \n\tvolt:%f \n\ttnaught:%f \n",
-               config.temp, config.press, config.volt, config.tnaught);
-
-        UD_PRINTF("\ttcal1:%f \n\ttcal2:%f \n\ttcal3:%f \n\ttcal4:%f \n",
-               config.tcal1, config.tcal2, config.tcal3, config.tcal4);
-
-        UD_PRINTF("\thmass:%f \n\tedc:%f \n", config.hmass, config.edc);
-
-        UD_PRINTF("\ttwaveflag:%d \n\tubnativeccs:%f \n\tlbnativeccs:%f \n",
-               config.twaveflag, config.nativeccsub, config.nativeccslb);
-    }
-
-    UD_PRINTF("isotopemode: %d\n", config.isotopemode);
-    UD_PRINTF("orbimode: %d\n", config.orbimode);
-    UD_PRINTF("imflag: %d\n", config.imflag);
-    UD_PRINTF("cdmsflag: %d\n", config.cdmsflag);
-    UD_PRINTF("linflag: %d\n", config.linflag);
-    UD_PRINTF("fixedmassaxis: %d\n", config.fixedmassaxis);
-    UD_PRINTF("filetype: %d\n", config.filetype);
-    //Experimental
-    UD_PRINTF("\nExperimental Parameters:\n");
-    UD_PRINTF("\tfilterwidth: %d \n\tzerolog: %.1e \n\tlengthmz: %d \n\tmfilelen: %d \n\tisolength: %d \n",
-           config.filterwidth, config.zerolog, config.lengthmz, config.mfilelen, config.isolength);
-    UD_PRINTF("\tdoubledec:%d \n", config.doubledec);
-    UD_PRINTF("\tkernel:%s \n", config.kernel);
-    UD_PRINTF("\tsilent:%d \n", config.silent);
-    UD_PRINTF("\tbaselineflag: %d \n", config.baselineflag);
-    UD_PRINTF("\tnoiseflag: %d \n", config.noiseflag);
-    UD_PRINTF("\tmetamode: %d \n", config.active_index);
-    UD_PRINTF("\tminmz: %f \n", config.minmz);
-    UD_PRINTF("\tmaxmz: %f \n", config.maxmz);
-    UD_PRINTF("\tmzres: %f \n", config.mzres);
-    UD_PRINTF("\tmzbins: %f \n", config.mzbins);
-    UD_PRINTF("\tbsub: %f \n", config.bsub);
-    UD_PRINTF("\tdatareduction: %f \n", config.datareduction);
-    UD_PRINTF("\tpeakwin: %f \n", config.peakwin);
-    UD_PRINTF("\tpeakthresh: %.2f \n", config.peakthresh);
-    UD_PRINTF("\texchoice: %d \n", config.exchoice);
-    UD_PRINTF("\texchoicez: %d \n", config.exchoicez);
-    UD_PRINTF("\texthresh: %f \n", config.exthresh);
-    UD_PRINTF("\texnorm: %d \n", config.exnorm);
-    UD_PRINTF("\texnormz: %d \n", config.exnormz);
-    UD_PRINTF("\tnormthresh: %d \n", config.normthresh);
-    UD_PRINTF("\texwindow: %f \n", config.exwindow);
-    UD_PRINTF("\tdatanorm: %d \n", config.datanorm);
-    UD_PRINTF("\tsilent: %d \n", config.silent);
-    UD_PRINTF("\n");
-}
+// Unused. Commented out in case it is needed again.
+// void PrintConfig(Config config) {
+//     UD_PRINTF("infile: %s\n", config.infile);
+//     UD_PRINTF("outfile: %s\n", config.outfile);
+//     UD_PRINTF("mfile: %s\n", config.mfile);
+//     UD_PRINTF("numit: %d\n", config.numit);
+//     UD_PRINTF("startz: %d\n", config.startz);
+//     UD_PRINTF("endz: %d\n", config.endz);
+//     UD_PRINTF("zsig: %f\n", config.zsig);
+//     UD_PRINTF("psig: %f\n", config.psig);
+//     UD_PRINTF("beta: %f\n", config.beta);
+//     UD_PRINTF("mzsig: %f\n", config.mzsig);
+//     UD_PRINTF("msig: %f\n", config.msig);
+//     UD_PRINTF("molig: %f\n", config.molig);
+//     UD_PRINTF("massub: %f\n", config.massub);
+//     UD_PRINTF("masslb: %f\n", config.masslb);
+//     UD_PRINTF("psfun: %d\n", config.psfun);
+//     UD_PRINTF("zpsfun: %d\n", config.zpsfun);
+//     UD_PRINTF("mtabsig: %f\n", config.mtabsig);
+//     UD_PRINTF("massbins: %f\n", config.massbins);
+//     UD_PRINTF("psthresh: %f\n", config.psthresh);
+//     UD_PRINTF("speedyflag: %d\n", config.speedyflag);
+//     UD_PRINTF("aggressiveflag: %d\n", config.aggressiveflag);
+//     UD_PRINTF("netflag: %d netfile:%s\n", config.netflag, config.netfile);
+//     UD_PRINTF("adductmass: %f\n", config.adductmass);
+//     UD_PRINTF("rawflag: %d\n", config.rawflag);
+//     UD_PRINTF("nativezub: %f\n", config.nativezub);
+//     UD_PRINTF("nativezlb: %f\n", config.nativezlb);
+//     UD_PRINTF("poolflag: %d\n", config.poolflag);
+//     UD_PRINTF("manualflag: %d manualfile:%s \n", config.manualflag, config.manualfile);
+//     UD_PRINTF("intthresh:%f \n", config.intthresh);
+//     //IM Parameters
+//     if (config.imflag == 1) {
+//         UD_PRINTF("\nIM-MS Parameters:\n");
+//         UD_PRINTF("\tcsig:%f \n\tdtsig:%f \n\tccsub:%f \n\tccslb:%f \n\tccsbins:%f \n",
+//                config.csig, config.dtsig, config.ccsub, config.ccslb, config.ccsbins);
+//
+//         UD_PRINTF("\ttemp:%f \n\tpress:%f \n\tvolt:%f \n\ttnaught:%f \n",
+//                config.temp, config.press, config.volt, config.tnaught);
+//
+//         UD_PRINTF("\ttcal1:%f \n\ttcal2:%f \n\ttcal3:%f \n\ttcal4:%f \n",
+//                config.tcal1, config.tcal2, config.tcal3, config.tcal4);
+//
+//         UD_PRINTF("\thmass:%f \n\tedc:%f \n", config.hmass, config.edc);
+//
+//         UD_PRINTF("\ttwaveflag:%d \n\tubnativeccs:%f \n\tlbnativeccs:%f \n",
+//                config.twaveflag, config.nativeccsub, config.nativeccslb);
+//     }
+//
+//     UD_PRINTF("isotopemode: %d\n", config.isotopemode);
+//     UD_PRINTF("orbimode: %d\n", config.orbimode);
+//     UD_PRINTF("imflag: %d\n", config.imflag);
+//     UD_PRINTF("cdmsflag: %d\n", config.cdmsflag);
+//     UD_PRINTF("linflag: %d\n", config.linflag);
+//     UD_PRINTF("fixedmassaxis: %d\n", config.fixedmassaxis);
+//     UD_PRINTF("filetype: %d\n", config.filetype);
+//     //Experimental
+//     UD_PRINTF("\nExperimental Parameters:\n");
+//     UD_PRINTF("\tfilterwidth: %d \n\tzerolog: %.1e \n\tlengthmz: %d \n\tmfilelen: %d \n\tisolength: %d \n",
+//            config.filterwidth, config.zerolog, config.lengthmz, config.mfilelen, config.isolength);
+//     UD_PRINTF("\tdoubledec:%d \n", config.doubledec);
+//     UD_PRINTF("\tkernel:%s \n", config.kernel);
+//     UD_PRINTF("\tsilent:%d \n", config.silent);
+//     UD_PRINTF("\tbaselineflag: %d \n", config.baselineflag);
+//     UD_PRINTF("\tnoiseflag: %d \n", config.noiseflag);
+//     UD_PRINTF("\tmetamode: %d \n", config.active_index);
+//     UD_PRINTF("\tminmz: %f \n", config.minmz);
+//     UD_PRINTF("\tmaxmz: %f \n", config.maxmz);
+//     UD_PRINTF("\tmzres: %f \n", config.mzres);
+//     UD_PRINTF("\tmzbins: %f \n", config.mzbins);
+//     UD_PRINTF("\tbsub: %f \n", config.bsub);
+//     UD_PRINTF("\tdatareduction: %f \n", config.datareduction);
+//     UD_PRINTF("\tpeakwin: %f \n", config.peakwin);
+//     UD_PRINTF("\tpeakthresh: %.2f \n", config.peakthresh);
+//     UD_PRINTF("\texchoice: %d \n", config.exchoice);
+//     UD_PRINTF("\texchoicez: %d \n", config.exchoicez);
+//     UD_PRINTF("\texthresh: %f \n", config.exthresh);
+//     UD_PRINTF("\texnorm: %d \n", config.exnorm);
+//     UD_PRINTF("\texnormz: %d \n", config.exnormz);
+//     UD_PRINTF("\tnormthresh: %d \n", config.normthresh);
+//     UD_PRINTF("\texwindow: %f \n", config.exwindow);
+//     UD_PRINTF("\tdatanorm: %d \n", config.datanorm);
+//     UD_PRINTF("\tsilent: %d \n", config.silent);
+//     UD_PRINTF("\n");
+// }
 
 Spectrum InitSpectrum() {
     Spectrum spec;
@@ -718,3 +720,20 @@ void FreeSpectrum(const Spectrum spec) {
 
 // Size of Config, so bindings can check their copy of its layout.
 int ConfigSize(void) { return (int)sizeof(Config); }
+
+const char *ConfigFieldLayout(const int index, int *offset)
+{
+    static const struct {
+        const char *name;
+        int offset;
+    } fields[] = {
+#define CONFIG_OFFSET(type, name) {#name, offsetof(Config, name)},
+#define CONFIG_ARRAY_OFFSET(type, name, size) CONFIG_OFFSET(type, name)
+        UNIDEC_CONFIG_FIELDS(CONFIG_OFFSET, CONFIG_ARRAY_OFFSET)
+#undef CONFIG_OFFSET
+#undef CONFIG_ARRAY_OFFSET
+    };
+    if (index < 0 || (size_t) index >= sizeof(fields) / sizeof(fields[0])) { return NULL; }
+    *offset = fields[index].offset;
+    return fields[index].name;
+}

@@ -5,9 +5,10 @@ from unidec.modules.ChromEng import plot_intensity
 from unidec.modules.gui_elements import ChromCDWindow
 import wx
 import unidec.tools as ud
+from unidec.modules.plotting.color_utils import get_color_from_index
 import numpy as np
 from unidec.modules import AutocorrWindow
-import os, time, platform
+import os, time
 
 
 def _is_summary_chromatogram(label):
@@ -19,6 +20,8 @@ class UniChromCDApp(UniDecCDApp):
     Main UniDec GUI Application.
     Presenter contains UniDec engine at self.eng and main GUI window at self.view
     """
+
+    dev_startup_name = "UniChromCD"
 
     def init(self, *args, **kwargs):
         """
@@ -56,34 +59,6 @@ class UniChromCDApp(UniDecCDApp):
             self.on_open_file(fname, newdir)
             # self.on_dataprep_button(0)
             # self.on_auto(0)
-
-        if not kwargs.get("ignore_args", False) and platform.node() == 'CHEM-A90237':
-            print("Opening Test File")
-            path = ("Z:\\Group Share\\Skippy\\Projects\\HT\\Example data for MTM\\"
-                    "20231202 JDS Bgal groEL bit5 zp7 inj4s cyc1m_2023-12-07-03-46-56.dmt")
-            path2 = "Z:\\Group Share\\Skippy\\Projects\\HT\\Example data for MTM\\2023-03-06 Bgal 5bit triplicate\\20240306 Bgal inj5 iit1 bit5 zp10.dmt"
-            pathft = "Z:\\Group Share\\Skippy\\Projects\\FT IM CD MS\\01302024_GDH_stepsize3_repeat15_5to500.dmt"
-            pathft2 = "Z:\\Group Share\\Skippy\\Projects\\FT IM CD MS\\CCS troubleshooting\\03082024_GDH_4kV_stepsize3_repeate15_5to500_1_2024-03-14-09-04-57.dmt"
-            # path3 = "Z:\\Group Share\\ONO\\CDMS\\5 bit HT data\\20240313 JDS Bgal 0o1g_l inj1o5 quad9k bit-5 zp10 i2.dmt"
-            path4 = "Z:\\Group Share\\Skippy\\Projects\\HT\\2024-04-01\\20240401 ribos s6Col bit3 inj5s 1_2024-04-01-04-19-29.dmt"
-            pathft3 = "Z:\\Group Share\\Skippy\\Projects\\FT IM CD MS\\01302024_GDH_stepsize3_repeat15_5to500.dmt"
-            path2 = r"Z:\Group Share\BHT\Q Exactive HF Data\RPLC-MS\Agilent LC\20251021\20251022_BHT_0.1mgmL_proteinmix_6inj_0.1gas_50inj_zoom_CDMS_C4_2_2025-10-22-08-56-16.dmt"
-            path2 = r"Z:\Group Share\BHT\20251030_BHT_POSB_10XDiluted_HEKcelllysate_12INJ_CDMS_C4_3.dmt"
-            path2 = r"Z:\Group Share\BHT\Q Exactive HF Data\RPLC-MS\Acquity UPLC\CDMS Injections to Stitch\20251216\Number of Injections Comparison\Carbonic Anhydrase\1 Injection\20251216_BHT_0o1mgmL_carbonicanhydrase_CDMS_2uLinj_1.dmt"
-            path2 = r"C:\Data\CDMS\20260501_BHT_haloc4column_watersmAb_set1_CDMS_0o1mgmL_merged_21.npz"
-            try:
-                self.on_open_file(None, None, path=path2)
-            except:
-               pass
-            # self.eng.process_data_scans()
-            # self.make_cube_plot()
-            # self.make_mass_time_2dplot()
-            # self.run_all_ht()
-            # self.run_all_mass_transform()
-            # self.make_mass_cube_plot()
-            # self.on_run_ccs()
-            # self.on_run_tic_ht()
-            # self.on_run_eic_ht()
 
     def on_open_file(self, filename, directory, path=None, refresh=False):
         """
@@ -257,7 +232,7 @@ class UniChromCDApp(UniDecCDApp):
             ylimits = self.view.plot1.subplot1.get_ylim()
             print("New limits:", xlimits, ylimits)
             self.view.plot1.reset_zoom()
-            color = ud.get_color_from_index(len(self.eng.cc.chromatograms))
+            color = get_color_from_index(len(self.eng.cc.chromatograms))
             if self.showht or self.showccs:
                 self.run_eic_ht(xlimits, ylimits, color=color)
             else:
@@ -270,7 +245,7 @@ class UniChromCDApp(UniDecCDApp):
             xlimits = np.array(xlimits) * self.view.plot5.kdnorm
             print("New Mass Limits", xlimits)
             self.view.plot5.reset_zoom()
-            color = ud.get_color_from_index(len(self.eng.cc.chromatograms))
+            color = get_color_from_index(len(self.eng.cc.chromatograms))
 
             if self.eng.ccsstack_ht is not None:
                 self.add_mass_eic(xlimits, ylimits, color=color, plot=True, ccs=True)
@@ -284,7 +259,7 @@ class UniChromCDApp(UniDecCDApp):
             xlimits = np.array(xlimits) * self.view.plot2.kdnorm
             print("New Mass Limits", xlimits)
             self.view.plot2.reset_zoom()
-            color = ud.get_color_from_index(len(self.eng.cc.chromatograms))
+            color = get_color_from_index(len(self.eng.cc.chromatograms))
 
             if self.eng.ccsstack_ht is not None:
                 self.add_mass_eic(xlimits, color=color, plot=True, ccs=True)
@@ -317,32 +292,39 @@ class UniChromCDApp(UniDecCDApp):
         :param plot: Whether to plot the chromatograms. Default True.
         :param sarray: Swoop array. Default None.
         :param label: Label for the chromatogram. Default None.
-        :return: None
+        :return: The added chromatogram.
         """
         if sarray is not None and sarray[0] != -1 and sarray[1] != -1:
             eicdata = self.eng.get_swoop_eic(sarray, normalize=self.eng.config.datanorm)
         else:
             eicdata = self.eng.get_eic(mzrange, zrange, normalize=self.eng.config.datanorm)
-        self.eng.cc.add_chromatogram(eicdata, color=color, zrange=zrange, mzrange=mzrange, sarray=sarray, label=label)
+        chrom = self.eng.cc.add_chromatogram(
+            eicdata, color=color, zrange=zrange, mzrange=mzrange, sarray=sarray, label=label,
+        )
         if plot:
             self.plot_chromatograms()
+        return chrom
 
     def on_run_eic_ccs(self, e=None):
         self.export_config(self.eng.config.confname)
         self.showccs = True
         for c in self.eng.cc.chromatograms:
             if not _is_summary_chromatogram(c.label):
+                if c.massmode:
+                    if self.eng.ccsstack_ht is None:
+                        self.eng.ccs_transform_stacks()
+                    c.ccsdat = self.eng.get_ccs_eic(c.massrange, c.zrange, normalize=self.eng.config.datanorm)
+                    continue
                 if c.decondat is None:
                     htdata, eicdata = self.eng.eic_ht(c.mzrange, c.zrange,
                                                       normalize=self.eng.config.datanorm, sarray=c.sarray)
                     c.decondat = htdata
                     c.chromdat = eicdata
-                # eicdata = self.eng.get_ccs_eic(mzrange=c.mzrange, zrange=c.zrange, normalize=self.eng.config.datanorm)
-                eicdata, avgz, avgmz = self.eng.convert_trace_to_ccs(c.decondat, mzrange=c.mzrange, zrange=c.zrange,
-                                                                     normalize=self.eng.config.datanorm,
-                                                                     sarray=c.sarray)
-                c.ccsdat = eicdata
-                c.label = "Avg. m/z: " + str(round(avgmz)) + " z: " + str(round(avgz))
+                c.ccsdat, avgz, avgmz = self.eng.convert_trace_to_ccs(
+                    c.decondat, mzrange=c.mzrange, zrange=c.zrange, normalize=self.eng.config.datanorm, sarray=c.sarray,
+                )
+                if c.label == c.auto_label:
+                    c.label = c.auto_label = "Avg. m/z: " + str(round(avgmz)) + " z: " + str(round(avgz))
         self.plot_chromatograms()
 
     def on_run_tic_ht(self, e=None):
@@ -405,13 +387,14 @@ class UniChromCDApp(UniDecCDApp):
         self.showccs = False
         self.plot_chromatograms(save=False)
 
-    def run_eic_ht(self, mzrange, zrange, color='b', sarray=None):
+    def run_eic_ht(self, mzrange, zrange, color='b', sarray=None, label=None):
         """
         Function to generate and HT an EIC. Adds both to list. Plots chromatograms.
         :param mzrange: M/z range
         :param zrange: Charge range
         :param color: Color of plot. Default blue.
         :param sarray: Swoop array. Default None.
+        :param label: Existing chromatogram label to keep. Default None.
         :return: None
         """
 
@@ -427,14 +410,13 @@ class UniChromCDApp(UniDecCDApp):
             except Exception:
                 print("Failed to convert to CCS")
 
-        self.eng.cc.add_chromatogram(eicdata, decondat=htdata, ccsdat=ccsdata, color=color, zrange=zrange,
-                                     mzrange=mzrange,
-                                     mode=self.eng.config.demultiplexmode, sarray=sarray)
+        chrom = self.eng.cc.add_chromatogram(
+            eicdata, decondat=htdata, ccsdat=ccsdata, color=color, zrange=zrange, mzrange=mzrange, label=label,
+            mode=self.eng.config.demultiplexmode, sarray=sarray,
+        )
+        if label is None and avgz is not None:
+            chrom.label = chrom.auto_label = "Avg. m/z: " + str(round(avgmz)) + " z: " + str(round(avgz))
         self.showht = True
-
-        if avgz is not None:
-            c = self.eng.cc.chromatograms[-1]
-            c.label = "Avg. m/z: " + str(round(avgmz)) + " z: " + str(round(avgz))
         self.plot_chromatograms()
 
     def plot_chromatograms(self, e=None, save=True):
@@ -552,7 +534,7 @@ class UniChromCDApp(UniDecCDApp):
                 return
             else:
                 print("Loading Chroms:", fname)
-            array = np.loadtxt(fname, delimiter="\t", dtype=str)
+            array = np.loadtxt(fname, delimiter="\t", dtype=str, comments=None)
         elif array is None:
             print("No file name or array supplied to load_chroms")
             return
@@ -605,7 +587,9 @@ class UniChromCDApp(UniDecCDApp):
                     self.eng.transform_stacks()
                 self.add_mass_eic(massrange, zrange, color=color, label=label, plot=False)
             elif mzrange[0] != -1 or (sarray[0] != -1 and sarray[1] != -1):
-                self.add_eic(mzrange, zrange, color=color, label=label, sarray=sarray, plot=False)
+                chrom = self.add_eic(mzrange, zrange, color=color, label=label, sarray=sarray, plot=False)
+                if len(a) >= 17 and a[16] == "True":
+                    chrom.auto_label = label
             else:
                 print("Skipping chromatogram with no saved extraction range:", label)
             # ht = ht.lower() in ['true', '1', 't', 'y', 'yes', 'yeah']
@@ -619,10 +603,11 @@ class UniChromCDApp(UniDecCDApp):
         """
         # Load File dialog
         dlg = wx.FileDialog(self.view, "Choose a file")
-        if dlg.ShowModal() == wx.ID_OK:
-            fname = dlg.GetPath()
-            self.load_chroms(fname=fname)
-        dlg.Destroy()
+        try:
+            if dlg.ShowModal() == wx.ID_OK:
+                self.load_chroms(fname=dlg.GetPath())
+        finally:
+            dlg.Destroy()
 
     def plot_mass_for_eic(self):
         """
@@ -641,7 +626,7 @@ class UniChromCDApp(UniDecCDApp):
                 else:
                     newd = self.eng.extract_subdata(c.mzrange, c.zrange)
                 c.dataobj = newd
-                c.massdat = newd.massdat
+                c.massdat = newd.massdat.copy()
                 c.massdat[:, 1] /= self.eng.config.massdatnorm
 
                 if not self.view.plot2.flag:
@@ -890,13 +875,10 @@ class UniChromCDApp(UniDecCDApp):
             grid = np.sum(fullhstack_ht, axis=2)
         elif face == 2:
             grid = np.sum(fullhstack_ht, axis=1)
-        elif face == 3:
+        else:  # The raw plot has already validated the face.
             if self.eng.mstack_ht is None:
                 return
-            else:
-                grid = np.clip(self.eng.mstack_ht, 0, np.amax(self.eng.mstack_ht))
-        else:
-            return
+            grid = np.clip(self.eng.mstack_ht, 0, np.amax(self.eng.mstack_ht))
         self.view.plot8.contourplot(xvals=xdat2, yvals=y, zgrid=grid,
                                     xlab=xlab, ylab=ylab, config=self.eng.config, discrete=discrete)
 
@@ -957,7 +939,6 @@ class UniChromCDApp(UniDecCDApp):
         except Exception as ex:
             print("Failed Raw cube", ex)
             return
-            pass
 
         try:
             if self.eng.fullhstack_ht is None:
@@ -1018,7 +999,9 @@ class UniChromCDApp(UniDecCDApp):
         color = "orange"
         self.indexrange = [self.eng.padindex - self.eng.shiftindex, len(xdat) - self.eng.shiftindex]
         xdat = xdat[self.indexrange[0]:self.indexrange[1]]
-        data *= np.amax(self.eng.fulltic) / np.amax(data)
+        peak = np.amax(data)
+        if peak != 0:
+            data = data * (np.amax(self.eng.fulltic) / peak)
         if len(xdat) > len(data):
             xdat = xdat[:len(data)]
         if not self.view.plottic.flag:
@@ -1037,7 +1020,7 @@ class UniChromCDApp(UniDecCDApp):
         :param index: Index of chromatogram in the list
         :return: None
         """
-        data = self.eng.cc.chromatograms[index].chromdat
+        data = self.eng.cc.chromatograms[index].chromdat.copy()
         data[:, 0] = np.arange(0, len(data))
         dlg = AutocorrWindow.AutocorrWindow(self.view)
         dlg.initalize_dialog(self.eng.config, data, window=10)
@@ -1079,7 +1062,7 @@ class UniChromCDApp(UniDecCDApp):
         self.eng.sarray = e.sarray
         self.export_config(self.eng.config.confname)
         if not wx.GetKeyState(wx.WXK_CONTROL):
-            color = ud.get_color_from_index(len(self.eng.cc.chromatograms))
+            color = get_color_from_index(len(self.eng.cc.chromatograms))
             if self.showht or self.showccs:
                 self.run_eic_ht(None, None, color=color, sarray=self.eng.sarray)
             else:
@@ -1100,6 +1083,8 @@ class UniChromCDApp(UniDecCDApp):
         # old transformed stacks when its UCCD result replaces fullhstack.
         if any(c.massmode and not _is_summary_chromatogram(c.label) for c in old_chroms):
             self.eng.transform_stacks()
+            if self.showccs:
+                self.eng.ccs_transform_stacks()
 
         for c in old_chroms:
             if _is_summary_chromatogram(c.label):
@@ -1116,10 +1101,12 @@ class UniChromCDApp(UniDecCDApp):
             elif c.massmode:
                 self.add_mass_eic(c.massrange, c.zrange, color=c.color, label=c.label, plot=False)
             else:
+                label = c.label if c.label != c.auto_label else None
+                sarray = c.sarray if c.swoopmode else None
                 if self.showht or self.showccs:
-                    self.run_eic_ht(c.mzrange, c.zrange, color=c.color, sarray=c.sarray)
+                    self.run_eic_ht(c.mzrange, c.zrange, color=c.color, sarray=sarray, label=label)
                 else:
-                    self.add_eic(c.mzrange, c.zrange, color=c.color, sarray=c.sarray)
+                    self.add_eic(c.mzrange, c.zrange, color=c.color, sarray=sarray, label=label)
             # if "Mass EIC" in c.label:
             #     self.add_mass_eic(c.mzrange, c.zrange, color=c.color, sarray=c.sarray, plot=False)
             # if "TIC" in c.label:

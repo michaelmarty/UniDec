@@ -37,6 +37,32 @@ swoop events still use source-specific wx bindings.
 | `smash` | `smash_callback()` | Double right-click on a `smash=1` plot. |
 | `mzlimits` | `mzlimits_callback()` | Single right-click on a `smash=1` plot, before the native `EVT_MZLIMITS` event. |
 
+## Open a test file at startup
+
+To open the same file each time you start an app from a source checkout, create
+`dev_startup.json` in the repository root. Git ignores it.
+
+```json
+{
+  "enabled": true,
+  "UniDecCD": {"file": "unidec/bin/Example Data/CDMS/GroEL_CDMS_1.RAW"},
+  "IsoDec": {
+    "file": "unidec/bin/Example Data/IsoDec/test2.txt",
+    "run": ["unidec", "plot_peaks"]
+  }
+}
+```
+
+- App names are `UniDec`, `UniDecIM`, `UniDecCD`, `MetaUniDec`, `UniChrom`,
+  `UniChromCD`, and `IsoDec`. Apps without an entry start empty.
+- Relative paths start at the repository root. In UniDecDev, begin them with
+  `public/UniDec/`.
+- `run` is optional. Its steps are `dataprep`, `unidec`, `pick_peaks`, and
+  `plot_peaks`, in the order listed.
+- A file given on the command line is opened instead.
+- Set `enabled` to `false` to turn this off. Installed and packaged copies never
+  read the file.
+
 ## Example: add a spectrum summary command
 
 This standalone example adds a menu to the conventional presenter and verifies that a real wx menu event reads the opened spectrum from the engine. It uses a temporary workspace for the spectrum, default configuration, and recent-file list. Run it in its own Python process with a graphical display. The verification dispatches the event directly and cleans up the frame, so it needs neither human interaction nor a native deconvolution run.

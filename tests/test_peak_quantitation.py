@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -144,7 +146,8 @@ class TestOligomerMatchQuantitation(unittest.TestCase):
             np.array([[2, 2]]),
         ]
         self.engine.matchcounts = np.array([2, 2, 1])
-        self.engine.matchindexes = np.array([[0, 1], [2, 1], [2, 2]])
+        # match() returns full counts, with the minimum already included.
+        self.engine.matchindexes = np.array([[0, 3], [2, 3], [2, 4]])
 
     def test_equal_splits_conserve_intensity_and_support_each_normalization(self):
         for normmode, expected in (
@@ -183,6 +186,15 @@ class TestOligomerMatchQuantitation(unittest.TestCase):
         np.testing.assert_array_equal(totals_with_detail, totals)
         np.testing.assert_array_equal(per_peak, [[1, 0.5, 0], [0, 0, 0.75]])
 
+    def test_primary_only_reports_the_counts_found_by_match(self):
+        # Two and three copies of B weigh 32 and 48. Nothing matches 200.
+        self.engine.pks = type(self.engine.pks)()
+        self.engine.pks.add_peaks([[32.0, 12.0], [48.0, 6.0], [200.0, 9.0]])
+        self.engine.match(tolerance=1)
+        np.testing.assert_array_equal(self.engine.matchindexes[:, 1], [2, 3, 0])
+        totals = self.engine.get_summed_match_intensities(1, alts=False)
+        np.testing.assert_array_equal(totals, [[0, 9], [2, 12], [3, 6]])
+
 
 class TestPeakLinearRegression(unittest.TestCase):
     def setUp(self):
@@ -210,18 +222,58 @@ class TestPeakLinearRegression(unittest.TestCase):
         np.testing.assert_allclose(fit, [100, 12])
         self.assertAlmostEqual(rsquared, 1)
 
+    def test_refit_r_squared_uses_inlier_masses(self):
+        self.engine.pks.add_peaks([[112, 10], [216, 10], [245, 1], [312, 10], [412, 10]])
+        fit, rsquared = self.engine.linear_regression_peaks()
+        expected_masses = np.array([112, 216, 312, 412])
+        np.testing.assert_allclose(fit, [99.6, 14])
+        residuals = expected_masses - (99.6 * np.arange(1, 5) + 14)
+        self.assertAlmostEqual(rsquared, 1 - (residuals ** 2).sum() / ((expected_masses - 263.) ** 2).sum())
+
+    def test_all_outliers_keep_the_initial_fit_when_refit_is_underdetermined(self):
+        self.engine.pks.add_peaks([[100, 2], [240, 2], [260, 2], [400, 2]])
+        fit, rsquared = self.engine.linear_regression_peaks()
+        np.testing.assert_allclose(fit, [92, 20])
+        self.assertAlmostEqual(rsquared, 1 - 2 * (12**2 + 36**2) / 45200)
+
+    def test_leftover_mass_does_not_change_the_repeat_mass(self):
+        self.engine.config.molig = 760
+        errors = np.array([3, -4, 2, -3, 1])
+        for leftover, intercept in ((0, 0), (370, 370), (390, -370), (600, -160)):
+            with self.subTest(leftover=leftover):
+                self.engine.pks = peakstructure.Peaks()
+                self.engine.pks.add_peaks(np.column_stack((np.arange(5, 10) * 760 + leftover + errors, [1, 2, 3, 2, 1])))
+                fit, _ = self.engine.linear_regression_peaks()
+                np.testing.assert_allclose(fit, [760, intercept], atol=8)
+                self.assertAlmostEqual(fit[0], 760, delta=1)
+
+    def test_repeats_are_counted_from_the_tallest_peak(self):
+        masses = [160, 300, 416]  # The last count depends on which peak the others are compared with
+        np.testing.assert_array_equal(tools.count_repeats(masses, [1, 9, 3], 100), [2, 3, 4])
+        np.testing.assert_array_equal(tools.count_repeats(masses, [9, 1, 3], 100), [2, 3, 5])
+
     def test_missing_repeat_mass_returns_zero_fit(self):
         self.engine.config.molig = 0
         self.engine.pks.add_peaks([[112, 2], [212, 3]])
 
         self.assertEqual(self.engine.linear_regression_peaks(), ([0, 0], 0))
 
-    def test_configured_repeat_mass_with_no_included_peaks_raises(self):
+    def test_configured_repeat_mass_with_no_included_peaks_reports_no_fit(self):
         self.engine.pks.add_peaks([[112, 2]])
         self.engine.pks.peaks[0].ignore = 1
 
-        with self.assertRaises(TypeError):
-            self.engine.linear_regression_peaks()
+        with redirect_stdout(StringIO()) as output:
+            self.assertEqual(self.engine.linear_regression_peaks(), ([0, 0], 0))
+        self.assertIn("No included peaks", output.getvalue())
+
+    def test_too_few_usable_repeat_counts_report_no_fit(self):
+        for peaks in ([[112, 2]], [[12, 2]], [[112, 0], [212, 0]], [[112, 2], [212, 0]], [[112, 2], [113, 2]]):
+            with self.subTest(peaks=peaks):
+                self.engine.pks = peakstructure.Peaks()
+                self.engine.pks.add_peaks(peaks)
+                with redirect_stdout(StringIO()) as output:
+                    self.assertEqual(self.engine.linear_regression_peaks(), ([0, 0], 0))
+                self.assertIn("at least two", output.getvalue())
 
 
 class TestFwhmAndFitting(unittest.TestCase):
@@ -234,6 +286,38 @@ class TestFwhmAndFitting(unittest.TestCase):
         self.assertEqual(peak.errorFWHM, 2.0)
         self.assertEqual(peak.intervalFWHM, [1.0, 3.0])
         self.assertEqual(peak.centroid, 2.0)
+        self.assertFalse(peak.badFWHM)
+
+    def test_asymmetric_width_caps_longer_side_and_updates_collection(self):
+        data = np.array([[-9, 0], [-2, 8], [0, 10], [1, 5], [2, 0]], dtype=float)
+        for direction, bounds in ((1, [-3, 1]), (-1, [-1, 3])):
+            with self.subTest(direction=direction):
+                spectrum = data.copy()
+                spectrum[:, 0] *= direction
+                if direction == -1:
+                    spectrum = spectrum[::-1]
+                peaks = peakstructure.Peaks()
+                peaks.add_peaks([[0, 2]])
+                tools.peaks_error_FWHM(peaks, spectrum)
+
+                peak = peaks.peaks[0]
+                self.assertTrue(peak.badFWHM)
+                self.assertEqual(peak.intervalFWHM, bounds)
+                self.assertEqual(peak.errorFWHM, 4)
+                self.assertAlmostEqual(peak.centroid, -direction * 16 / 18)
+                np.testing.assert_array_equal(peaks.fwhms, [4])
+                np.testing.assert_allclose(peaks.centroids, [-direction * 16 / 18])
+
+    def test_fwhm_stops_at_sampled_edges_when_signal_stays_above_threshold(self):
+        data = np.array([[0.0, 7.0], [1.0, 9.0], [2.0, 8.0]])
+        peaks = peakstructure.Peaks()
+        peaks.add_peaks([[1.0, 9.0]])
+        tools.peaks_error_FWHM(peaks, data)
+
+        peak = peaks.peaks[0]
+        self.assertEqual(peak.intervalFWHM, [0.0, 2.0])
+        self.assertEqual(peak.errorFWHM, 2.0)
+        self.assertEqual(peak.centroid, 1.0)
         self.assertFalse(peak.badFWHM)
 
     def test_mass_fitter_initial_guesses(self):
@@ -375,6 +459,12 @@ class TestPeakFilteringAndExport(unittest.TestCase):
 
             engine.export_params(e="PostFit", silent=True)
 
+            header = Path(engine.config.outfname + "_peakparam.dat").read_text().splitlines()[0]
+            self.assertEqual(header.lstrip("# ").split(), [
+                "Mass", "MassStdGuess", "AvgCharge", "StdDevCharge", "HeightFraction",
+                "FitFWHM", "FitAreaFraction", "MassCentroid", "MassFWHM",
+                "MassErrorReplicate", "DScore",
+            ])
             exported = np.atleast_2d(np.loadtxt(engine.config.outfname + "_peakparam.dat"))
             self.assertEqual(exported.shape, (1, 11))
             expected = [
@@ -581,6 +671,28 @@ class TestPeakScoreComponents(unittest.TestCase):
         engine.pks_fscore()
 
         self.assertEqual(peak.fscore, 0.5)
+
+        # Reflect the same peak to check the other asymmetric shoulder.
+        engine.data.massdat = engine.data.massdat[::-1].copy()
+        engine.data.massdat[:, 0] = 20 - engine.data.massdat[:, 0]
+        peak.intervalFWHM = [9., 13.]
+        engine.pks_fscore()
+        self.assertEqual(peak.fscore, 0.5)
+
+    def test_fwhm_penalties_for_neighbors_on_both_sides(self):
+        for intensities, expected in (([0, 1, 1.5, 2, 1.25, 0.5, 0], 0.375),
+                                      ([0, 0.25, 0.5, 2, 0.5, 0.25, 0], 1)):
+            with self.subTest(intensities=intensities):
+                engine = UniDec(silent=True)
+                engine.config.massbins = 1
+                engine.data.massdat = np.column_stack((np.arange(7., 14.), intensities))
+                engine.pks.add_peaks([[9, intensities[2]], [10, 2], [11, intensities[4]]])
+                for peak in engine.pks.peaks:
+                    peak.badFWHM = False
+                    peak.intervalFWHM = [peak.mass, peak.mass]
+                engine.pks.peaks[1].intervalFWHM = [8, 12]
+                engine.pks_fscore()
+                self.assertEqual(engine.pks.peaks[1].fscore, expected)
 
 
 if __name__ == "__main__":

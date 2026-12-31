@@ -8,7 +8,7 @@ from scipy.interpolate import interp1d
 from wx.lib.agw import ultimatelistctrl as ulc
 from unidec import tools as ud
 from unidec.modules.plotting import PlottingWindow
-from unidec.modules import MassFitter
+from unidec.modules import MassFitter, offset_tools
 from unidec.modules.unidecstructure import UniDecConfig
 
 __author__ = 'Michael.Marty'
@@ -63,10 +63,10 @@ class NativeZ(wx.Dialog):
         displaysize = wx.GetDisplaySize()
         self.figsize = (4.75, 3)
         if defaultsize[0] > displaysize[0]:
-            defaultsize[0] = np.round(displaysize[0] * 0.9)
+            defaultsize[0] = round(displaysize[0] * 0.9)
             self.figsize = (3, 2)
         if defaultsize[1] > displaysize[1]:
-            defaultsize[1] = np.round(displaysize[1] * 0.9)
+            defaultsize[1] = round(displaysize[1] * 0.9)
             self.figsize = (3, 2)
         print(defaultsize, displaysize)
         self.SetSize(defaultsize)
@@ -292,6 +292,8 @@ class NativeZ(wx.Dialog):
         :return: None
         """
         self.update(e)
+        if not self.zoffs:
+            return
         guess = []
         for z in self.zoffs:
             guess.append([z.offset, z.intensity * 1 / (0.5 * np.sqrt(2 * np.pi))])
@@ -362,16 +364,8 @@ class NativeZ(wx.Dialog):
         :param zwidth: Tolerance window for the offset to be summed.
         :return: None
         """
-        frange = np.arange(minval, maxval, 0.5)
-        mgrid, zgrid = np.meshgrid(self.massaxis, self.chargeaxis, indexing='ij')
-        self.offset_grid = ud.get_z_offset(mgrid, zgrid)
-        ftot = []
-        for f in frange:
-            bool1 = self.offset_grid >= f - zwidth
-            bool2 = self.offset_grid < f + zwidth
-            bool3 = np.all([bool1, bool2], axis=0)
-            ftot.append([f, np.sum(self.igrid[bool3])])
-        self.offset_totals = np.array(ftot)
+        self.offset_grid = offset_tools.charge_offsets(self.massaxis, self.chargeaxis)
+        self.offset_totals = offset_tools.total_by_offset(self.offset_grid, self.igrid, minval, maxval, zwidth)
 
     def fast_extract(self, f, width, eshape):
         """
@@ -383,16 +377,7 @@ class NativeZ(wx.Dialog):
         1 = Gaussian (+/- is std deviation of Gaussian)
         :return: masked intensity values from self.igrid for a specific charge offset
         """
-        if eshape == 1:
-            width *= 3.
-        bool1 = self.offset_grid >= f - width
-        bool2 = self.offset_grid < f + width
-        bool3 = np.all([bool1, bool2], axis=0)
-        out = self.igrid * bool3
-        if eshape == 1:
-            wgrid = np.exp(-((self.offset_grid - f) ** 2.) / (2. * width * width))
-            out = out * wgrid
-        return out
+        return offset_tools.select_offset(self.offset_grid, self.igrid, f, width, gaussian=eshape == 1)
 
     def get_maxima(self):
         """
@@ -410,7 +395,7 @@ class NativeZ(wx.Dialog):
             i = ud.nearest(self.offset_totals[:, 0], p[0])
             zoff = Zoffset()
             zoff.make(p[0], p[1], i, defaultcolors[len(self.zoffs) % len(defaultcolors)],
-                      defaultmarkers[len(self.zoffs)])
+                      defaultmarkers[len(self.zoffs) % len(defaultmarkers)])
             self.zoffs.append(zoff)
         self.plot_zoffs()
 
@@ -456,83 +441,68 @@ class NativeZ(wx.Dialog):
         Write the results to files.
         :return: None
         """
-        # TODO: Add extra peaks here to compensate for shifts in the peaks.
-        peakextracts = np.zeros((len(self.zoffs), self.pks.plen))
-        peakextractsarea = np.zeros((len(self.zoffs), self.pks.plen))
-
-        try:
-            xvals = self.pks.masses
-        except AttributeError:
+        if self.pks is None or self.pks.masses is None or len(self.pks.masses) == 0:
             print("No Peaks to Extract")
-            return None
+            return
 
-        if xvals is not None:
-            # Extraction
+        xvals = self.pks.masses
+        peakextracts, peakextractsarea = offset_tools.extract_peaks(
+            [z.extract for z in self.zoffs], self.pks.peaks, int(self.config.peakwindow / self.config.massbins))
+
+        # Switch to subunit numbers
+        if self.massoffset > 0:
+            xvals = np.round(np.array(xvals) / self.massoffset)
+            label = "Subunit Number"
+        else:
+            label = "Mass (Da)"
+
+        xvals2 = np.arange(len(xvals))
+        colormap = mpl.colormaps[self.config.peakcmap].resampled(len(xvals))
+        peakcolors = colormap(xvals2)
+
+        # Create height extraction line plot
+        sum1 = np.sum(peakextracts, axis=0)
+        smax1 = np.amax(sum1)
+        if smax1 != 0:
+            sum1 /= smax1
+            self.plot3.plotrefreshtop(xvals, sum1, title="Extracted Heights", xlabel=label, ylabel="Intensity",
+                                      integerticks=True, test_kda=self.massoffset <= 0)
             for i, z in enumerate(self.zoffs):
-                for j, p in enumerate(self.pks.peaks):
-                    x = z.extract[:, 0]
-                    y = z.extract[:, 1]
-                    index = ud.nearest(x, p.mass)
-                    peakextracts[i, j] = ud.localmax2(y, index, int(self.config.peakwindow / self.config.massbins))
-                    if not ud.isempty(p.integralrange):
-                        integral, intdat = ud.integrate(z.extract, p.integralrange[0], p.integralrange[1])
-                        peakextractsarea[i, j] = integral
+                self.plot3.plotadd(xvals, peakextracts[i] / smax1, np.array(z.color) / 255., str(i))
+            self.plot3.repaint()
 
-            # Switch to subunit numbers
-            if self.massoffset > 0:
-                xvals = np.round(np.array(xvals) / self.massoffset)
-                label = "Subunit Number"
-            else:
-                label = "Mass (Da)"
+            # Create height extraction bar chart
+            self.plot5.barplottop(xvals2, sum1, [int(i) for i in xvals], peakcolors, label,
+                                  "Normalized Intensity", "Extracted Total Peak Heights")
 
-            # Plots
-            # Create height extraction line plot
-            sum1 = np.sum(peakextracts, axis=0)
-            smax1 = np.amax(sum1)
-            if np.amax(sum1) != 0:
-                sum1 /= smax1
-                self.plot3.plotrefreshtop(xvals, sum1, title="Extracted Heights", xlabel=label, ylabel="Intensity",
-                                          integerticks=True, test_kda=True)
-                for i, z in enumerate(self.zoffs):
-                    self.plot3.plotadd(xvals, peakextracts[i] / smax1, np.array(z.color) / 255., str(i))
-                self.plot3.repaint()
+        # Make Plots for Integrals
+        sum2 = np.sum(peakextractsarea, axis=0)
+        smax2 = np.amax(sum2)
+        if smax2 != 0:
+            sum2 /= smax2
+            # Make line plots
+            self.plot4.plotrefreshtop(xvals, sum2, title="Extracted Areas", xlabel=label, ylabel="Area",
+                                      integerticks=True, test_kda=self.massoffset <= 0)
+            for i, z in enumerate(self.zoffs):
+                self.plot4.plotadd(xvals, peakextractsarea[i] / smax2, np.array(z.color) / 255., str(i))
+            self.plot4.repaint()
+            # Make bar charts
+            self.plot6.barplottop(xvals2, sum2, [int(i) for i in xvals], peakcolors, label,
+                                  "Normalized Intensity", "Extracted Total Peak Areas")
+        else:
+            print("No integration provided")
 
-                # Create height extraction bar chart
-                xvals2 = np.arange(0, len(sum1))
-                # colormap = cm.get_cmap(self.config.peakcmap, len(xvals))
-                colormap = mpl.colormaps[self.config.peakcmap].resampled(len(xvals))
-                peakcolors = colormap(np.arange(len(xvals)))
-                self.plot5.barplottop(xvals2, sum1, [int(i) for i in xvals], peakcolors, label,
-                                      "Normalized Intensity", "Extracted Total Peak Heights")
-
-            # Make Plots for Integrals
-            sum2 = np.sum(peakextractsarea, axis=0)
-            smax2 = np.amax(sum2)
-            if np.amax(sum2) != 0:
-                sum2 /= smax2
-                # Make line plots
-                self.plot4.plotrefreshtop(xvals, sum2, title="Extracted Areas", xlabel=label, ylabel="Area",
-                                          integerticks=True, test_kda=True)
-                for i, z in enumerate(self.zoffs):
-                    self.plot4.plotadd(xvals, peakextractsarea[i] / smax2, np.array(z.color) / 255., str(i))
-                self.plot4.repaint()
-                # Make bar charts
-                self.plot6.barplottop(xvals2, sum2, [int(i) for i in xvals], peakcolors, label,
-                                      "Normalized Intensity", "Extracted Total Peak Areas")
-            else:
-                print("No integration provided")
-
-            # Save total outputs for extracted peaks
-            try:
-                np.savetxt(self.config.output_file("extracted_heights.txt"), peakextracts)
-                np.savetxt(self.config.output_file("total_extracted_heights.txt"),
-                           np.transpose([self.pks.masses, xvals, sum1]))
-                if np.amax(sum2) != 0:
-                    np.savetxt(self.config.output_file("extracted_areas.txt"), peakextractsarea)
-                    np.savetxt(self.config.output_file("total_extracted_areas.txt"),
-                               np.transpose([self.pks.masses, xvals, sum2]))
-            except Exception as e:
-                print("Error saving files", e)
+        # Save total outputs for extracted peaks
+        try:
+            np.savetxt(self.config.output_file("extracted_heights.txt"), peakextracts)
+            np.savetxt(self.config.output_file("total_extracted_heights.txt"),
+                       np.transpose([self.pks.masses, xvals, sum1]))
+            if smax2 != 0:
+                np.savetxt(self.config.output_file("extracted_areas.txt"), peakextractsarea)
+                np.savetxt(self.config.output_file("total_extracted_areas.txt"),
+                           np.transpose([self.pks.masses, xvals, sum2]))
+        except Exception as e:
+            print("Error saving files", e)
 
     def save_figures(self, e):
         """
@@ -540,29 +510,11 @@ class NativeZ(wx.Dialog):
         :param e: Unused event
         :return: None
         """
-        extraheader = "_NativeZ"
-        prefix = extraheader.strip("_") + "_" if extraheader.strip("_") else ""
-        name1 = self.config.output_file(prefix + "Figure1.pdf")
-        if self.plot1.flag:
-            self.plot1.on_save_fig(e, name1)
-        name2 = self.config.output_file(prefix + "Figure2.pdf")
-        if self.plot2.flag:
-            self.plot2.on_save_fig(e, name2)
-        name3 = self.config.output_file(prefix + "Figure3.pdf")
-        if self.plot3.flag:
-            self.plot3.on_save_fig(e, name3)
-        name4 = self.config.output_file(prefix + "Figure4.pdf")
-        if self.plot4.flag:
-            self.plot4.on_save_fig(e, name4)
-        name5 = self.config.output_file(prefix + "Figure5.pdf")
-        if self.plot5.flag:
-            self.plot5.on_save_fig(e, name5)
-        name6 = self.config.output_file(prefix + "Figure6.pdf")
-        if self.plot6.flag:
-            self.plot6.on_save_fig(e, name6)
-        name7 = self.config.output_file(prefix + "Figure7.pdf")
-        if self.plot7.flag:
-            self.plot7.on_save_fig(e, name7)
+        plots = (self.plot1, self.plot2, self.plot3, self.plot4, self.plot5, self.plot6, self.plot7)
+        for number, plot in enumerate(plots, start=1):
+            if plot.flag:
+                filename = self.config.output_file(f"NativeZ_Figure{number}.pdf")
+                plot.on_save_fig(e, filename)
         print("Saved to:", self.config.udir)
 
     def on_close(self, e):
@@ -573,7 +525,7 @@ class NativeZ(wx.Dialog):
         """
         self.update(e)
         self.config.zoffs = self.zoffs
-        self.config.massoffset = self.massoffset
+        self.config.massoffset = float(self.ctlmassoffset.GetValue())
         self.config.extractshape = self.ctlfilt.GetSelection()
         self.Destroy()
         self.EndModal(wx.ID_OK)
@@ -724,7 +676,7 @@ class ColorList(wx.Panel):
             zout.width = float(self.ultimateList.GetItem(index, col=2).GetText())
             # zout.intensity=float(self.ultimateList.GetItem(index,col=1).GetText())
             zout.id = int(self.ultimateList.GetItem(index, col=4).GetText())
-            zout.marker = defaultmarkers[len(zoffouts)]
+            zout.marker = defaultmarkers[index % len(defaultmarkers)]
             inputbox = self.ultimateList.GetItemWindow(index, col=6)
             zout.nstate = int(inputbox.GetValue())
             inputbox = self.ultimateList.GetItemWindow(index, col=7)

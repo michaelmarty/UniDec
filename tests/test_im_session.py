@@ -8,14 +8,19 @@ import numpy as np
 from unidec.modules.IMEng import UniDecIM
 from unidec.session import UniDecSession
 
-from tests._test_support import copy_unidec_example
+from tests._test_support import configure_synthetic_triangle, require_engine, synthetic_triangle
 
 
 class TestUniDecIMSession(unittest.TestCase):
-    def test_bundled_imms_complete_workflow_uses_mode_specific_contract(self):
+    @require_engine
+    def test_synthetic_imms_complete_workflow_uses_mode_specific_contract(self):
         with tempfile.TemporaryDirectory(prefix="unidec-im-session-") as directory:
             root = Path(directory)
-            spectrum = copy_unidec_example(root, "IMMS", "aqpz.dat")
+            spectrum = root / "synthetic_im.txt"
+            triangle = synthetic_triangle()
+            mz, dt = np.meshgrid(triangle[:, 0], np.arange(8, 13), indexing="ij")
+            intensity = triangle[:, 1, None] * [0, 0.5, 1, 0.5, 0]
+            np.savetxt(spectrum, np.column_stack((mz.ravel(), dt.ravel(), intensity.ravel())))
             session = UniDecSession(
                 engine=UniDecIM(ignore_args=True, silent=True),
                 working_directory=root / "session",
@@ -36,27 +41,36 @@ class TestUniDecIMSession(unittest.TestCase):
             self.assertEqual(session.get_state()["revision"], revision)
             self.assertEqual(session.get_parameters("twaveflag")["values"], {"twaveflag": 0})
 
+            configure_synthetic_triangle(session.engine)
+            session.engine.config.poolflag = 0
             updated = session.set_parameters({
-                "minmz": 4504,
-                "maxmz": 11988,
-                "mzbins": 4,
-                "startz": 10,
-                "endz": 18,
-                "masslb": 5000,
-                "massub": 500000,
-                "massbins": 10,
-                "mzsig": 5,
-                "mindt": 10.08,
-                "maxdt": 15.12,
-                "subbufdt": 2,
+                "minmz": 476,
+                "maxmz": 525,
+                "mzbins": 1,
+                "startz": 2,
+                "endz": 2,
+                "masslb": -950,
+                "massub": -1050,
+                "massbins": 2,
+                "mzsig": 0.5,
+                "mindt": 8,
+                "maxdt": 12,
+                "subbufdt": 0,
                 "smoothdt": 0,
                 "dtsig": 0.2,
-                "twaveflag": 0,
+                "twaveflag": 2,
+                "tcal1": 8,
+                "tcal2": 1,
+                "edc": 0,
+                "numit": 6,
+                "psig": 0,
+                "peakwindow": 10,
+                "peakthresh": 0.5,
                 "temp": 25,
                 "tnaught": 0,
-                "ccslb": 100,
-                "ccsub": 25000,
-                "ccsbins": 20,
+                "ccslb": 60,
+                "ccsub": 100,
+                "ccsbins": 1,
             })
             self.assertTrue(updated["ok"], updated)
 
@@ -66,6 +80,7 @@ class TestUniDecIMSession(unittest.TestCase):
             results = session.get_results(max_peaks=5)
             self.assertTrue(results["ok"], results)
             self.assertGreater(results["peak_count"], 0)
+            self.assertEqual(results["peaks"][0]["mass"], 1000)
 
             processed_plot = session.get_plot("processed_spectrum")
             self.assertTrue(processed_plot["ok"], processed_plot)
@@ -98,7 +113,7 @@ class TestUniDecIMSession(unittest.TestCase):
             self.assertEqual(restored.get_state()["mode"], "imms")
             self.assertEqual(restored.get_state()["status"], "ready")
             self.assertEqual(restored.get_results()["error"]["code"], "stale_results")
-            self.assertAlmostEqual(restored.get_parameters()["values"]["mindt"], 10.08)
+            self.assertAlmostEqual(restored.get_parameters()["values"]["mindt"], 8)
             self.assertEqual(
                 restored.save_state(root / "outside-imms.zip")["error"]["code"],
                 "path_not_allowed",

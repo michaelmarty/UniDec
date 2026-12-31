@@ -556,6 +556,11 @@ int ReadDecon(const Config* config, const Input inp, Decon* decon)
 	strjoin(config->dataset, "/mass_data", outdat);
 	//printf("\tReading: %s\n", outdat);
 	decon->mlen = mh5getfilelength(config->file_id, outdat);
+	if (config->numz <= 0 || config->lengthmz < 0 ||
+		config->lengthmz > INT_MAX / config->numz || decon->mlen > INT_MAX / config->numz) {
+		UD_EPRINTF("Invalid HDF5 deconvolution grid dimensions in %s.\n", config->dataset);
+		UD_EXIT(12);
+	}
 	decon->massaxis = calloc(decon->mlen, sizeof(float));
 	decon->massaxisval = calloc(decon->mlen, sizeof(float));
 	mh5readfile2d(config->file_id, outdat, decon->mlen, decon->massaxis, decon->massaxisval);
@@ -565,16 +570,28 @@ int ReadDecon(const Config* config, const Input inp, Decon* decon)
 	int status = check_group_noexit(config->file_id, outdat, config->silent);
 	if (status == 0) { return 0; }
 	//printf("\tReading: %s\n", outdat);
-	decon->newblur = calloc(config->lengthmz * config->numz, sizeof(float));
-	mh5readfile1d(config->file_id, outdat, decon->newblur);
+	const int mz_grid_length = config->lengthmz * config->numz;
+	decon->newblur = calloc(mz_grid_length, sizeof(float));
+	mh5readfile1d(config->file_id, outdat, mz_grid_length, decon->newblur);
 
 	//Mass Grid
 	strjoin(config->dataset, "/mass_grid", outdat);
 	status = check_group_noexit(config->file_id, outdat, config->silent);
 	if (status == 0) { return 0; }
 	//printf("\tReading: %s\n", outdat);
-	decon->massgrid = calloc(decon->mlen * config->numz, sizeof(float));
-	mh5readfile1d(config->file_id, outdat, decon->massgrid);
+	const int mass_grid_length = decon->mlen * config->numz;
+	decon->massgrid = calloc(mass_grid_length, sizeof(float));
+	mh5readfile1d(config->file_id, outdat, mass_grid_length, decon->massgrid);
+
+	strjoin(config->dataset, "/fit_data", outdat);
+	if (config->lengthmz > 0 && check_group_noexit(config->file_id, outdat, 1)) {
+		float *fit = calloc(config->lengthmz, sizeof(float));
+		if (fit != NULL && mh5readfile1d_optional(config->file_id, outdat, config->lengthmz, fit)) {
+			decon->fitdat = fit;
+		} else {
+			free(fit);
+		}
+	}
 	return 1;
 }
 
@@ -593,14 +610,14 @@ void get_scan_scores(int argc, char* argv[], Config config)
 
 		if(status ==1){
 			decon.uniscore = score(config, &decon, inp, 0, config.silent);
-			write_attr_float(config.file_id, config.dataset, "uniscore", decon.uniscore);
-			WritePeaks(config, &decon);
+			if (!write_attr_float(config.file_id, config.dataset, "uniscore", decon.uniscore)) { UD_EXIT(1); }
+			if (!WritePeaks(config, &decon)) { UD_EXIT(1); }
 		}
 		else
 		{
 			peaks_no_score(config, &decon, config.silent);
 			if (config.silent == 0) { UD_PRINTF("Missing deconvolution outputs. Writing without scores.\nSelect Full per-spectrum output and deconvolve again to get scores."); }
-			WritePeaks(config, &decon);
+			if (!WritePeaks(config, &decon)) { UD_EXIT(1); }
 		}
 
 		FreeDecon(decon);

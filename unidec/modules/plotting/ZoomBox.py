@@ -1,6 +1,7 @@
 from matplotlib.patches import Rectangle
+import numpy as np
 import wx
-from unidec.modules.plotting.ZoomCommon import *
+from unidec.modules.plotting.ZoomCommon import GetStart, ResetVisible, ZoomCommon
 
 
 class ZoomBox(ZoomCommon):
@@ -123,16 +124,15 @@ class ZoomBox(ZoomCommon):
         self.comparexvals = []
         self.compareyvals = []
 
-        if button is None or isinstance(button, list):
-            self.validButtons = button
-        elif isinstance(button, int):
-            self.validButtons = [button]
+        self.validButtons = [button] if isinstance(button, int) else button
 
         assert (spancoords in ('data', 'pixels'))
 
         self.spancoords = spancoords
         self.eventpress = None  # will save the data (position at mouseclick)
         self.eventrelease = None  # will save the data (pos. at mouserelease)
+        self.prev = None
+        self.buttonDown = False
 
         self.new_axes(axes, rectprops)
         if data_lims is None:
@@ -165,12 +165,16 @@ class ZoomBox(ZoomCommon):
         # self.canvas.draw()
 
     def new_axes(self, axes, rectprops=None):
+        for rectangle in self.to_draw:
+            rectangle.remove()
         self.axes = axes
         if self.canvas is not axes[0].figure.canvas:
             for cid in self.cids:
                 self.canvas.mpl_disconnect(cid)
 
             self.canvas = axes[0].figure.canvas
+            self.cids.clear()
+            self.background = None
             self.cids.append(self.canvas.mpl_connect('motion_notify_event', self.onmove))
             self.cids.append(self.canvas.mpl_connect('button_press_event', self.press))
             self.cids.append(self.canvas.mpl_connect('button_release_event', self.release))
@@ -184,8 +188,7 @@ class ZoomBox(ZoomCommon):
                              fill=False)
         self.rectprops = rectprops
 
-        for axes in self.axes:
-            self.to_draw.append(Rectangle((0, 0), 0, 1, visible=False, **self.rectprops))
+        self.to_draw = [Rectangle((0, 0), 0, 1, visible=False, **self.rectprops) for _ in self.axes]
 
         for axes, to_draw in zip(self.axes, self.to_draw):
             axes.add_patch(to_draw)
@@ -201,11 +204,8 @@ class ZoomBox(ZoomCommon):
             return True
 
         # Only do selection if event was triggered with a desired button
-        if self.validButtons is not None:
-            if event.button not in self.validButtons:
-                if event.button == 3:
-                    self.right_click(event)
-                return True
+        if self.validButtons is not None and event.button not in self.validButtons:
+            return True
 
         # If no button pressed yet or if it was out of the axes, ignore
         if self.eventpress is None:
@@ -227,30 +227,31 @@ class ZoomBox(ZoomCommon):
         if xmin == xmax: xmax = xmin * 1.01
         if ymin == ymax: ymax = ymin * 1.01
 
-        # Check if a zoom out is necessary
-        zoomout = False
-        for axes in self.axes:
-            if axes.get_xlim() != (xmin, xmax) and axes.get_ylim() != (ymin, ymax):
-                zoomout = True
-        # Register a click if zoomout was not necessary
-        if not zoomout and event is not None:
-            if event.button == 1 and self.smash == 1:
-                self.left_click(event.xdata, event.ydata)
+        xpad = (xmax - xmin) * self.pad
+        ypad = (ymax - ymin) * self.pad
+        xlim = xmin - xpad, xmax + xpad
+        ylim = ymin - ypad, ymax + ypad
+        zoomed = any(axes.get_xlim() != xlim or axes.get_ylim() != ylim for axes in self.axes)
+        if not zoomed and event is not None and event.button == 1 and self.smash == 1:
+            self.left_click(event.xdata, event.ydata)
 
-        xspan = xmax - xmin
-        yspan = ymax - ymin
-        if xmin - xspan * self.pad != xmax + xspan * self.pad:
-            self.set_xlim(xmin - xspan * self.pad, xmax + xspan * self.pad, draw=False)
-            # print("2")
-        self.set_ylim(ymin - yspan * self.pad, ymax + yspan * self.pad, draw=False)
+        if xlim[0] != xlim[1]:
+            self.set_xlim(*xlim, draw=False)
+        if ylim[0] != ylim[1]:
+            self.set_ylim(*ylim, draw=False)
 
         for axes in self.axes:
             ResetVisible(axes)
-        self.kill_labels()
+        if self.parent is not None:
+            self.kill_labels()
         self.canvas.draw()
 
     def press(self, event):
         """on button press event"""
+        if (self.active and self.canvas.widgetlock.available(self) and event.inaxes in self.axes
+                and event.button == 3 and self.validButtons is not None and 3 not in self.validButtons):
+            self.right_click(event)
+            return
         # Is the correct button pressed within the correct axes?
         if self.ignore(event): return
 
@@ -261,6 +262,8 @@ class ZoomBox(ZoomCommon):
         for to_draw in self.to_draw:
             to_draw.set_visible(self.visible)
         self.eventpress = event
+        self.prev = event.xdata, event.ydata
+        self.sarray = None
         if self.comparemode is True:
             self.comparexvals.append(event.xdata)
             self.compareyvals.append(event.ydata)
@@ -281,162 +284,87 @@ class ZoomBox(ZoomCommon):
         return False
 
     def release(self, event):
-        """on button release event"""
-        if self.eventpress is None or (self.ignore(event) and not self.buttonDown):
+        """Complete the active drag, including releases outside the axes."""
+        press = self.eventpress
+        if press is None or event.button != press.button:
             return
-        # Do compare mode stuff
+
         self.buttonDown = False
+        self.eventpress = None
+        self.eventrelease = None
+        for rectangle in self.to_draw:
+            rectangle.set_visible(False)
 
-        if self.sarray is not None and self.swoop:
+        if self.sarray is not None:
             self.parent.on_swoop_drag(self.sarray)
+            self.sarray = None
+            self.canvas.draw_idle()
             return
 
-        if self.comparemode is True:
-            if event.xdata is None:
-                try:
-                    self.comparexvals.append(self.prev[0])
-                    self.compareyvals.append(self.prev[1])
-                except Exception:
-                    self.comparexvals.append(event.xdata)
-                    self.compareyvals.append(event.ydata)
-            else:
-                self.comparexvals.append(event.xdata)
-                self.compareyvals.append(event.ydata)
-            self.eventpress = None  # reset the variables to their
-            self.eventrelease = None  # inital values
-            for to_draw in self.to_draw:
-                to_draw.set_visible(False)
+        x, y = self.prev if event.xdata is None else (event.xdata, event.ydata)
+        if self.comparemode:
+            self.comparexvals.append(x)
+            self.compareyvals.append(y)
+            self.canvas.draw_idle()
             return False
-        else:
 
-            # make the box/line invisible again
-            for to_draw in self.to_draw:
-                to_draw.set_visible(False)
-
-            # left-click in place resets the x-axis or y-axis
-            if self.eventpress.xdata == event.xdata and self.eventpress.ydata == event.ydata:
-
-                if wx.GetKeyState(wx.WXK_CONTROL):
-                    # Ignore the resize if the control key is down
-                    if event.button == 1 and self.smash == 1:
-                        self.left_click(event.xdata, event.ydata)
-                    return
+        if press.xdata == event.xdata and press.ydata == event.ydata:
+            if wx.GetKeyState(wx.WXK_CONTROL):
+                if event.button == 1 and self.smash == 1:
+                    self.left_click(x, y)
+                self.canvas.draw_idle()
+            else:
                 self.zoomout(event)
-                return
+            return
 
-            self.canvas.draw()
-            # release coordinates, button, ...
-            self.eventrelease = event
+        if self.spancoords == "pixels":
+            xmin, xmax = sorted((press.x, event.x))
+            ymin, ymax = sorted((press.y, event.y))
+        else:
+            x = np.clip(x, *sorted(self.axes[0].get_xlim()))
+            y = np.clip(y, *sorted(self.axes[0].get_ylim()))
+            xmin, xmax = sorted((press.xdata, x))
+            ymin, ymax = sorted((press.ydata, y))
 
-            if self.spancoords == 'data':
-                xmin, ymin = self.eventpress.xdata, self.eventpress.ydata
-                # xmax, ymax = self.eventrelease.xdata, self.eventrelease.ydata
+        if xmin == xmax:
+            xmax += max(abs(xmin), 1) * 0.000001
+        if ymin == ymax:
+            ymax += max(abs(ymin), 1) * 0.000001
 
-                # fix for if drag outside axes boundaries
+        y0, y1 = (event.inaxes or press.inaxes).get_ylim()
+        span = ymax - ymin < (y1 - y0) * self.crossoverpercent
+        if span:
+            ymin, ymax = y0, y1
+        if ((self.minspanx is not None and xmax - xmin < self.minspanx)
+                or (self.minspany is not None and ymax - ymin < self.minspany)):
+            self.canvas.draw_idle()
+            return
 
-                try:
-                    offx = self.prev[0]
-                    offy = self.prev[1]
-                    xlims = self.axes[0].get_xlim()
-                    ylims = self.axes[0].get_ylim()
-                    if offx < xlims[0]:
-                        offx = xlims[0]
-                    elif offx > xlims[1]:
-                        offx = xlims[1]
-
-                    if offy < ylims[0]:
-                        offy = ylims[0]
-                    elif offy > ylims[1]:
-                        offy = ylims[1]
-                    '''
-                    if np.abs(self.prev[0] - xlims[0]) < np.abs(self.prev[0] - xlims[1]):
-                        # offx = xlims[0]
-                        pass
-                    else:
-                        # offx = xlims[1]
-                        pass
-
-                    if np.abs(self.prev[1] - ylims[0]) < np.abs(self.prev[1] - ylims[1]):
-                        # offy = ylims[0]
-                        pass
-                    else:
-                        # offy = ylims[1]
-                        pass'''
-                except:
-                    pass
-
-                xmax, ymax = self.eventrelease.xdata or offx, self.eventrelease.ydata or offy
-                # print(xmin, xmax)
-
-            elif self.spancoords == 'pixels':
-                xmin, ymin = self.eventpress.x, self.eventpress.y
-                xmax, ymax = self.eventrelease.x, self.eventrelease.y
-            else:
-                raise ValueError('spancoords must be "data" or "pixels"')
-
-            # assure that min<max values
-            if xmin > xmax: xmin, xmax = xmax, xmin
-            if ymin > ymax: ymin, ymax = ymax, ymin
-            # assure that x and y values are not equal
-            if xmin == xmax: xmax = xmin * 1.000001
-            if ymin == ymax: ymax = ymin * 1.000001
-
-            # Switch to span if a small delta y is used
-            try:
-                y0, y1 = event.inaxes.get_ylim()
-            except Exception as e:
-                y0, y1 = self.data_lims[1], self.data_lims[3]
-                # print(e, xmin, xmax, ymin, ymax)
-            if ymax - ymin < (y1 - y0) * self.crossoverpercent:
-                # print(ymax,ymin,y0, y1, "Test")
-                ymax = y1
-                ymin = y0
-                spanflag = 1
-            else:
-                spanflag = 0
-
-            spanx = xmax - xmin
-            spany = ymax - ymin
-            xproblems = self.minspanx is not None and spanx < self.minspanx
-            yproblems = self.minspany is not None and spany < self.minspany
-            if xproblems or yproblems:
-                """Box too small"""  # check if drawed distance (if it exists) is
-                return  # not to small in neither x nor y-direction
-
-            self.set_xlim(xmin, xmax, draw=False)
-            # print("3")
-            # print("xmin, xmax", xmin, xmax)
-            # print("ymin, ymax", ymin, ymax)
-            if spanflag:
-                self.set_auto_ylim(xmin, xmax, draw=False)
-            else:
-                self.set_ylim(ymin, ymax, draw=False)
-
-            self.set_clipping()
+        self.set_xlim(xmin, xmax, draw=False)
+        if span:
+            self.set_auto_ylim(xmin, xmax, draw=False)
+        else:
+            self.set_ylim(ymin, ymax, draw=False)
+        self.set_clipping()
+        if self.parent is not None:
             self.kill_labels()
-            self.canvas.draw()
+        self.canvas.draw()
 
-            value = 0.0
-            if self.onselect is not None and event.inaxes.lines != []:
-                # gather the values to report in a selection event
-                value = []
-                x0, y0, x1, y1 = event.inaxes.dataLim.bounds
-                dat = event.inaxes.lines[0].get_ydata()
-                npts = len(dat)
-                indx = int(round((npts - 1) * (event.xdata - x0) / (x1 - x0)))
-                if indx > (npts - 1): indx = npts - 1
-                if indx < 0: indx = 0
-                for line in event.inaxes.lines:
-                    dat = line.get_ydata()
-                    if indx < len(dat):
-                        value.append(dat[indx])
-                if value == []: value = 0.0
+        axes = event.inaxes or press.inaxes
+        if self.onselect is not None and axes.lines:
+            self.onselect(xmin, xmax, self.line_values(axes, x), ymin, ymax)
+        return False
 
-                self.onselect(xmin, xmax, value, ymin, ymax)  # zeros are for consistency with box zoom
-
-            self.eventpress = None  # reset the variables to their
-            self.eventrelease = None  # inital values
-            return False
+    @staticmethod
+    def line_values(axes, x):
+        """Read each nonempty line at its nearest sampled x coordinate."""
+        values = []
+        for line in axes.lines:
+            xdata = line.get_xdata(orig=False)
+            if len(xdata):
+                index = np.argmin(np.abs(xdata - x))
+                values.append(line.get_ydata()[index])
+        return values or 0.0
 
     def update(self):
         """draw using newfangled blit or oldfangled draw depending on useblit"""
@@ -529,23 +457,9 @@ class ZoomBox(ZoomCommon):
             to_draw.set_width(maxx - minx)  # set width and height of box
             to_draw.set_height(maxy - miny)
 
-        value = 0.0
-        if self.onmove_callback is not None and event.inaxes.lines != []:
-            # gather the values to report in a selection event
-            value = []
-            x0, y0, x1, y1 = event.inaxes.dataLim.bounds
-            dat = event.inaxes.lines[0].get_ydata()
-            npts = len(dat)
-            indx = int(round((npts - 1) * (event.xdata - x0) / (x1 - x0)))
-            if indx > (npts - 1): indx = npts - 1
-            if indx < 0: indx = 0
-            for line in event.inaxes.lines:
-                dat = line.get_ydata()
-                if indx < len(dat):
-                    value.append(dat[indx])
-            if value == []: value = 0.0
-
-            self.onmove_callback(minx, maxx, value, miny, maxy)  # zeros are for consistency with box zoom
+        if self.onmove_callback is not None and event.inaxes.lines:
+            value = self.line_values(event.inaxes, x)
+            self.onmove_callback(minx, maxx, value, miny, maxy)
 
         self.update()
         return False

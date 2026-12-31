@@ -38,6 +38,7 @@ typedef struct {
     fftwf_complex *spectrum_work;
     fftwf_plan forward_plan;
     fftwf_plan backward_plan;
+    fftwf_plan kernel_plan;
 } UCCDFFTContext;
 
 _Static_assert(sizeof(UCCDRecord) == 8, "Unexpected UCCD sparse record padding");
@@ -86,12 +87,14 @@ static int read_sparse_UCCD(const char *filename, int size[3],
     size[2] = (int)dimensions[0];
     size[0] = (int)dimensions[1];
     size[1] = (int)dimensions[2];
-    const uint64_t total = (uint64_t)size[2] * (uint64_t)size[0] * (uint64_t)size[1];
-    if (total > INT_MAX || total > UINT32_MAX || nonzero_count > total) {
+    const uint64_t scan_cells = (uint64_t)size[0] * size[1];
+    if (scan_cells > INT_MAX / (uint64_t)size[2] ||
+        nonzero_count > scan_cells * size[2]) {
         fprintf(stderr, "UCCD cube is too large or has an invalid sparse count\n");
         fclose(file_ptr);
         return 0;
     }
+    const uint64_t total = scan_cells * size[2];
 
     *chromext = calloc((size_t)size[2], sizeof(float));
     *mzext = calloc((size_t)size[0], sizeof(float));
@@ -215,7 +218,7 @@ static int write_sparse_UCCD(const char *filename, const int size[3],
         return 0;
     }
     free(records);
-    fclose(file_ptr);
+    if (!finish_output_file(file_ptr, filename, 0)) { return 0; }
     printf("Wrote %llu nonzero UCCD values to: %s\n",
            (unsigned long long)nonzero_count, filename);
     return 1;
@@ -353,23 +356,22 @@ void make_kernel3D_UCCD(float *peak, const int size[3], const float *mzext,
                         const float zsig, const int psfun, const int zpsfun)
 {
     const int scan_length = size[0] * size[1];
-    float *scan_kernel = calloc((size_t)scan_length, sizeof(float));
-    if (scan_kernel == NULL) {
-        fprintf(stderr, "Error allocating UCCD scan kernel\n");
-        exit(1);
-    }
-
-    MakeKernel2D(scan_kernel, size, mzext, zext, mzsig, zsig, psfun, zpsfun);
+    // Keep the 2-D kernel in the first plane until the remaining planes are filled.
+    MakeKernel2D(peak, size, mzext, zext, mzsig, zsig, psfun, zpsfun);
     #pragma omp parallel for schedule(static) if(size[2] > 1 && scan_length * size[2] >= UCCD_OMP_MIN_LENGTH)
-    for (int scan = 0; scan < size[2]; scan++) {
+    for (int scan = 1; scan < size[2]; scan++) {
         const float chrom_value = periodic_scan_peak_UCCD(size[2], scan,
                                                           chromsig, psfun);
         const int offset = scan * scan_length;
         for (int i = 0; i < scan_length; i++) {
-            peak[offset + i] = chrom_value * scan_kernel[i];
+            peak[offset + i] = chrom_value * peak[i];
         }
     }
-    free(scan_kernel);
+    const float first_value = periodic_scan_peak_UCCD(size[2], 0, chromsig, psfun);
+    #pragma omp simd
+    for (int i = 0; i < scan_length; i++) {
+        peak[i] = first_value * peak[i];
+    }
 }
 
 
@@ -400,14 +402,10 @@ static int initialize_fft_UCCD(UCCDFFTContext *context, const int size[3],
 
     if (batched_2d) {
         const int dimensions[2] = {size[0], size[1]};
-        context->forward_plan = fftwf_plan_many_dft_r2c(
-            2, dimensions, size[2], context->real_work, NULL, 1, scan_length,
-            context->spectrum_work, NULL, 1, context->kernel_length,
-            UCCD_FFT_PLAN_FLAGS);
-        context->backward_plan = fftwf_plan_many_dft_c2r(
-            2, dimensions, size[2], context->spectrum_work, NULL, 1,
-            context->kernel_length, context->real_work, NULL, 1, scan_length,
-            UCCD_FFT_PLAN_FLAGS);
+        plan_batched_real_fft_2d(&context->forward_plan, &context->backward_plan,
+                                 dimensions, size[2], context->real_work, scan_length,
+                                 context->spectrum_work, context->kernel_length,
+                                 UCCD_FFT_PLAN_FLAGS);
     } else {
         context->forward_plan = fftwf_plan_dft_r2c_3d(
             size[2], size[0], size[1], context->real_work,
@@ -420,6 +418,12 @@ static int initialize_fft_UCCD(UCCDFFTContext *context, const int size[3],
         fprintf(stderr, "Error creating UCCD real FFT plans\n");
         return 0;
     }
+    if (batched_2d && size[2] >= 8 && context->real_length - scan_length >= 4096) {
+        /* Plan one kernel plane when the saved transforms justify the extra plan.
+         * A failed optional plan leaves the batch plan available. */
+        context->kernel_plan = fftwf_plan_dft_r2c_2d(
+            size[0], size[1], context->real_work, context->spectrum_work, FFTW_ESTIMATE);
+    }
     return 1;
 }
 
@@ -428,6 +432,7 @@ static void destroy_fft_UCCD(UCCDFFTContext *context)
 {
     if (context->forward_plan != NULL) { fftwf_destroy_plan(context->forward_plan); }
     if (context->backward_plan != NULL) { fftwf_destroy_plan(context->backward_plan); }
+    if (context->kernel_plan != NULL) { fftwf_destroy_plan(context->kernel_plan); }
     fftwf_free(context->real_work);
     fftwf_free(context->spectrum_work);
     memset(context, 0, sizeof(*context));
@@ -442,19 +447,21 @@ static void make_kernel_fft_UCCD(fftwf_complex *kernel_fft,
                                  const int psfun, const int zpsfun)
 {
     if (context->batched_2d) {
-        const int scan_length = size[0] * size[1];
         MakeKernel2D(context->real_work, size, mzext, zext,
                      mzsig, zsig, psfun, zpsfun);
-        #pragma omp parallel for schedule(static) if(context->real_length >= UCCD_OMP_MIN_LENGTH)
-        for (int scan = 1; scan < size[2]; scan++) {
-            memcpy(context->real_work + scan * scan_length,
-                   context->real_work, (size_t)scan_length * sizeof(float));
+        if (context->kernel_plan == NULL && size[2] > 1) {
+            const int scan_length = size[0] * size[1];
+            #pragma omp parallel for schedule(static) if(context->real_length >= UCCD_OMP_MIN_LENGTH)
+            for (int scan = 1; scan < size[2]; scan++) {
+                memcpy(context->real_work + scan * scan_length,
+                       context->real_work, (size_t)scan_length * sizeof(float));
+            }
         }
     } else {
         make_kernel3D_UCCD(context->real_work, size, mzext, zext,
                            chromsig, mzsig, zsig, psfun, zpsfun);
     }
-    fftwf_execute(context->forward_plan);
+    fftwf_execute(context->kernel_plan != NULL ? context->kernel_plan : context->forward_plan);
     memcpy(kernel_fft, context->spectrum_work,
            (size_t)context->kernel_length * sizeof(fftwf_complex));
 }
@@ -470,12 +477,7 @@ static int normalize_kernel_fft_UCCD(fftwf_complex *kernel_fft,
         fprintf(stderr, "Invalid UCCD reconvolution kernel sum: %g\n", kernel_sum);
         return 0;
     }
-    const float inverse_sum = 1.0f / kernel_sum;
-    #pragma omp parallel for schedule(static) if(kernel_length >= UCCD_OMP_MIN_LENGTH)
-    for (int i = 0; i < kernel_length; i++) {
-        kernel_fft[i][0] *= inverse_sum;
-        kernel_fft[i][1] *= inverse_sum;
-    }
+    normalize_kernel_spectrum(kernel_fft, kernel_length, kernel_sum, UCCD_OMP_MIN_LENGTH);
     return 1;
 }
 
@@ -485,30 +487,19 @@ static void execute_convolution_UCCD(const fftwf_complex *kernel_fft,
                                      UCCDFFTContext *context,
                                      const int scan_count)
 {
-    fftwf_execute(context->forward_plan);
+    if (!context->batched_2d) {
+        execute_real_fft_convolution(context->forward_plan, context->backward_plan,
+                                     context->spectrum_work, kernel_fft, context->spectrum_length,
+                                     conjugate_kernel, UCCD_OMP_MIN_LENGTH);
+        return;
+    }
 
-    if (context->batched_2d) {
-        #pragma omp parallel for schedule(static) if(context->spectrum_length >= UCCD_OMP_MIN_LENGTH)
-        for (int scan = 0; scan < scan_count; scan++) {
-            const int offset = scan * context->kernel_length;
-            for (int i = 0; i < context->kernel_length; i++) {
-                const float a = context->spectrum_work[offset + i][0];
-                const float b = context->spectrum_work[offset + i][1];
-                const float c = kernel_fft[i][0];
-                const float d = conjugate_kernel ? -kernel_fft[i][1] : kernel_fft[i][1];
-                context->spectrum_work[offset + i][0] = a * c - b * d;
-                context->spectrum_work[offset + i][1] = b * c + a * d;
-            }
-        }
-    } else {
-        #pragma omp parallel for schedule(static) if(context->spectrum_length >= UCCD_OMP_MIN_LENGTH)
-        for (int i = 0; i < context->spectrum_length; i++) {
-            const float a = context->spectrum_work[i][0];
-            const float b = context->spectrum_work[i][1];
-            const float c = kernel_fft[i][0];
-            const float d = conjugate_kernel ? -kernel_fft[i][1] : kernel_fft[i][1];
-            context->spectrum_work[i][0] = a * c - b * d;
-            context->spectrum_work[i][1] = b * c + a * d;
+    fftwf_execute(context->forward_plan);
+    #pragma omp parallel for schedule(static) if(context->spectrum_length >= UCCD_OMP_MIN_LENGTH)
+    for (int scan = 0; scan < scan_count; scan++) {
+        fftwf_complex *plane = context->spectrum_work + scan * context->kernel_length;
+        for (int i = 0; i < context->kernel_length; i++) {
+            multiply_fft_bin(plane[i], plane[i], kernel_fft[i], conjugate_kernel);
         }
     }
     fftwf_execute(context->backward_plan);
@@ -593,8 +584,28 @@ int run_unidec_UCCD(int argc, char *argv[], Config config)
     float *mzext = NULL;
     float *zext = NULL;
     float *dataInt = NULL;
+    uint32_t *nonzero_indices = NULL;
+    int result = 1;
+    int iterations_completed = 0;
+    float *mzdat = NULL, *zdat = NULL;
+    int *active_scans = NULL;
+    int *zupind = NULL, *zloind = NULL, *mupind = NULL, *mloind = NULL, *nztab = NULL;
+    char *barr = NULL;
+    float *blur = NULL, *newblur = NULL, *oldblur = NULL, *ratio_values = NULL;
+    float *expanded_output = NULL;
+    UCCDFFTContext fft_context = {0};
+    fftwf_complex *kernel_fft = NULL;
+#ifdef UNIDEC_USE_MKL
+    int previous_mkl_threads = 0;
+    int mkl_threads_configured = 0;
+#endif
+#ifdef UNIDEC_USE_FFTW_THREADS
+    int fftw_threads_initialized = 0;
+#endif
+
     if (!read_sparse_UCCD(input_filename, size, &chromext, &mzext, &zext, &dataInt)) {
-        return 2;
+        result = 2;
+        goto cleanup_processing_UCCD;
     }
 
     const int scan_length = size[0] * size[1];
@@ -603,27 +614,21 @@ int run_unidec_UCCD(int argc, char *argv[], Config config)
     printf("Dimensions: %d chromatography by %d m/z by %d charge: %d total\n",
            output_size[2], size[0], size[1], output_lines);
 
-    uint32_t *nonzero_indices = NULL;
     const int nonzero_count = collect_nonzero_indices_UCCD(
         dataInt, output_lines, &nonzero_indices);
     if (nonzero_count <= 0) {
         fprintf(stderr, nonzero_count == 0 ? "UCCD input contains no signal\n" :
                                              "Error collecting UCCD sparse indexes\n");
-        fftwf_free(dataInt);
-        free(chromext); free(mzext); free(zext);
-        return 1;
+        goto cleanup_processing_UCCD;
     }
 
     const int batched_2d = config.chromsig == 0;
     int compacted_scans = 0;
-    int *active_scans = NULL;
     if (batched_2d) {
         char *active_flags = calloc((size_t)output_size[2], sizeof(char));
         if (active_flags == NULL) {
             fprintf(stderr, "Error allocating UCCD active-scan flags\n");
-            free(nonzero_indices); fftwf_free(dataInt);
-            free(chromext); free(mzext); free(zext);
-            return 1;
+            goto cleanup_processing_UCCD;
         }
         int active_count = 0;
         for (int i = 0; i < nonzero_count; i++) {
@@ -641,10 +646,9 @@ int run_unidec_UCCD(int argc, char *argv[], Config config)
                 (size_t)active_count * (size_t)scan_length * sizeof(float));
             if (active_scans == NULL || scan_map == NULL || compact_data == NULL) {
                 fprintf(stderr, "Error allocating compact UCCD scan arrays\n");
-                free(active_flags); free(active_scans); free(scan_map);
-                fftwf_free(compact_data); free(nonzero_indices); fftwf_free(dataInt);
-                free(chromext); free(mzext); free(zext);
-                return 1;
+                free(active_flags); free(scan_map);
+                fftwf_free(compact_data);
+                goto cleanup_processing_UCCD;
             }
             for (int scan = 0; scan < output_size[2]; scan++) { scan_map[scan] = -1; }
             int packed_scan = 0;
@@ -679,11 +683,11 @@ int run_unidec_UCCD(int argc, char *argv[], Config config)
     const int lines = scan_length * size[2];
 
     /* The mass/charge smoothing setup only needs one dense m/z-charge scan. */
-    float *mzdat = calloc((size_t)scan_length, sizeof(float));
-    float *zdat = calloc((size_t)scan_length, sizeof(float));
+    mzdat = calloc((size_t)scan_length, sizeof(float));
+    zdat = calloc((size_t)scan_length, sizeof(float));
     if (mzdat == NULL || zdat == NULL) {
         fprintf(stderr, "Error allocating UCCD coordinate grid\n");
-        return 1;
+        goto cleanup_processing_UCCD;
     }
     for (int mzindex = 0; mzindex < size[0]; mzindex++) {
         for (int zindex = 0; zindex < size[1]; zindex++) {
@@ -701,16 +705,16 @@ int run_unidec_UCCD(int argc, char *argv[], Config config)
 
     const float dmax = Max(dataInt, lines);
     const float betafactor = dmax > 1 ? dmax : 1;
-    int *zupind = calloc((size_t)scan_length, sizeof(int));
-    int *zloind = calloc((size_t)scan_length, sizeof(int));
-    int *mupind = calloc((size_t)scan_length, sizeof(int));
-    int *mloind = calloc((size_t)scan_length, sizeof(int));
-    int *nztab = calloc((size_t)size[1], sizeof(int));
-    char *barr = calloc((size_t)scan_length, sizeof(char));
+    zupind = calloc((size_t)scan_length, sizeof(int));
+    zloind = calloc((size_t)scan_length, sizeof(int));
+    mupind = calloc((size_t)scan_length, sizeof(int));
+    mloind = calloc((size_t)scan_length, sizeof(int));
+    nztab = calloc((size_t)size[1], sizeof(int));
+    barr = calloc((size_t)scan_length, sizeof(char));
     if (zupind == NULL || zloind == NULL || mupind == NULL || mloind == NULL ||
         nztab == NULL || barr == NULL) {
         fprintf(stderr, "Error allocating UCCD scan-processing arrays\n");
-        return 1;
+        goto cleanup_processing_UCCD;
     }
     int suppression_harmonic = config.suppression_harmonic;
     if (!setup_suppression_ztab(nztab, zext, size[1]) && suppression_harmonic > 0) {
@@ -742,40 +746,38 @@ int run_unidec_UCCD(int argc, char *argv[], Config config)
            explicit_thread_count ? " (requested)" : "");
 
 #ifdef UNIDEC_USE_MKL
-    const int previous_mkl_threads = mkl_set_num_threads_local(thread_count);
+    previous_mkl_threads = mkl_set_num_threads_local(thread_count);
+    mkl_threads_configured = 1;
 #endif
 #ifdef UNIDEC_USE_FFTW_THREADS
-    const int fftw_threads_initialized = fftwf_init_threads();
+    fftw_threads_initialized = fftwf_init_threads();
     if (!fftw_threads_initialized) {
         fprintf(stderr, "Error initializing threaded FFTW for UCCD\n");
-        return 1;
+        goto cleanup_processing_UCCD;
     }
     fftwf_plan_with_nthreads(thread_count);
 #endif
 
-    float *blur = fftwf_malloc((size_t)lines * sizeof(float));
-    float *newblur = fftwf_malloc((size_t)lines * sizeof(float));
-    float *oldblur = fftwf_malloc((size_t)lines * sizeof(float));
-    float *ratio_values = malloc((size_t)nonzero_count * sizeof(float));
+    blur = fftwf_malloc((size_t)lines * sizeof(float));
+    newblur = fftwf_malloc((size_t)lines * sizeof(float));
+    oldblur = fftwf_malloc((size_t)lines * sizeof(float));
+    ratio_values = malloc((size_t)nonzero_count * sizeof(float));
     /* Fit output is temporarily disabled.
     float *newblur2 = fftwf_malloc((size_t)lines * sizeof(float));
     */
     if (blur == NULL || newblur == NULL || oldblur == NULL || ratio_values == NULL) {
         fprintf(stderr, "Error allocating UCCD processing arrays\n");
-        return 1;
+        goto cleanup_processing_UCCD;
     }
 
-    UCCDFFTContext fft_context;
     if (!initialize_fft_UCCD(&fft_context, size, batched_2d)) {
-        destroy_fft_UCCD(&fft_context);
-        return 1;
+        goto cleanup_processing_UCCD;
     }
-    fftwf_complex *kernel_fft = fftwf_malloc(
+    kernel_fft = fftwf_malloc(
         (size_t)fft_context.kernel_length * sizeof(fftwf_complex));
     if (kernel_fft == NULL) {
         fprintf(stderr, "Error allocating UCCD kernel spectrum\n");
-        destroy_fft_UCCD(&fft_context);
-        return 1;
+        goto cleanup_processing_UCCD;
     }
 
     printf("Peak widths: chromatography %f scans, m/z %f, charge %f\n",
@@ -826,11 +828,11 @@ int run_unidec_UCCD(int argc, char *argv[], Config config)
                 float *const scratch = newblur + offset;
                 if (config.zsig != 0) {
                     blur_neighbors_in_place(blur + offset, scratch, zupind, zloind,
-                                            scan_length, config.zsig * dmax);
+                                            scan_length, config.zsig);
                 }
                 if (config.msig != 0) {
                     blur_neighbors_in_place(blur + offset, scratch, mupind, mloind,
-                                            scan_length, config.msig * dmax);
+                                            scan_length, config.msig);
                 }
             }
         }
@@ -875,8 +877,8 @@ int run_unidec_UCCD(int argc, char *argv[], Config config)
     }
     printf("Completed iterations\n");
 
-    int result = 0;
-    float *expanded_output = NULL;
+    iterations_completed = 1;
+    result = 0;
     /* Fit calculation and _uccd_fit.bin output are temporarily disabled.
     fftconvolve_precomputed_UCCD(newblur2, blur, kernel_fft,
                                 &fft_context, size[2]);
@@ -892,9 +894,11 @@ int run_unidec_UCCD(int argc, char *argv[], Config config)
     */
 
     if (config.rawflag == 0) {
-        make_kernel_fft_UCCD(kernel_fft, &fft_context, size, mzext, zext,
-                             config.chromsig, config.mzsig, 0,
-                             config.psfun, config.zpsfun);
+        if (config.csig != 0) {
+            make_kernel_fft_UCCD(kernel_fft, &fft_context, size, mzext, zext,
+                                 config.chromsig, config.mzsig, 0,
+                                 config.psfun, config.zpsfun);
+        }
         if (!normalize_kernel_fft_UCCD(kernel_fft, fft_context.kernel_length)) {
             result = 1;
             goto cleanup_processing_UCCD;
@@ -940,10 +944,10 @@ cleanup_processing_UCCD:
     */
     free(ratio_values);
 #ifdef UNIDEC_USE_FFTW_THREADS
-    fftwf_cleanup_threads();
+    if (fftw_threads_initialized) { fftwf_cleanup_threads(); }
 #endif
 #ifdef UNIDEC_USE_MKL
-    mkl_set_num_threads_local(previous_mkl_threads);
+    if (mkl_threads_configured) { mkl_set_num_threads_local(previous_mkl_threads); }
 #endif
 
     free(mzdat); free(zdat); fftwf_free(dataInt);
@@ -951,6 +955,6 @@ cleanup_processing_UCCD:
     free(zupind); free(zloind); free(mupind); free(mloind); free(nztab); free(barr);
     free(nonzero_indices); free(active_scans);
 
-    printf("Done in %ds!\n", (int)difftime(time(NULL), starttime));
+    if (iterations_completed) { printf("Done in %ds!\n", (int)difftime(time(NULL), starttime)); }
     return result;
 }

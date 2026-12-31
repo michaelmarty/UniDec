@@ -1,7 +1,7 @@
+import csv
 import os
 import multiprocessing
 import wx
-import numpy as np
 from unidec.metaunidec.meta_import_wizard import meta_data_importer, meta_import_wizard_grid, \
     meta_import_wizard_treectrl
 from unidec.modules.gui_elements.import_wizard import ImportWizardFrame
@@ -52,21 +52,14 @@ class ImportWizard(ImportWizardFrame):
 
     def on_conversion_wizard(self, evt=None):
         print("Launching Waters Converter Wizard")
-        app = wx.App(False)
-        frame = IW(None)
+        frame = IW(self)
         frame.Show()
-        app.MainLoop()
 
     def add_file(self, evt):
         # scan through selected folders
         for item in self.tree.GetSelections():
             file_path = self.my_tree.tree.GetItemData(item)
-            sel = self.rb.GetSelection()
-            if sel == 0:
-                exp_type = 'Time'
-            elif sel == 1:
-                exp_type = "Scans"
-
+            exp_type = self.mode_choices[self.rb.GetSelection()]
             output = meta_data_importer.parse_file(file_path, exp_type=exp_type, dir=self.exedir)
             print(output)
             if output is not None:
@@ -75,7 +68,6 @@ class ImportWizard(ImportWizardFrame):
     def auto(self, evt=None, file_path=None):
         if file_path is None:
             file_path = FileDialogs.save_file_dialog("Save File As", "*.hdf5")
-            filtered_lines = []
 
         if file_path is not None:
             cols, data = self.my_grid.get_data()
@@ -85,63 +77,35 @@ class ImportWizard(ImportWizardFrame):
         if file_path is None:
             file_path = FileDialogs.open_file_dialog("Open File", "*.csv")
 
-        if file_path is not None:
-            # read in the comma-delimited import file
-            f = open(file_path, 'r')
-            lines = f.readlines()
-            f.close()
-
-            type = lines[0].split(",")[1]
-            if type.lower() == "scans":
-                print("Type Scans:", type)
-                self.rb.SetSelection(1)
-                self.my_grid.EvtDriftType(1)
-            else:
-                print("Type Time:", type)
-                self.rb.SetSelection(0)
-                self.my_grid.EvtDriftType(0)
-
-            data = np.genfromtxt(file_path, delimiter=",", skip_header=2, dtype=str)
-            print("Data:", data)
-
-            self.my_grid.load_data(data)
+        if file_path is None:
+            return
+        with open(file_path, newline="", encoding="utf-8-sig") as stream:
+            reader = csv.reader(stream)
+            header = next(reader, [])
+            if len(header) < 2:
+                return
+            mode = int(header[1].strip().lower() == "scans")
+            self.rb.SetSelection(mode)
+            self.my_grid.EvtDriftType(mode)
+            next(reader, None)
+            self.my_grid.load_data(row for row in reader if row)
 
     def export_file(self, evt):
         """
         Export import file for later import
         """
         file_path = FileDialogs.save_file_dialog(message="Save Import CSV File", file_types="CSV (*.csv)|*.csv")
-        max_index = self.my_grid.next_free_row()
-        if file_path is not None and max_index > 0:
-
-            if file_path[-17:] != '_import.csv' and file_path[-4:] != '.csv':
-                file_path += '_import.csv'
-
-            cols, data = self.my_grid.get_data()
-
-            f = open(file_path, 'w')
-            # Write Type at the Top
-            if self.rb.GetSelection() == 0:
-                f.writelines('MetaUniDec Import Wizard,Time,\n')
-            elif self.rb.GetSelection() == 1:
-                f.writelines("MetaUniDec Import Wizard,Scans,\n")
-
-            # Write Column Values
-            tmp = ''
-            for c in cols:
-                tmp += '%s,' % cols[c]
-            f.writelines(tmp[:-1] + '\n')
-
-            # Write Data
-            for i, a in enumerate(data):
-                for j, l in enumerate(a):
-                    f.write(str(l) + ",")
-                f.write('\n')
-
-            # close the file
-            f.close()
-
-            return file_path
+        if file_path is None or self.my_grid.next_free_row() == 0:
+            return
+        if not file_path.lower().endswith(".csv"):
+            file_path += "_import.csv"
+        cols, data = self.my_grid.get_data()
+        with open(file_path, "w", newline="", encoding="utf-8") as stream:
+            writer = csv.writer(stream, lineterminator="\n")
+            writer.writerow(["MetaUniDec Import Wizard", self.mode_choices[self.rb.GetSelection()], ""])
+            writer.writerow(cols.values())
+            writer.writerows([*row, ""] for row in data)
+        return file_path
 
     def fill_text_box(self):
         self.desc.SetValue("First, select the directory. "

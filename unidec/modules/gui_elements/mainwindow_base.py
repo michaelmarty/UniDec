@@ -199,9 +199,7 @@ class MainwindowBase(wx.Frame):
         newwidth = self.plotpanel.GetSize()[0]
         halfwidth = int(newwidth/2.)
         for child in self.plotpanel.GetChildren():
-            if isinstance(child, wx.Window):
-                # child.SetSize((halfwidth, child.GetSize()[1]))
-                child.SetMinSize(wx.Size(halfwidth, -1))
+            child.SetMinSize(wx.Size(halfwidth, -1))
         # self.plotpanel.SetMinSize((newwidth, -1))
         self.plotpanel.Layout()
         # self.plotpanel.Refresh()
@@ -445,7 +443,7 @@ class MainwindowBase(wx.Frame):
             # plot.set_nticks(5)
             plot.subplot1.set_position(rect)
             if plot.cbar is not None:
-                plot.cbar.ax.set_position([r02 + cbarpad, self.rect[1], 1 - r02 - cbarpad, self.rect[3]])
+                plot.cbar.ax.set_position([r02 + cbarpad, rect[1], 1 - r02 - cbarpad, rect[3]])
             plot.repaint()
 
     def shrink_all_figures(self, figsize=None, rect=None):

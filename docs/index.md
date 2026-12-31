@@ -4,6 +4,7 @@ UniDec provides Python and native tools for deconvolving mass and ion-mobility m
 
 - **Install or run UniDec.** See the [project README](https://github.com/michaelmarty/UniDec/blob/master/readme.md) for installation, supported file types, GUI launch commands, and release information.
 - **Use UniDec from Python.** Start with the [Python API map](api/index.md) to choose an engine or session for your data.
+- **Export a PDF report.** See how to [save a conventional MS analysis as one PDF](guides/pdf-reports.md).
 - **Automate UniDec with an agent.** Follow the [UniDec MCP agent interface](guides/agent-interface.md).
 - **Explore the implementation.** Start with the [architecture overview](architecture/overview.md) or browse the [internal module reference](api/internals/index.md).
 
@@ -13,6 +14,8 @@ UniDec provides Python and native tools for deconvolving mass and ion-mobility m
 
 Agent interface <guides/agent-interface>
 Conventional MS from Python <guides/conventional-ms>
+Spectrum linearization <guides/linearization>
+Export a conventional MS PDF report <guides/pdf-reports>
 Ion mobility MS from Python <guides/im-ms>
 Charge detection MS from Python <guides/cd-ms>
 MetaUniDec collections from Python <guides/metaunidec>

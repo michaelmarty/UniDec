@@ -7,10 +7,9 @@ RUN apt-get update && apt-get install -y libfftw3-dev hdf5-tools libhdf5-serial-
 COPY . /opt/UniDec
 
 # Compile C
-WORKDIR /opt/UniDec/unidec/src/
-RUN /opt/UniDec/unidec/src/compilelinux.sh
-
 WORKDIR /opt/UniDec/
+RUN bash ./build_native.sh
+
 ENV PATH="$PATH:/opt/UniDec/unidec/bin"
 
 # Install UniDec and its external IsoDec, IsoGen, and importer dependencies.

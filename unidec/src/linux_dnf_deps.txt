@@ -1,10 +1,11 @@
-# To install, use: sudo dnf install --skip-unavailable $(cat ./linux_apt_dependencies.txt)
+# To install, use: sudo dnf install --skip-unavailable $(grep -v '^#' linux_dnf_deps.txt)
 # To Run GUI
 python3-wxpython4
 python3-tkinter
-# To build C code from source
+# To build the C code with build_native.sh
+gcc
 cmake
-fftw
+pkgconf-pkg-config
 fftw-devel
 hdf5-devel
 # To build with pyinstaller

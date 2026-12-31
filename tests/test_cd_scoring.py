@@ -7,6 +7,7 @@ import numpy as np
 
 from unidec.modules.CDEng import UniDecCD, cconv2D_preB, fft_fun
 from unidec.modules import peakstructure
+from tests._test_support import require_native
 
 
 class TestCDScoring(unittest.TestCase):
@@ -53,6 +54,39 @@ class TestCDScoring(unittest.TestCase):
             self.assertAlmostEqual(getattr(peak, name), 1, msg=name)
         self.assertAlmostEqual(eng.pks.uniscore, 1)
 
+    def test_individual_uniqueness_methods_require_fit_evidence(self):
+        eng = self.make_engine()
+        eng.fit2d = None
+        for method in (1, 2):
+            with self.subTest(method=method), self.assertRaisesRegex(ValueError, "Run CD deconvolution"):
+                eng.pks_uscore(uscore_method=method)
+
+    def test_dscore_rejects_bad_settings_and_skips_zero_height_aggregate(self):
+        eng = self.make_engine()
+        for window, power in ((0, 1), (np.nan, 1), (1, -1), (1, np.inf)):
+            with self.subTest(window=window, power=power), self.assertRaisesRegex(ValueError, "Scoring requires"):
+                eng.dscore(xfwhm=window, power=power)
+        eng.pks.peaks[0].height = 0
+        eng.dscore()
+        self.assertEqual(eng.pks.uniscore, 0)
+
+    def test_charge_stack_falls_back_to_nearest_mass_bin_outside_peak_window(self):
+        eng = self.make_engine()
+        peak = eng.pks.peaks[0]
+        peak.intervalFWHM = [7.75, 8.25]
+        keep = ~np.isin(eng.data.massdat[:, 0], [7, 8])
+        eng.data.massgrid = eng.data.massgrid.reshape(-1, len(eng.ztab))[keep].ravel()
+        eng.data.massdat = eng.data.massdat[keep]
+
+        eng.get_zstack()
+
+        np.testing.assert_array_equal(peak.zstack, [[9.], [0.5], [0.5]])
+
+    def test_signal_preservation_drops_signal_with_zero_target_without_inventing_signal(self):
+        eng = self.make_engine()
+        np.testing.assert_array_equal(eng._preserve_total_signal(np.ones((2, 3)), 0), np.zeros((2, 3)))
+        np.testing.assert_array_equal(eng._preserve_total_signal(np.zeros((2, 3)), 6), np.zeros((2, 3)))
+
     def test_uscore_method_dispatch_and_skip(self):
         eng = self.make_engine()
         self.assertEqual(eng.uscore_method, 1)
@@ -90,7 +124,9 @@ class TestCDScoring(unittest.TestCase):
                         source = np.zeros((41, 101))
                         source[20, 50] = 100
                         observed = np.maximum(cconv2D_preB(source, fft_fun(eng.kernel)), 0)
-                        output = (np.maximum(cconv2D_preB(source, fft_fun(eng.mkernel)), 0)
+                        mz_kernel = np.zeros_like(eng.kernel)
+                        mz_kernel[0] = eng.kernel.sum(axis=0)
+                        output = (np.maximum(cconv2D_preB(source, fft_fun(mz_kernel)), 0)
                                   if rawflag == 0 else source.copy())
                         output[output < 1e-12] = 0
                         if norm:
@@ -238,19 +274,6 @@ class TestCDScoring(unittest.TestCase):
         np.testing.assert_allclose(eng.kernel, full_kernel)
         self.assertEqual(eng.config.mzsig, 2)
 
-    def test_python_core_preserves_fit_on_measured_scale(self):
-        for norm in (0, 1):
-            with self.subTest(norm=norm):
-                eng = self.make_engine()
-                eng.config.datanorm = norm
-                eng.harray *= 7
-                observed = eng.harray.copy()
-                eng.make_kernel()
-                eng.decon_core()
-                np.testing.assert_allclose(eng.observed, observed)
-                np.testing.assert_allclose(eng.fit2d, observed, atol=1e-12)
-                self.assertAlmostEqual(eng.config.error, 1)
-
     def test_native_fit_import_preserves_charge_mz_order(self):
         eng = self.make_engine()
         eng.config.cdmsflag = 2
@@ -261,7 +284,7 @@ class TestCDScoring(unittest.TestCase):
             eng.config.fitdatfile = str(Path(directory, "fit.bin"))
             np.savetxt(eng.config.deconfile, observed.T.ravel() * 3)
             observed.T.astype(eng.config.dtype).tofile(eng.config.fitdatfile)
-            with patch.object(eng, "export_config"), patch("unidec.tools.unidec_call", return_value=0):
+            with patch.object(eng, "export_config"), patch("unidec.modules.run_binary.unidec_call", return_value=0):
                 eng.decon_external_call()
         self.assertEqual(eng.config.cdmsflag, 1)
         np.testing.assert_allclose(eng.observed, observed)
@@ -271,39 +294,130 @@ class TestCDScoring(unittest.TestCase):
         eng.dscore()
         self.assertAlmostEqual(eng.pks.uniscore, 1)
 
-    def test_packaged_native_and_python_identity_response_agree(self):
+    def native_engine(self, directory, charges=(1., 2.), **settings):
+        eng = self.make_engine(charges)
+        require_native(Path(eng.config.UniDecPath).is_file(), "Packaged UniDec executable is unavailable")
+        for name, value in settings.items():
+            setattr(eng.config, name, value)
+        eng.config.outfname = str(Path(directory, "native"))
+        eng.config.default_file_names()
+        return eng
+
+    def test_packaged_native_without_blur_returns_the_data(self):
         for norm in (0, 1):
             for rawflag in (0, 1):
                 with self.subTest(norm=norm, rawflag=rawflag), tempfile.TemporaryDirectory() as directory:
-                    eng = self.make_engine()
-                    if not Path(eng.config.UniDecPath).is_file():
-                        self.skipTest("Packaged UniDec executable is unavailable")
-                    eng.config.datanorm = norm
-                    eng.config.rawflag = rawflag
+                    eng = self.native_engine(directory, datanorm=norm, rawflag=rawflag)
                     eng.harray *= 7
                     observed = eng.harray.copy()
-                    eng.config.outfname = str(Path(directory, "native"))
-                    eng.config.default_file_names()
                     eng.decon_external_call()
-                    native_fit = eng.fit2d.copy()
+                    np.testing.assert_allclose(eng.fit2d, observed, atol=1e-5)
                     eng.dscore()
-                    native_score = eng.pks.uniscore
-                    eng.harray = observed
-                    eng.make_kernel()
-                    eng.decon_core()
-                    eng.dscore()
-                    np.testing.assert_allclose(eng.fit2d, native_fit, atol=1e-5)
-                    self.assertAlmostEqual(eng.pks.uniscore, native_score, places=5)
+                    self.assertAlmostEqual(eng.config.error, 1)
+                    self.assertAlmostEqual(eng.pks.uniscore, 1, places=5)
+
+    def test_packaged_native_recovers_a_blurred_impulse(self):
+        with tempfile.TemporaryDirectory() as directory:
+            eng = self.native_engine(directory, (1., 2., 3., 4., 5.), CDzbins=1, mzsig=1, zsig=1, numit=200)
+            eng.make_kernel()
+            source = np.zeros_like(eng.kernel)
+            source[2, 8] = 8
+            eng.harray = np.maximum(cconv2D_preB(source, fft_fun(eng.kernel)), 0)
+            observed = eng.harray.copy()
+            self.assertLess(observed.max(), 7)
+            eng.decon_external_call()
+            np.testing.assert_allclose(eng.harray, source, atol=.08)
+            np.testing.assert_allclose(eng.fit2d, observed, atol=.02)
+
+    @staticmethod
+    def smooth(eng, grid, beta_scale):
+        """The smoothing steps before each deconvolution step, written out from their definitions."""
+        config = eng.config
+        if config.beta > 0:
+            weights = np.exp(config.beta / beta_scale * grid) - 1  # zero intensity stays zero
+            grid = weights * grid.sum(axis=0) / np.where(weights.sum(axis=0) > 0, weights.sum(axis=0), 1)
+        if config.psig > 0:
+            grid = np.array([np.convolve(row, np.ones(2 * config.psig + 1), "same") for row in grid])
+            grid /= 2 * config.psig + 1
+        for floor, charge_step, mass_step in ((config.cdzsig, 1, 0), (config.msig, 0, config.molig)):
+            if floor == 0:
+                continue
+            stack = [grid, grid.copy(), grid.copy()]
+            for neighbor, sign in zip(stack[1:], (1, -1)):
+                for i, j in np.ndindex(grid.shape):
+                    row = i + sign * charge_step
+                    if 0 <= row < len(eng.ztab):
+                        mass = (eng.mz[j] - config.adductmass) * eng.ztab[i] + sign * mass_step
+                        column = round(mass / eng.ztab[row] + config.adductmass - eng.mz[0])
+                        if 0 <= column < len(eng.mz):
+                            neighbor[i, j] = grid[row, column]
+            if floor > 0:
+                grid = np.maximum(np.cbrt(np.prod(np.add(stack, floor), axis=0)) - floor, 0)
+            else:
+                grid = (stack[0] - floor * (stack[1] + stack[2])) / 3
+        return grid
+
+    def test_packaged_native_smoothing_matches_written_out_formulas(self):
+        """UniDecCD and UniChromCD follow the same formulas, whatever the largest intensity."""
+        settings = [dict(psig=1), dict(psig=2), dict(beta=5), dict(cdzsig=.1), dict(cdzsig=-.5),
+                    dict(msig=.1), dict(msig=-.5), dict(beta=2, psig=1, cdzsig=.1, msig=.1),
+                    dict(psig=1, psfun=2, psfunz=2)]
+        with tempfile.TemporaryDirectory() as directory:
+            for setting in settings:
+                for scale in (1, 20):
+                    for program in ("UniDecCD", "UniChromCD"):
+                        with self.subTest(program=program, scale=scale, **setting):
+                            # An adduct keeps neighbors off half bins, where rounding could go either way.
+                            eng = self.native_engine(directory, (1., 2., 3.), CDzbins=1, adductmass=.1, molig=2,
+                                                     mzsig=2, zsig=2, numit=3, **setting)
+                            # A floor in every charge shows that softmax does not force the weakest one to zero.
+                            eng.harray = (eng.harray + np.array([[.1], [.2], [.3]])) * scale
+                            observed = eng.harray.copy()
+                            eng.make_kernel()
+                            kernel = fft_fun(eng.kernel)
+                            # The correction step uses the reversed peak shape, which matters for lopsided peaks.
+                            reverse = fft_fun(np.roll(eng.kernel[::-1, ::-1], (1, 1), axis=(0, 1)))
+                            expected, plain = observed, observed
+                            for _ in range(3):
+                                smoothed = self.smooth(eng, expected, max(1, observed.max()))
+                                expected, plain = (
+                                    grid * cconv2D_preB(np.divide(observed, fit, out=np.zeros_like(fit), where=fit > 1e-9),
+                                                        reverse)
+                                    for grid, fit in ((g, cconv2D_preB(g, kernel)) for g in (smoothed, plain)))
+                            expected = expected * observed.sum() / expected.sum()
+                            if program == "UniDecCD":
+                                eng.decon_external_call()
+                                result = eng.harray
+                            else:
+                                result = eng.decon_external_call_all(observed[None].copy(), chromaxis=np.arange(1.))[0]
+                            np.testing.assert_allclose(result, expected, atol=1e-4 * scale)
+                            self.assertGreater(np.abs(result - plain).max(), .01 * scale)
+
+    def test_packaged_native_suppression_waits_for_its_starting_iteration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def run(**settings):
+                eng = self.make_engine((1., 2., 3.))
+                require_native(Path(eng.config.UniDecPath).is_file(), "Packaged UniDec executable is unavailable")
+                eng.config.CDzbins = 1
+                eng.config.mzsig = 2
+                eng.config.numit = 4
+                eng.harray += .1
+                for name, value in settings.items():
+                    setattr(eng.config, name, value)
+                eng.config.outfname = str(Path(directory, "native"))
+                eng.config.default_file_names()
+                eng.decon_external_call()
+                return eng.harray
+
+            control = run()
+            np.testing.assert_array_equal(run(suppression_topn=1, suppression_startit=3), control)
+            active = run(suppression_topn=1, suppression_startit=2)
+            self.assertGreater(np.abs(active - control).max(), .01)
 
     def test_packaged_native_nonzero_width_conserves_signal(self):
         with tempfile.TemporaryDirectory() as directory:
             eng = self.make_engine()
-            executable = Path(eng.config.UniDecPath)
-            if not executable.is_file():
-                self.skipTest("Packaged UniDec executable is unavailable")
-            native_source = Path(__file__).resolve().parents[1] / "unidec" / "src" / "UniDecCD_Main.c"
-            if native_source.stat().st_mtime > executable.stat().st_mtime:
-                self.skipTest("Packaged UniDec executable predates the native source change")
+            require_native(Path(eng.config.UniDecPath).is_file(), "Packaged UniDec executable is unavailable")
             eng.config.mzsig = 2
             eng.config.zsig = 1
             eng.config.rawflag = 0
@@ -329,8 +443,7 @@ class TestCDScoring(unittest.TestCase):
         """A one-scan UCCD stack is the same problem as one conventional CD call."""
         with tempfile.TemporaryDirectory() as directory:
             eng = self.make_engine()
-            if not Path(eng.config.UniDecPath).is_file():
-                self.skipTest("Packaged UniDec executable is unavailable")
+            require_native(Path(eng.config.UniDecPath).is_file(), "Packaged UniDec executable is unavailable")
             eng.config.CDzbins = 1
             eng.config.outfname = str(Path(directory, "singleton"))
             eng.config.default_file_names()
@@ -345,12 +458,37 @@ class TestCDScoring(unittest.TestCase):
             self.assertEqual(stacked.shape, (1,) + observed.shape)
             np.testing.assert_allclose(stacked[0], sequential, rtol=1e-6, atol=1e-6)
 
-    def test_full_python_workflow_scores_and_exports_after_transform(self):
+    def test_packaged_native_sparse_stack_matches_independent_planes(self):
+        """Batched time points stay independent, and empty ones stay empty in place."""
+        with tempfile.TemporaryDirectory() as directory:
+            eng = self.make_engine()
+            require_native(Path(eng.config.UniDecPath).is_file(), "Packaged UniDec executable is unavailable")
+            eng.config.CDzbins = 1
+            eng.config.mzsig = 2
+            eng.config.zsig = 1
+            eng.config.numit = 5
+            eng.config.chromsig = 0
+            eng.config.outfname = str(Path(directory, "sparse"))
+            eng.config.default_file_names()
+            stack = np.zeros((6,) + eng.harray.shape)
+            stack[1] = eng.harray * 7
+            stack[2, 0, 4] = 3
+            stack[4] = eng.harray[:, ::-1] * 2
+
+            stacked = eng.decon_external_call_all(stack.copy(), chromaxis=np.arange(6) * 0.5)
+            eng.export_config()
+            for index in (1, 2, 4):
+                with self.subTest(index=index):
+                    alone = eng.decon_external_call_sequential(stack[index].copy())
+                    if index != 2:  # A lone point has nothing to sharpen.
+                        self.assertFalse(np.allclose(alone, stack[index]))
+                    np.testing.assert_allclose(stacked[index], alone, rtol=1e-4, atol=1e-5)
+            np.testing.assert_array_equal(stacked[[0, 3, 5]], 0)
+
+    def test_packaged_native_workflow_scores_and_exports_after_transform(self):
         for rawflag in (0, 1):
             with self.subTest(rawflag=rawflag), tempfile.TemporaryDirectory() as directory:
-                eng = self.make_engine()
-                eng.exemode = False
-                eng.config.rawflag = rawflag
+                eng = self.native_engine(directory, rawflag=rawflag)
                 eng.config.masslb = 0
                 eng.config.massub = 40
                 eng.config.nativezlb = -1000
@@ -375,7 +513,7 @@ class TestCDScoring(unittest.TestCase):
         eng.dscore()
         with tempfile.TemporaryDirectory() as directory:
             eng.config.infname = str(Path(directory, "input.txt"))
-            with patch.object(eng, "export_config"), patch("unidec.tools.unidec_call", return_value=9):
+            with patch.object(eng, "export_config"), patch("unidec.modules.run_binary.unidec_call", return_value=9):
                 with self.assertRaisesRegex(RuntimeError, "exit code 9"):
                     eng.decon_external_call()
         self.assertIsNone(eng.fit2d)

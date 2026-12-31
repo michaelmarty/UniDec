@@ -9,7 +9,7 @@ import io
 from matplotlib.backends.backend_svg import FigureCanvasSVG
 # noinspection PyUnresolvedReferences
 import numpy as np
-from unidec.modules.plotting.ZoomCommon import *
+from unidec.modules.plotting.ZoomCommon import GetMaxes, set_clipping
 from matplotlib.patches import Rectangle
 
 rcParams['ps.useafm'] = True
@@ -241,7 +241,7 @@ class PlotBase(object):
                 self.xlabel = "Mass (Da)"
                 self.kda = False
                 self.kdnorm = 1.
-        except (TypeError, ValueError):
+        except (IndexError, TypeError, ValueError):
             self.xlabel = "Mass (Da)"
             self.kdnorm = 1.
             self.kda = False
@@ -325,13 +325,9 @@ class PlotBase(object):
         Remove text and lines previous placed in the self.text and self.lines containers
         :return: None
         """
-        if len(self.text) > 0:
-            for i in range(0, len(self.text)):
-                self.text[i].remove()
-                try:
-                    self.lines[i].remove()
-                except Exception:
-                    print(self.text[i])
+        for artist in self.text + self.lines:
+            if artist.axes is not None:
+                artist.remove()
         self.text = []
         self.lines = []
         self.repaint()

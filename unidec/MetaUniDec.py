@@ -1,4 +1,3 @@
-import atexit
 import wx.html
 import numpy as np
 import time
@@ -7,6 +6,7 @@ import os
 
 import unidec.tools as ud
 from unidec.modules import miscwindows
+from unidec.modules.hdf5_tools import needs_repacking, repack_hdf5
 from unidec.modules.isolated_packages import FileDialogs
 import multiprocessing
 from unidec.modules.unidec_presbase import UniDecPres
@@ -22,10 +22,29 @@ class MetaUniDecBase(UniDecPres):
     Class for MetaUniDec functions that might want to be shared with UniChrom
     """
 
+    opened_hdf5 = None  # The file to compact when it is closed.
+
     def __init__(self, *args, **kwargs):
         UniDecPres.__init__(self, *args, **kwargs)
         self.chrommode = False
-        atexit.register(self.repack_hdf5)
+
+    def start(self):
+        """Run the event loop, then compact the last file."""
+        super().start()
+        self.track_hdf5(None)
+
+    def track_hdf5(self, path):
+        """Record the open file and compact the one it replaces if much of it is unused."""
+        previous, self.opened_hdf5 = self.opened_hdf5, path
+        if previous is None or not os.path.isfile(previous):
+            return
+        if path is not None and os.path.realpath(path) == os.path.realpath(previous):
+            return
+        try:
+            if needs_repacking(previous):
+                print(f"Removed {repack_hdf5(previous) / 1e6:.1f} MB of unused space from {previous}")
+        except Exception as error:
+            print(f"Could not compact {previous}. {error}")
 
     def makeplot1(self, e=None):
         """
@@ -271,9 +290,8 @@ class MetaUniDecBase(UniDecPres):
         :return:
         """
         print("Ignoring:", indexes)
-        spectra = self.eng.data.get_spectra()
         for i in indexes:
-            spectra[i].ignore = 1
+            self.eng.data.spectra[i].ignore = 1
         self.on_replot()
 
     def on_isolate(self, indexes):
@@ -283,16 +301,10 @@ class MetaUniDecBase(UniDecPres):
         :return:
         """
         print("Isolating:", indexes)
-        spectra = self.eng.data.get_spectra()
-        for i, s in enumerate(spectra):
-            if np.any(np.array(indexes) == i):
-                s.ignore = 0
-            else:
-                s.ignore = 1
-        try:
+        for i, spectrum in enumerate(self.eng.data.spectra):
+            spectrum.ignore = int(i not in indexes)
+        if len(indexes):
             self.make_top(indexes[0])
-        except:
-            print("Failed to make top")
         self.on_replot(plotsums=False)
 
     def on_repopulate(self):
@@ -430,7 +442,9 @@ class MetaUniDecBase(UniDecPres):
         """
         self.export_config()
         self.on_dataprep_button()
-        self.on_unidec_button()
+        result = self.on_unidec_button()
+        if result not in (None, 0):
+            return result
         self.on_pick_peaks()
         pass
 
@@ -501,11 +515,10 @@ class MetaUniDecBase(UniDecPres):
         if show:
             result = dlg.ShowModal()
         else:
-            result = 0
+            result = wx.ID_OK
             dlg.on_match_all(0)
             dlg.on_close(0)
-        # TODO: Rewrite so p.match isn't overwritten somehow if cancel is selected
-        if not ud.isempty(self.eng.config.matchlist) and result == 0:
+        if not ud.isempty(self.eng.config.matchlist) and result == wx.ID_OK:
             if len(self.eng.config.matchlist[3]) == self.eng.pks.plen:
                 self.view.SetStatusText("Matching", number=5)
                 outdat = np.transpose(self.eng.config.matchlist)
@@ -677,10 +690,11 @@ class MetaUniDecBase(UniDecPres):
         if not self.ensure_full_outputs_for_visualization():
             return
 
-        self.eng.sum_masses()
         dlg = miscwindows.SingleInputDialog(self.view)
         dlg.initialize_interface(title="Set Compression", message="Number of x values to compress:", defaultvalue="10")
-        dlg.ShowModal()
+        if dlg.ShowModal() == wx.ID_CANCEL:
+            return
+        self.eng.sum_masses()
         try:
             compress = int(dlg.value)
             if compress > 1:
@@ -698,7 +712,9 @@ class MetaUniDecBase(UniDecPres):
             else:
                 igrid = s.massgrid
                 mdat = s.massdat[:, 0]
-            igrid /= np.amax(igrid)
+            peak = np.amax(igrid)
+            if peak != 0:
+                igrid = igrid / peak
             mgrid, zgrid = np.meshgrid(mdat, s.ztab, indexing='ij')
             if compress > 1:
                 igrid = np.reshape(igrid, mgrid.shape)
@@ -754,31 +770,31 @@ class MetaUniDecBase(UniDecPres):
         """
         self.eng.export_params(e)
 
-    def repack_hdf5(self, e=None):
-        if self.eng.config.hdf_file != 'default.hdf5':
-            new_path = self.eng.config.hdf_file.replace(".hdf5", "temp.hdf5")
-            print("Repacking 2:", new_path, self.eng.config.hdf_file, self.eng.config.h5repackfile)
-            call = "\"" + self.eng.config.h5repackfile + "\" \"" + self.eng.config.hdf_file + "\" \"" + new_path + "\""
-            out = ud.exe_call(call)
-            if 0 == out and os.path.isfile(new_path):
-                os.remove(self.eng.config.hdf_file)
-                os.rename(new_path, self.eng.config.hdf_file)
-
     def recursive_repack_hdf5(self, e=None):
+        """Compact every HDF5 file in a folder that the user chooses."""
         repack_dir = FileDialogs.open_dir_dialog(message="Select directory to repack")
-        if repack_dir:
-            for root, dirs, files in os.walk(repack_dir):
-                for name in files:
-                    if name.endswith('.hdf5'):
-                        name = os.path.join(root, name)
-                        print("Repacking: ", name)
-                        new_path = name.replace(".hdf5", "temp.hdf5")
-                        call = "\"" + self.eng.config.h5repackfile + "\" \"" + name + "\" \"" + new_path + "\""
-                        out = ud.exe_call(call)
-                        if 0 == out and os.path.isfile(new_path):
-                            os.remove(name)
-                            os.rename(new_path, name)
-            print("Done Repacking")
+        if not repack_dir:
+            return
+        repacked = compact = failed = 0
+        for root, dirs, files in os.walk(repack_dir):
+            for name in files:
+                if not name.endswith('.hdf5'):
+                    continue
+                path = os.path.join(root, name)
+                try:
+                    saved = repack_hdf5(path)
+                except Exception as error:
+                    failed += 1
+                    print(f"Could not compact {path}. {error}")
+                    continue
+                if saved:
+                    repacked += 1
+                    print(f"Removed {saved / 1e6:.1f} MB of unused space from {path}")
+                else:
+                    compact += 1
+        summary = f"Repacked: {repacked}. Already compact: {compact}. Failed: {failed}."
+        print(summary)
+        self.view.SetStatusText(summary, number=5)
 
     def on_undo(self, e=None):
         """
@@ -819,6 +835,8 @@ class UniDecApp(MetaUniDecBase):
     Presenter contains UniDec engine at self.eng and main GUI window at self.view
     """
 
+    dev_startup_name = "MetaUniDec"
+
     def __init__(self, *args, **kwargs):
         """
         Initialize App, Tested
@@ -829,24 +847,6 @@ class UniDecApp(MetaUniDecBase):
         MetaUniDecBase.__init__(self, *args, **kwargs)
         self.init(*args, **kwargs)
         self.chrommode = False
-        # self.on_open(0)
-        try:
-            if False:
-                # testdir = "C:\Data\Others\\unidec test data set"
-                # testfile = "test.hdf5"
-                testdir = "C:\\Data\\TestSpectra"
-                testfile = "JAW.hdf5"
-                testpath = os.path.join(testdir, testfile)
-
-                self.open_file(testpath)
-                # self.on_pick_peaks()
-
-                # self.on_match()
-                # self.on_autoformat()
-
-        except:
-            pass
-        # self.on_animate_annotated_mass()
 
     def init(self, *args, **kwargs):
         """
@@ -879,18 +879,20 @@ class UniDecApp(MetaUniDecBase):
         """
         print("Opening")
         dlg = wx.FileDialog(self.view, "Choose a data file in HDF5 format", '', "", "*.hdf5*")
-        if dlg.ShowModal() == wx.ID_OK:
-            self.view.SetStatusText("Opening", number=5)
-            filename = dlg.GetFilename()
-            print("Opening: ", filename)
-            if os.path.splitext(filename)[1] != ".hdf5":
-                print("Need HDF5 file")
-                return
-            dirname = dlg.GetDirectory()
-            self.eng.config.dirname = dirname
-            self.eng.config.hdf_file = os.path.join(dirname, filename)
-            self.open_file(self.eng.config.hdf_file)
-        dlg.Destroy()
+        try:
+            if dlg.ShowModal() == wx.ID_OK:
+                self.view.SetStatusText("Opening", number=5)
+                filename = dlg.GetFilename()
+                print("Opening: ", filename)
+                if os.path.splitext(filename)[1] != ".hdf5":
+                    print("Need HDF5 file")
+                    return
+                dirname = dlg.GetDirectory()
+                self.eng.config.dirname = dirname
+                self.eng.config.hdf_file = os.path.join(dirname, filename)
+                self.open_file(self.eng.config.hdf_file)
+        finally:
+            dlg.Destroy()
         pass
 
     def on_open_csv(self, e):
@@ -900,17 +902,19 @@ class UniDecApp(MetaUniDecBase):
         """
         print("Opening")
         dlg = wx.FileDialog(self.view, "Choose a sequence file in CSV format", '', "", "*.csv*")
-        if dlg.ShowModal() == wx.ID_OK:
-            self.view.SetStatusText("Opening", number=5)
-            filename = dlg.GetFilename()
-            print("Opening: ", filename)
-            if os.path.splitext(filename)[1] != ".csv":
-                print("Need CSV file")
-                return
-            dirname = dlg.GetDirectory()
-            path = os.path.join(dirname, filename)
-            self.open_csv(path)
-        dlg.Destroy()
+        try:
+            if dlg.ShowModal() == wx.ID_OK:
+                self.view.SetStatusText("Opening", number=5)
+                filename = dlg.GetFilename()
+                print("Opening: ", filename)
+                if os.path.splitext(filename)[1] != ".csv":
+                    print("Need CSV file")
+                    return
+                dirname = dlg.GetDirectory()
+                path = os.path.join(dirname, filename)
+                self.open_csv(path)
+        finally:
+            dlg.Destroy()
         pass
 
     def on_plate_viewer(self, e=None):
@@ -955,6 +959,7 @@ class UniDecApp(MetaUniDecBase):
 
         self.write_to_recent(self.eng.config.hdf_file)
         self.view.menu.update_recent()
+        self.track_hdf5(self.eng.config.hdf_file)
 
     def makeplot9(self, e=None):
         """
@@ -1008,7 +1013,9 @@ class UniDecApp(MetaUniDecBase):
             else:
                 mult = 1
 
-            for i, s in enumerate(self.eng.data.spectra[::mult]):
+            all_spectra = self.eng.data.spectra
+            for i in range(0, len(all_spectra), mult):
+                s = all_spectra[i]
                 if s.ignore == 0:
                     num += 1
                     ints.append(0.0000000001)
@@ -1032,7 +1039,8 @@ class UniDecApp(MetaUniDecBase):
             self.view.plot6.barplottop(list(range(0, num)), ints, labs, cols, "Species", "Intensity",
                                        "Peak Intensities", repaint=False)
             num = 0
-            for i, s in enumerate(self.eng.data.spectra[::mult]):
+            for i in range(0, len(all_spectra), mult):
+                s = all_spectra[i]
                 if s.ignore == 0:
                     num += 1
                     for p in self.eng.pks.peaks:
@@ -1127,7 +1135,6 @@ class UniDecApp(MetaUniDecBase):
         :param ypos: y position fed from event
         :return: None
         """
-        plot = True
         if xpos is not None and ypos is not None:
             # print "x=%.2f y=%.2f" % (xpos, ypos)
             # Determine the limits for local max determination
@@ -1153,11 +1160,12 @@ class UniDecApp(MetaUniDecBase):
                     self.view.plot1.x1, self.view.plot1.x2 = self.view.plot1.x2, self.view.plot1.x1
                 print("m/z values:", self.view.plot1.x1, self.view.plot1.x2)
                 # Solve for the mass and charges
-                mass, z1, z2 = ud.solve_for_mass(self.view.plot1.x1, self.view.plot1.x2)
+                mass, z1, z2 = ud.solve_for_mass(self.view.plot1.x1, self.view.plot1.x2,
+                                                 adductmass=self.eng.config.adductmass)
                 outstring = "Mass=%.2f z=%d, %d" % (mass, z1, z2)
                 print(outstring)
 
-                if np.all(np.abs(np.array(self.view.plot1.mlist) - mass) > window * z1 * 0.0) and plot:
+                if np.all(np.abs(np.array(self.view.plot1.mlist) - mass) > 0):
                     self.view.plot1.mlist.append(mass)
 
                     newcolor = 'ybgrcmk'[len(self.view.plot1.mlist) % 6]
@@ -1172,18 +1180,17 @@ class UniDecApp(MetaUniDecBase):
                     self.view.plot1.addtext(str(mass), np.amax(self.eng.data.data2[:, 0]) * 0.97,
                                             maxy - 0.05 * len(self.view.plot1.mlist) * maxy, vlines=False,
                                             color=newcolor)
-                elif plot:
+                else:
                     index = ud.nearestunsorted(np.array(self.view.plot1.mlist), mass)
                     newcolor = self.view.plot1.colors[index]
 
-                if plot:
-                    # Add the charge state assignments to the plot
-                    pad = 0.05 * np.amax(self.eng.data.data2[:, 1])
-                    y1 = ud.interp_val(self.eng.data.data2, self.view.plot1.x1) + pad
-                    y2 = ud.interp_val(self.eng.data.data2, self.view.plot1.x2) + pad
-                    self.view.plot1.addtext(str(int(z1)), self.view.plot1.x1, y1, color=newcolor)
-                    self.view.plot1.addtext(str(int(z2)), self.view.plot1.x2, y2, color=newcolor)
-                    # Remove the legend
+                # Add the charge state assignments to the plot
+                pad = 0.05 * np.amax(self.eng.data.data2[:, 1])
+                y1 = ud.interp_val(self.eng.data.data2, self.view.plot1.x1) + pad
+                y2 = ud.interp_val(self.eng.data.data2, self.view.plot1.x2) + pad
+                self.view.plot1.addtext(str(int(z1)), self.view.plot1.x1, y1, color=newcolor)
+                self.view.plot1.addtext(str(int(z2)), self.view.plot1.x2, y2, color=newcolor)
+                # Remove the legend
 
                 # Reset and write out values
                 self.view.SetStatusText(outstring, number=5)
@@ -1198,16 +1205,20 @@ class UniDecApp(MetaUniDecBase):
         """
         paths = FileDialogs.open_multiple_files_dialog(message="Choose ramp data files mzml or Thermo Raw format",
                                                        file_type="All Files|*.*| Thermo RAW files (*.RAW)|*.RAW|mzML files (*.mzML)|*.mzML")
-        print("Paths:", paths)
-        if paths is not None:
-            dlg = miscwindows.SingleInputDialog(self.view)
-            dlg.initialize_interface("Timestep", "Enter ramp timestep to compress in minutes:", defaultvalue=str(1.0))
-            dlg.ShowModal()
-            timestep = dlg.value
+        if paths:
+            timestep = 1.0
+            if not all(self.eng.should_import_dia_ptcr(path) for path in paths):
+                dlg = miscwindows.SingleInputDialog(self.view)
+                dlg.initialize_interface("Timestep", "Enter ramp timestep to compress in minutes:", defaultvalue=str(1.0))
+                if dlg.ShowModal() == wx.ID_CANCEL:
+                    return
+                timestep = dlg.value
+            print("Paths:", paths)
             self.eng.import_mzml(paths, timestep=timestep)
 
-            print("Opening Just Created File:", self.eng.outpath)
-            self.open_file(self.eng.outpath)
+            if self.eng.outpath:
+                print("Opening Just Created File:", self.eng.outpath)
+                self.open_file(self.eng.outpath)
 
     def on_import_mzml_scans(self, e):
         """
@@ -1217,15 +1228,19 @@ class UniDecApp(MetaUniDecBase):
         """
         paths = FileDialogs.open_multiple_files_dialog(message="Choose ramp data files mzml or Thermo Raw format",
                                                        file_type="All Files|*.*| Thermo RAW files (*.RAW)|*.RAW|mzML files (*.mzML)|*.mzML")
-        if paths is not None:
-            dlg = miscwindows.SingleInputDialog(self.view)
-            dlg.initialize_interface("Scan Step", "Enter number of scans to compress:", defaultvalue=str(1.0))
-            dlg.ShowModal()
-            scanstep = dlg.value
+        if paths:
+            scanstep = 1
+            if not all(self.eng.should_import_dia_ptcr(path) for path in paths):
+                dlg = miscwindows.SingleInputDialog(self.view)
+                dlg.initialize_interface("Scan Step", "Enter number of scans to compress:", defaultvalue=str(1.0))
+                if dlg.ShowModal() == wx.ID_CANCEL:
+                    return
+                scanstep = dlg.value
             self.eng.import_mzml(paths, scanstep=scanstep)
 
-            print("Opening Just Created File:", self.eng.outpath)
-            self.open_file(self.eng.outpath)
+            if self.eng.outpath:
+                print("Opening Just Created File:", self.eng.outpath)
+                self.open_file(self.eng.outpath)
 
     def on_import_multiple_times(self, e):
         """
@@ -1238,16 +1253,19 @@ class UniDecApp(MetaUniDecBase):
         if paths is not None:
             dlg = miscwindows.SingleInputDialog(self.view)
             dlg.initialize_interface("Time point", "Enter start time point:", defaultvalue=str(0.0))
-            dlg.ShowModal()
+            if dlg.ShowModal() == wx.ID_CANCEL:
+                return
             starttp = dlg.value
             dlg = miscwindows.SingleInputDialog(self.view)
             dlg.initialize_interface("Time point", "Enter end time point:", defaultvalue=str(1.0))
-            dlg.ShowModal()
+            if dlg.ShowModal() == wx.ID_CANCEL:
+                return
             endtp = dlg.value
 
             dlg = miscwindows.SingleInputDialog(self.view)
             dlg.initialize_interface("Name", "Enter name of final file (.hdf5 not required):", defaultvalue="")
-            dlg.ShowModal()
+            if dlg.ShowModal() == wx.ID_CANCEL:
+                return
             name = dlg.value
             # Dummy checks
             if float(endtp) < float(starttp) or float(endtp) < 0 or float(starttp) < 0:
@@ -1257,8 +1275,9 @@ class UniDecApp(MetaUniDecBase):
                 self.eng.import_mzml(paths, timestep=timestep, name=name, starttp=float(starttp),
                                      endtp=float(endtp))
 
-            print("Opening Just Created File:", self.eng.outpath)
-            self.open_file(self.eng.outpath)
+            if self.eng.outpath:
+                print("Opening Just Created File:", self.eng.outpath)
+                self.open_file(self.eng.outpath)
 
     def on_import_multiple_scans(self, e):
         paths = FileDialogs.open_multiple_files_dialog(message="Choose ramp data files mzml or Thermo Raw format",
@@ -1266,22 +1285,25 @@ class UniDecApp(MetaUniDecBase):
         if paths is not None:
             dlg = miscwindows.SingleInputDialog(self.view)
             dlg.initialize_interface("Scan Start", "Enter starting scan desired:", defaultvalue=str(1))
-            dlg.ShowModal()
+            if dlg.ShowModal() == wx.ID_CANCEL:
+                return
             startscan = dlg.value
             dlg = miscwindows.SingleInputDialog(self.view)
             dlg.initialize_interface("Scan End", "Enter ending scan desired:", defaultvalue=str(1))
-            dlg.ShowModal()
+            if dlg.ShowModal() == wx.ID_CANCEL:
+                return
             endscan = dlg.value
             dlg = miscwindows.SingleInputDialog(self.view)
-            dlg = miscwindows.SingleInputDialog(self.view)
             dlg.initialize_interface("Name", "Enter name of final file (.hdf5 not required):", defaultvalue="")
-            dlg.ShowModal()
+            if dlg.ShowModal() == wx.ID_CANCEL:
+                return
             name = dlg.value
             # + 1 including the endscan
             self.eng.import_mzml(paths, startscan=int(startscan), endscan=(int(endscan) + 1), name=name)
 
-            print("Opening Just Created File:", self.eng.outpath)
-            self.open_file(self.eng.outpath)
+            if self.eng.outpath:
+                print("Opening Just Created File:", self.eng.outpath)
+                self.open_file(self.eng.outpath)
 
     def on_wizard(self, e=None):
         from unidec.metaunidec.meta_import_wizard.meta_import_wizard import ImportWizard
@@ -1319,6 +1341,8 @@ class UniDecApp(MetaUniDecBase):
         """
         if self.eng.data.filename is None:
             self.on_new_file()
+            if self.eng.data.filename is None:
+                return
 
         try:
             wx.TheClipboard.Open()
@@ -1370,6 +1394,8 @@ class UniDecApp(MetaUniDecBase):
         """
         if self.eng.data.filename is None:
             self.on_new_file()
+            if self.eng.data.filename is None:
+                return
 
         paths = FileDialogs.open_multiple_files_dialog(message="Choose data files in txt or mzml format")
         if paths is not None:
@@ -1452,8 +1478,9 @@ class UniDecApp(MetaUniDecBase):
             self.view.SetStatusText("Batch Setting Config...", number=5)
             self.eng.batch_set_config(paths)
             self.view.SetStatusText("Batch Running...", number=5)
-            self.eng.batch_run_unidec(paths)
-            self.view.SetStatusText("Batch Run Done", number=5)
+            failed = self.eng.batch_run_unidec(paths)
+            status = f"Batch Run Failed ({failed} of {len(paths)} files)" if failed else "Batch Run Done"
+            self.view.SetStatusText(status, number=5)
 
     def on_batch_extract(self, e=None):
         """
@@ -1480,8 +1507,10 @@ class UniDecApp(MetaUniDecBase):
             self.view.SetStatusText("Batch Setting Config...", number=5)
             self.eng.batch_set_config(paths)
             self.view.SetStatusText("Batch Running and Extracting...", number=5)
-            self.eng.batch_run_unidec(paths)
-            self.view.SetStatusText("Batch Extract Done", number=5)
+            failed = self.eng.batch_run_unidec(paths)
+            status = (f"Batch Run and Extract Failed ({failed} of {len(paths)} files)"
+                      if failed else "Batch Extract Done")
+            self.view.SetStatusText(status, number=5)
 
     def on_getting_started(self, e=None):
         helpDlg = HelpDlg(1)
@@ -1574,22 +1603,24 @@ class UniDecApp(MetaUniDecBase):
     def on_imzml_to_hdf5(self, e=None):
         print("Opening")
         dlg = wx.FileDialog(self.view, "Choose a data file in imzML format", '', "", "*.imzml*")
-        if dlg.ShowModal() == wx.ID_OK:
-            filename = dlg.GetFilename()
-            print("Opening: ", filename)
-            if os.path.splitext(filename)[1].lower() != ".imzml":
-                print("Need imzml file")
-                return
-            dirname = dlg.GetDirectory()
-            infile = os.path.join(dirname, filename)
-            outfile = os.path.splitext(infile)[0]
-            outfile = outfile + ".hdf5"
-            self.eng.imzml_to_hdf5(infile, outfile)
-            try:
-                self.open_file(outfile)
-            except Exception as e:
-                print("Error opening file:", e)
-        dlg.Destroy()
+        try:
+            if dlg.ShowModal() == wx.ID_OK:
+                filename = dlg.GetFilename()
+                print("Opening: ", filename)
+                if os.path.splitext(filename)[1].lower() != ".imzml":
+                    print("Need imzml file")
+                    return
+                dirname = dlg.GetDirectory()
+                infile = os.path.join(dirname, filename)
+                outfile = os.path.splitext(infile)[0]
+                outfile = outfile + ".hdf5"
+                self.eng.imzml_to_hdf5(infile, outfile)
+                try:
+                    self.open_file(outfile)
+                except Exception as e:
+                    print("Error opening file:", e)
+        finally:
+            dlg.Destroy()
 
     def make_image_plot(self, e=None):
         peak_index = e.id

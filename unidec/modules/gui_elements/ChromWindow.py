@@ -13,14 +13,11 @@ from unidec.modules.plotting import PlottingWindow
 
 class ChromWindow(mainwindow_base.MainwindowBase):
     def __init__(self, parent, title, config=None, iconfile=None, *args, **kwargs):
+        if config is None:
+            config = parent.eng.config
         mainwindow_base.MainwindowBase.__init__(self, parent, title, config, iconfile)
         # wx.Frame.__init__(self, None, title=title)  # ,size=(200,-1))
         self.meta = True
-        self.pres = parent
-        if config is None:
-            self.config = self.pres.eng.config
-        else:
-            self.config = config
         self.icon_path = self.config.iconfile
 
         self.datachoices = {0: "Raw Data", 1: "Processed Data", 2: "Zero Charge Mass Spectrum"}

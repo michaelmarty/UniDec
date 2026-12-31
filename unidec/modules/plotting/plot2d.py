@@ -65,12 +65,12 @@ class Plot2dBase(PlotBase):
         if config is not None:
             speedplot = config.discreteplot
             publicationmode = config.publicationmode
-            avgpeakmasses = config.idconfig.avgpeakmasses
+            intscale = config.intscale
             self.cmap = config.cmap
         else:
-            avgpeakmasses = 0
             speedplot = 0
             publicationmode = 0
+            intscale = "Linear"
             self.cmap = u"jet"
 
         if discrete is not None:
@@ -79,8 +79,11 @@ class Plot2dBase(PlotBase):
         self.set_tickcolor()
 
         # If data is coming in as 1D list in dat, reshape it
+        triples = False
         if xvals is None or yvals is None or zgrid is None:
+            dat = np.asarray(dat)
             if np.shape(dat)[1] == 3:
+                triples = True
                 zgrid = dat[:, 2]
                 xvals = np.unique(dat[:, 0])
                 yvals = np.unique(dat[:, 1])
@@ -91,26 +94,16 @@ class Plot2dBase(PlotBase):
         xlen = len(xvals)
         ylen = len(yvals)
 
-        try:
-            if order is None and xlen > 2 and ylen > 2:
-                if np.all(dat[:2, 0] == xvals[:2]):
-                    order = "F"
-                elif np.all(dat[:2, 1] == yvals[:2]):
-                    order = "C"
-                else:
-                    order = "C"
-            else:
-                order = "C"
-        except:
-            order = "C"
+        if order is None:
+            order = "F" if triples and xlen > 2 and ylen > 2 and np.all(dat[:2, 0] == xvals[:2]) else "C"
 
         newgrid = np.reshape(zgrid, (xlen, ylen), order=order)
         if order == "F":
             newgrid = newgrid[:, ::-1]
 
-        if config.intscale == "Square Root":
+        if intscale == "Square Root":
             newgrid = np.sqrt(newgrid)
-        elif config.intscale == "Logarithmic":
+        elif intscale == "Logarithmic":
             newgrid = ud.fake_log(newgrid)
 
         # Save Data
@@ -118,7 +111,7 @@ class Plot2dBase(PlotBase):
             X2, Y2 = np.meshgrid(xvals, yvals, indexing="ij")
             X2 = np.ravel(X2)
             Y2 = np.ravel(Y2)
-            Z2 = np.ravel(newgrid.transpose())
+            Z2 = np.ravel(newgrid)
             dat = np.transpose([X2, Y2, Z2])
         self.data = dat
 
@@ -194,8 +187,6 @@ class Plot2dBase(PlotBase):
         if publicationmode == 0:
             self.subplot1.set_title(title)
         # Set colorbar
-        if avgpeakmasses == 0:
-            pass
         if normflag == 1:
             self.cbar = self.figure.colorbar(cax, ax=None, use_gridspec=True,
                                              ticks=[0, np.amax(newgrid) / 2, np.amax(newgrid)])
@@ -256,7 +247,7 @@ class Plot2dBase(PlotBase):
                                            color=col, alpha=alpha * weight, linewidth=0.0)
         self.subplot1.axis([x1, x2, y1, y2])
         self.nativez.append([offset, col])
-        self.repaint(setupzoom=True)
+        self.repaint(setupzoom=False)
 
     def hist2d(self, xvals, yvals, bins, config=None, xlab='m/z (Th)', ylab="Charge",
                title='', repaint=True, nticks=None, test_kda=False):

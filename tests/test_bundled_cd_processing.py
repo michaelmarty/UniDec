@@ -7,7 +7,7 @@ import numpy as np
 from UniDecImporter.ImporterFactory import ImporterFactory
 from unidec.modules.CDEng import UniDecCD
 
-from tests._test_support import copy_unidec_example
+from tests._test_support import copy_unidec_example, require_native
 
 
 class TestBundledCDProcessing(unittest.TestCase):
@@ -55,14 +55,24 @@ class TestBundledCDProcessing(unittest.TestCase):
             config_dir.mkdir()
             copy_unidec_example(config_dir, "CDMS", "BgalGroEL_unidecfiles", "BgalGroEL_conf.dat")
             engine = UniDecCD()
-            if not Path(engine.config.UniDecPath).is_file():
-                self.skipTest("Packaged UniDec executable is unavailable")
+            require_native(Path(engine.config.UniDecPath).is_file(),
+                           "Packaged UniDec executable is unavailable")
             try:
                 engine.open_file(str(data_path), refresh=True)
+                raw_mass = ((engine.darray[:, 0] - engine.config.adductmass)
+                            * engine.darray[:, 1] / engine.config.CDslope)
                 engine.run_deconvolution()
                 engine.pick_peaks(calc_dscore=False)
                 engine.dscore()
                 self.assertGreater(len(engine.pks.peaks), 0)
+                masses = np.array([peak.mass for peak in engine.pks.peaks])
+                # This example's calibration reads below the 466 kDa Bgal reference.
+                for lower, upper in ((420000, 510000), (700000, 900000)):
+                    expected = np.median(raw_mass[(raw_mass > lower) & (raw_mass < upper)])
+                    picked = masses[(masses > lower) & (masses < upper)]
+                    self.assertGreater(len(picked), 0)
+                    for mass in picked:
+                        self.assertAlmostEqual(mass, expected, delta=expected * .01)
                 self.assertEqual(engine.observed.shape, engine.fit2d.shape)
                 self.assertGreater(engine.pks.uniscore, 0)
                 self.assertLessEqual(engine.pks.uniscore, 1)
@@ -126,8 +136,8 @@ class TestBundledCDProcessing(unittest.TestCase):
                 self.assertEqual(slope, 110750.0)
                 charge = original[:, 1] / slope
                 expected_mask = (
-                    (original[:, 0] > engine.config.minmz)
-                    & (original[:, 0] < engine.config.maxmz)
+                    (original[:, 0] >= engine.config.minmz)
+                    & (original[:, 0] <= engine.config.maxmz)
                     & (charge > engine.config.startz)
                     & (charge < engine.config.endz + 1)
                 )

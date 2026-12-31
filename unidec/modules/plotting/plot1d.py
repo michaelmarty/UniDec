@@ -54,39 +54,16 @@ class Plot1dBase(PlotBase):
         else:
             nticks = None
 
-        if test_kda:
-            self.kda_test(xvals)
-        else:
-            self.kdnorm = 1
+        self._set_mass_scale(xvals, test_kda)
 
         self.data = np.transpose([xvals, yvals])
 
-        pubflag = 0
-        if config is not None:
-            if config.publicationmode != 0:
-                pubflag = 1
-
-            if config.datanorm == 0 and not config.htmode and not self._axes_explicit:
-                self._axes = [0.2, 0.11, 0.75, 0.8]
+        if config is not None and config.datanorm == 0 and not config.htmode and not self._axes_explicit:
+            self._axes = [0.2, 0.11, 0.75, 0.8]
 
         self.subplot1 = self.figure.add_axes(self._axes)
         self.subplot1.plot(np.array(xvals) / self.kdnorm, yvals, color=color, label=label, marker=marker, **kwargs)
-        if pubflag == 0:
-            self.subplot1.set_ylabel(self.ylabel)
-            self.subplot1.set_title(title)
-        else:
-            self.subplot1.spines['top'].set_visible(False)
-            self.subplot1.spines['right'].set_visible(False)
-            self.subplot1.get_xaxis().tick_bottom()
-            self.subplot1.get_yaxis().tick_left()
-            self.subplot1.get_yaxis().set_tick_params(direction='out')
-            self.subplot1.get_xaxis().set_tick_params(direction='out')
-            if config.datanorm != 0:
-                self.subplot1.get_yaxis().set_ticks([0, np.amax(yvals) / 2, np.amax(yvals)])
-                self.subplot1.get_yaxis().set_ticklabels(["0", '%', "100"])
-            else:
-                self.subplot1.set_ylabel("Intensity")
-
+        self._format_intensity_axis(title, yvals, config, "Intensity")
 
         if nticks is not None:
             self.subplot1.xaxis.set_major_locator(MaxNLocator(nbins=nticks))
@@ -97,14 +74,39 @@ class Plot1dBase(PlotBase):
         self.subplot1.set_clip_on(True)
 
         if not nopaint:
+            has_data = np.size(xvals) > 0
             if zoomout:
-                self.repaint(setupzoom=True, resetzoom=True)
+                self.repaint(setupzoom=has_data, resetzoom=True)
             else:
-                self.repaint(setupzoom=True)
+                self.repaint(setupzoom=has_data)
         self.flag = True
         self.mlist = []
         self.x1, self.x2 = None, None
         self.colors = []
+
+    def _set_mass_scale(self, xvals, test_kda):
+        if test_kda and np.size(xvals):
+            self.kda_test(np.atleast_1d(xvals))
+        else:
+            self.kdnorm = 1
+            self.kda = False
+
+    def _format_intensity_axis(self, title, yvals, config, unnormalized_label):
+        if config is None or config.publicationmode == 0:
+            self.subplot1.set_ylabel(self.ylabel)
+            self.subplot1.set_title(title)
+            return
+
+        self.subplot1.spines["top"].set_visible(False)
+        self.subplot1.spines["right"].set_visible(False)
+        self.subplot1.get_xaxis().tick_bottom()
+        self.subplot1.get_yaxis().tick_left()
+        self.subplot1.tick_params(direction="out")
+        ymax = np.max(yvals, initial=0)
+        if config.datanorm != 0 and ymax > 0:
+            self.subplot1.set_yticks([0, ymax / 2, ymax], ["0", "%", "100"])
+        else:
+            self.subplot1.set_ylabel(unnormalized_label)
 
     def plotadd(self, xvals, yvals, colval="black", newlabel="", nopaint=True, **kwargs):
         """
@@ -128,6 +130,7 @@ class Plot1dBase(PlotBase):
         self.f1_ax4 = self.figure.add_subplot(spec1[1, 1])
 
         self.subplots = [self.f1_ax1, self.f1_ax2, self.f1_ax3, self.f1_ax4]
+        self.subplot1 = self.f1_ax1
 
         for subplots in self.subplots:
             subplots.plot(x, y)
@@ -139,6 +142,7 @@ class Plot1dBase(PlotBase):
             subplots.set_xlim(min(x), max(x))
             subplots.set_xlabel(self.format_axis_label("m/z"))
 
+        self.figure.tight_layout()
         self.axins1 = inset_axes(self.f1_ax1, width="40%", height="40%",
                                  bbox_to_anchor=(.65, .65, 1.0, 1.0),
                                  bbox_transform=self.f1_ax1.transAxes, loc=3)
@@ -161,10 +165,9 @@ class Plot1dBase(PlotBase):
             insetaxes.get_yaxis().set_ticks([0, 0.5 * max(b), max(b)])
             insetaxes.get_yaxis().set_ticklabels(["0", '%', "100"])
             insetaxes.set_ylim(min(b), max(b))
-            insetaxes.set_xlim(min(a), max(a))
+            insetaxes.set_xlim(min(a) / 1000, max(a) / 1000)
             insetaxes.set_xlabel("Mass (kDa)")
 
-        self.figure.tight_layout()
         self.groups = [1, 1, 2, 2, 3, 3, 4, 4]
         self.setup_zoom([self.f1_ax1, self.f1_ax2, self.f1_ax3, self.f1_ax4,
                          self.axins1, self.axins2, self.axins3, self.axins4], "box", groups=self.groups)
@@ -178,10 +181,7 @@ class Plot1dBase(PlotBase):
                                 bbox_to_anchor=(.65, .65, 1.0, 1.0),
                                 bbox_transform=self.subplot1.transAxes, loc=3)
 
-        mpl.rcParams['figure.dpi'] = 150
-        mpl.rcParams['lines.linewidth'] = 0.75
-
-        self.subplot1.plot(x, y)
+        self.subplot1.plot(x, y, linewidth=0.75)
         self.subplot1.get_yaxis().set_ticks([0, 0.5 * max(y), max(y)])
         self.subplot1.get_yaxis().set_ticklabels(["0", '%', "100"])
         self.subplot1.set_ylim(min(y), max(y))
@@ -190,12 +190,12 @@ class Plot1dBase(PlotBase):
         self.subplot1.spines['top'].set_visible(False)
         self.subplot1.spines['right'].set_visible(False)
 
-        self.axins.plot(a / 1000, b)
+        self.axins.plot(a / 1000, b, linewidth=0.75)
         self.axins.get_yaxis().set_ticks([0, 0.5 * max(b), max(b)])
         self.axins.get_yaxis().set_ticklabels(["0", '%', "100"])
         self.axins.set_ylim(min(b), max(b))
         self.axins.set_xlim(min(a) / 1000, max(a) / 1000)
-        self.axins.set_xlabel("Mass (KDa)")
+        self.axins.set_xlabel("Mass (kDa)")
         self.axins.spines['top'].set_visible(False)
         self.axins.spines['right'].set_visible(False)
 
@@ -236,35 +236,23 @@ class Plot1dBase(PlotBase):
         """
         self.clear_plot("nopaint")
         self.subplot1 = self.figure.add_axes(self._axes)
+        self.data = None
 
-        ymax = 0
-        xmax = 0
-        for i in range(0, len(xarray)):
-            if labels is not None:
-                label = "KD" + str(labels[i])
-            else:
-                label = ""
-
-            xvals = xarray[i]
-            n, bins, patches = self.subplot1.hist(xvals, label=label, histtype="stepfilled", alpha=0.4, density=1)
-            if len(bins) == len(n) + 1:
-                bins1 = bins[:-1]
-                bins2 = bins[1:]
-                bins = (bins1 + bins2) / 2
-            self.data = np.transpose([bins, n])
-            ytempmax = np.amax(n)
-            xtempmax = np.amax(bins)
-            if ytempmax > ymax:
-                ymax = ytempmax
-            if xtempmax > xmax:
-                xmax = xtempmax
+        for i, xvals in enumerate(xarray):
+            if len(xvals) == 0:
+                continue
+            label = "KD" + str(labels[i]) if labels is not None else ""
+            n, bins, _ = self.subplot1.hist(xvals, label=label, histtype="stepfilled", alpha=0.4, density=True)
+            self.data = np.column_stack(((bins[:-1] + bins[1:]) / 2, n))
 
         self.subplot1.set_xlabel(self.format_axis_label(xlab))
         self.subplot1.set_ylabel(ylab)
         self.subplot1.set_title(title)
 
-        self.add_legend(location=2)
-        self.setup_zoom([self.subplot1], 'box')
+        if self.subplot1.get_legend_handles_labels()[0]:
+            self.add_legend(location=2)
+        if self.data is not None:
+            self.setup_zoom([self.subplot1], 'box')
         self.repaint()
 
     def barplottop(self, xarr, yarr, peakval, colortab, xlabel="", ylabel="", title="", zoom="box", repaint=True):
@@ -295,12 +283,12 @@ class Plot1dBase(PlotBase):
         self.subplot1.spines['top'].set_visible(False)
         self.subplot1.spines['right'].set_visible(False)
         self.subplot1.set_clip_on(False)
-        self.setup_zoom([self.subplot1], self.zoomtype)
+        if np.size(xarr):
+            self.setup_zoom([self.subplot1], self.zoomtype)
         self.flag = True
         if repaint:
             self.repaint()
 
-    # TODO make the axes work for negative and positive bars
     def barplottoperrors(self, xarr, yarr, peakval, colortab, xlabel="", ylabel="", title="", zoom="box", repaint=True,
                          xerr=0, yerr=0):
         """
@@ -329,38 +317,14 @@ class Plot1dBase(PlotBase):
         self.subplot1.set_xlabel(self.format_axis_label(xlabel))
         self.subplot1.set_ylabel(ylabel)
         self.subplot1.set_title(title)
-        # Adjust axes for error bars
-        # Negative bars
-
-        if np.amin(np.asarray(yarr)) < 0 and np.amax(np.asarray(yarr)) <= 0:
-            minindex = 0
-            for x in range(len(yarr)):
-                if yarr[x] - yerr[x] < yarr[minindex] - yerr[minindex]:
-                    minindex = x
-            left = yarr[minindex] - yerr[minindex]
-            right = np.amax(np.asarray(yarr))
-        # Positive bars
-        elif np.amax(np.asarray(yarr)) > 0 and np.amin(np.asarray(yarr)) >= 0:
-            maxindex = 0
-            for x in range(len(yarr)):
-                if yarr[x] + yerr[x] > yarr[maxindex] + yerr[maxindex]:
-                    maxindex = x
-            left = np.amin(np.asarray(yarr))
-            right = yarr[maxindex] + yerr[maxindex]
-        # Negative and positive bars
-        else:
-            maxindex = 0
-            minindex = 0
-            for x in range(len(yarr)):
-                if yarr[x] + yerr[x] > yarr[maxindex] + yerr[maxindex]:
-                    maxindex = x
-                if yarr[x] - yerr[x] < yarr[minindex] - yerr[minindex]:
-                    minindex = x
-            left = yarr[minindex] - yerr[minindex]
-            right = yarr[maxindex] + yerr[maxindex]
-        self.setup_zoom([self.subplot1], self.zoomtype)
+        heights = np.atleast_1d(yarr)
+        lower_errors, upper_errors = np.broadcast_to(0 if yerr is None else yerr, (2, len(heights)))
+        lower = np.min(heights - lower_errors, initial=0)
+        upper = np.max(heights + upper_errors, initial=0)
         self.flag = True
-        self.subplot1.set_ylim(left, right)
+        if lower < upper:
+            self.setup_zoom([self.subplot1], self.zoomtype)
+            self.subplot1.set_ylim(lower, upper)
         self.subplot1.spines['top'].set_visible(False)
         self.subplot1.spines['right'].set_visible(False)
         self.subplot1.set_clip_on(False)
@@ -383,14 +347,8 @@ class Plot1dBase(PlotBase):
         else:
             nticks = None
 
-        if test_kda:
-            self.kda_test(xvals)
-            xvals = xvals / self.kdnorm
-
-        pubflag = 0
-        if config is not None:
-            if config.publicationmode != 0:
-                pubflag = 1
+        self._set_mass_scale(xvals, test_kda)
+        xvals = np.asarray(xvals) / self.kdnorm
 
         self.subplot1 = self.figure.add_axes(self._axes)
 
@@ -404,22 +362,7 @@ class Plot1dBase(PlotBase):
         # print(max, np.amax(t))
         self.subplot1.add_collection(lc)
 
-        if pubflag == 0:
-            self.subplot1.set_ylabel(self.ylabel)
-            self.subplot1.set_title(title)
-        else:
-
-            self.subplot1.spines['top'].set_visible(False)
-            self.subplot1.spines['right'].set_visible(False)
-            self.subplot1.get_xaxis().tick_bottom()
-            self.subplot1.get_yaxis().tick_left()
-            self.subplot1.get_yaxis().set_tick_params(direction='out')
-            self.subplot1.get_xaxis().set_tick_params(direction='out')
-            if config.datanorm != 0:
-                self.subplot1.get_yaxis().set_ticks([0, np.amax(yvals) / 2, np.amax(yvals)])
-                self.subplot1.get_yaxis().set_ticklabels(["0", '%', "100"])
-            else:
-                self.subplot1.set_ylabel("Relative Intensity")
+        self._format_intensity_axis(title, yvals, config, "Relative Intensity")
 
         if nticks is not None:
             self.subplot1.xaxis.set_major_locator(MaxNLocator(nbins=nticks))
@@ -442,8 +385,9 @@ class Plot1dBase(PlotBase):
         self.cbar.set_ticklabels(ticks)
         self.cbar.set_label(clabel)
 
-        self.setup_zoom([self.subplot1], self.zoomtype,
-                        data_lims=[np.amin(xvals), np.amin(yvals), np.max(xvals), np.amax(yvals)])
+        if xvals.size:
+            limits = [np.min(xvals), np.min(yvals), np.max(xvals), np.max(yvals)]
+            self.setup_zoom([self.subplot1], self.zoomtype, data_lims=limits)
 
         if not nopaint:
             self.repaint(setupzoom=False)
@@ -478,7 +422,8 @@ class Plot1dBase(PlotBase):
         self.subplot1.spines['top'].set_visible(False)
         self.subplot1.spines['right'].set_visible(False)
         self.subplot1.set_clip_on(False)
-        self.setup_zoom([self.subplot1], self.zoomtype, pad=0.25)
+        if np.size(xarr):
+            self.setup_zoom([self.subplot1], self.zoomtype, pad=0.25)
         self.flag = True
         if repaint:
             self.repaint()
@@ -517,10 +462,11 @@ class Plot1dBase(PlotBase):
         self.subplot1.spines['top'].set_visible(False)
         self.subplot1.spines['right'].set_visible(False)
         #self.subplot1.set_clip_on(False)
-        self.setup_zoom([self.subplot1], self.zoomtype, pad=0.25)
+        if len(centroids):
+            self.setup_zoom([self.subplot1], self.zoomtype, pad=0.25)
         self.flag = True
         if repaint:
-            self.repaint(setupzoom=True)
+            self.repaint(setupzoom=bool(len(centroids)))
 
     def add_centroid(self, centroids, color=None, repaint=True):
         """
@@ -530,6 +476,8 @@ class Plot1dBase(PlotBase):
         :param repaint: Boolean, whether to repaint or not
         :return: None
         """
+        if len(centroids) == 0:
+            return
         xpairs = np.transpose([centroids[:, 0], centroids[:, 0]])
         ypairs = np.transpose([np.zeros(len(centroids)), centroids[:, 1]])
         xlist = []

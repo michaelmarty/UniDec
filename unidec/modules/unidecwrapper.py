@@ -6,8 +6,100 @@ import sys
 import platform
 import time
 
-from unidec.tools import start_at_iso
 from unidec.engine import UniDec
+
+
+def find_dll(targetfile, dir):
+    if dir is None:
+        return ""
+
+    for entry in os.scandir(dir):
+        if entry.is_file() and entry.name == targetfile:
+            # print("Found DLL within:", entry.path)
+            return entry.path
+
+        elif entry.is_dir():
+            result = find_dll(targetfile, entry.path)
+            if result:
+                return result
+
+    return ""
+
+
+def traverse_to_unidec(topname="UniDec3"):
+    lowertop = topname.lower()
+    # The parent directory can be whatever it wants, search for the concrete child.
+    win = False
+    # Keep the package-level search anchor used before these helpers moved.
+    curr_pos = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir, "tools.py"))
+    # print("Current path: ", curr_pos)
+    if "\\" in curr_pos:
+        win = True
+        truncated = curr_pos.split("\\")
+    else:
+        truncated = curr_pos.split(os.path.sep)
+
+    new_path = ""
+
+    if win:
+        new_path = truncated[0] + "\\"
+        for i in range(1, len(truncated)):
+            new_path = os.path.join(new_path, truncated[i])
+            currlow = truncated[i].lower()
+            # check for duplicate dbl zip
+            if i + 1 < len(truncated):
+                if truncated[i + 1] != topname and currlow == lowertop:
+                    break
+    else:
+        if curr_pos.startswith("/"):
+            new_path = "/"
+        for i in range(len(truncated)):
+            new_path = os.path.join(new_path, truncated[i])
+            if i + 1 < len(truncated):
+                if truncated[i + 1] != topname and truncated[i] == topname:
+                    break
+
+    return new_path
+
+
+def start_at_iso(targetfile, guess=None):
+    result = ""
+    if guess is not None:
+        if os.path.isdir(guess):
+            result = find_dll(targetfile, guess)
+            if result:
+                return result
+
+    parent = traverse_to_unidec()
+    path = os.path.join(parent, "unidec", "IsoDec")
+    if not os.path.exists(path):
+        print("Path does not exist: ", path)
+        path = traverse_to_unidec("_internal")
+        if not os.path.exists(path):
+            print("Path does not exist: ", path)
+            path = traverse_to_unidec("unidec")
+            if not os.path.exists(path):
+                print("Path does not exist: ", path)
+                return result
+    if os.path.isdir(path):
+        for entry in os.scandir(path):
+            if entry.is_file() and entry.name == targetfile:
+                print("Found DLL within:", entry.path)
+                result = entry.path
+                return result
+    print("Dll not found in nested subdirectory, searching alphabetically from parent")
+    if os.path.isdir(parent):
+        for entry in os.scandir(parent):
+            if entry.is_dir():
+                result = find_dll(targetfile, entry.path)
+                if result:
+                    return result
+    print("Dll not found in parent. Searching in internal.")
+    parent = traverse_to_unidec("_internal")
+    if os.path.isdir(parent):
+        result = find_dll(targetfile, parent)
+    return result
+
 
 path_root = Path(__file__).parents[2]
 sys.path.append(str(path_root))

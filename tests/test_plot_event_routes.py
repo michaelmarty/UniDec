@@ -1,9 +1,6 @@
 """Exercise window-owned plot callbacks and native wx event routes."""
 
 from importlib.util import find_spec
-from pathlib import Path
-import subprocess
-import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -14,23 +11,6 @@ from tests._test_support import has_gui_display
 
 
 HAS_GUI = find_spec("wx") and has_gui_display()
-
-
-def load_tests(loader, tests, pattern):
-    # Keep this suite's wx.App separate from the apps created by other GUI suites.
-    return unittest.TestSuite([unittest.FunctionTestCase(run_plot_event_tests)])
-
-
-def run_plot_event_tests():
-    if not HAS_GUI:
-        raise unittest.SkipTest("wxPython requires a graphical display")
-    result = subprocess.run(
-        [sys.executable, "-m", "unittest", "-q", "-b", "-f", "tests.test_plot_event_routes.TestPlotEventRoutes"],
-        cwd=Path(__file__).resolve().parents[1], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, errors="replace", timeout=180,
-    )
-    if result.returncode:
-        raise AssertionError(result.stdout)
 
 
 @unittest.skipUnless(HAS_GUI, "wxPython requires a graphical display")
@@ -65,8 +45,7 @@ class TestPlotEventRoutes(unittest.TestCase):
         with patch.object(self.wx, "App", return_value=self.app):
             UniDecPres.__init__(presenter, ignore_args=True)
         with patch.multiple(presenter, read_recent=Mock(return_value=[]), cleanup_recent_file=Mock(),
-                            on_load_default=Mock()), patch.dict("os.environ", {"UNIDEC_GUI_BRIDGE_FILE": ""}), \
-                patch("platform.node", return_value="unidec-test"):
+                            on_load_default=Mock()), patch.dict("os.environ", {"UNIDEC_GUI_BRIDGE_FILE": ""}):
             presenter.init(ignore_args=True)
         self.addCleanup(self.destroy_presenter, presenter)
         return presenter
@@ -94,10 +73,14 @@ class TestPlotEventRoutes(unittest.TestCase):
 
     def test_plot_routes_for_each_presenter_and_layout(self):
         for presenter_type in (self.ms, self.im, self.cd, self.chrom, self.chrom_cd, self.meta):
+            presenter = None
             for width, tabbed in ((960, 1), (1920, 0)):
                 with self.subTest(presenter=presenter_type.__module__, width=width), \
                         patch.object(self.wx, "GetDisplaySize", return_value=self.wx.Size(width, 800)):
-                    presenter = self.make_presenter(presenter_type)
+                    if presenter is None:
+                        presenter = self.make_presenter(presenter_type)
+                    elif presenter_type is not self.chrom:
+                        presenter.view.set_plot_layout(tabbed)
                     view = presenter.view
                     if presenter_type is not self.chrom:
                         self.assertEqual(view.tabbed, tabbed)
@@ -122,7 +105,6 @@ class TestPlotEventRoutes(unittest.TestCase):
                         plot.on_newxy(1, 2)
                         self.assertEqual(status.GetStatusText(6), text)
                         status.SetStatusText("", 6)
-                    self.destroy_presenter(presenter)
 
     def test_cursor_from_all_zoom_modes_reaches_status_bars(self):
         from unidec.DataCollector import DataCollector
@@ -231,7 +213,7 @@ class TestPlotEventRoutes(unittest.TestCase):
                 plot.zoom.press(event)
                 plot.zoom.release(event)
                 control = True
-            solve.assert_called_once_with(100., 120.)
+            solve.assert_called_once_with(100., 120., adductmass=meta.eng.config.adductmass)
             self.assertEqual(plot.mlist, [600.])
             self.assertIsNone(plot.x1)
             self.assertIsNone(plot.x2)
@@ -340,32 +322,22 @@ class TestPlotEventRoutes(unittest.TestCase):
             self.assertIs(presenter.eng.sarray, sarray)
             self.assertIs(presenter.add_eic.call_args.kwargs["sarray"], sarray)
 
-    def test_cursor_updates_stay_local_before_and_after_another_window_exits(self):
-        first = self.make_presenter(self.ms).view
-        second = self.make_presenter(self.ms).view
-        self.frame.Show()
-        second.SetStatusText("", 6)
-        first.plot1.on_newxy(1, 2)
-        self.assertEqual(first.GetStatusBar().GetStatusText(6), "x=1.00 y=2.00")
-        self.assertEqual(second.GetStatusBar().GetStatusText(6), "")
-        second.plot2.on_newxy(5, 6)
-        self.assertEqual(second.GetStatusBar().GetStatusText(6), "x=5.00 y=6.00")
-        self.assertEqual(first.GetStatusBar().GetStatusText(6), "x=1.00 y=2.00")
-        standalone_plot, _ = self.make_plot()
-        standalone_plot.on_newxy(7, 8)
-        self.assertEqual(first.GetStatusBar().GetStatusText(6), "x=1.00 y=2.00")
-        self.assertEqual(second.GetStatusBar().GetStatusText(6), "x=5.00 y=6.00")
-
-        first.on_exit()
-        self.app.Yield()
-        self.assertFalse(first)
-        second.plot1.on_newxy(3, 4)
-        self.assertEqual(second.GetStatusBar().GetStatusText(6), "x=3.00 y=4.00")
-
     def test_click_actions_stay_local_and_survive_other_window_exit(self):
         first = self.make_presenter(self.ms)
         second = self.make_presenter(self.ms)
         self.frame.Show()
+        second.view.SetStatusText("", 6)
+        first.view.plot1.on_newxy(1, 2)
+        self.assertEqual(first.view.GetStatusBar().GetStatusText(6), "x=1.00 y=2.00")
+        self.assertEqual(second.view.GetStatusBar().GetStatusText(6), "")
+        second.view.plot2.on_newxy(5, 6)
+        self.assertEqual(second.view.GetStatusBar().GetStatusText(6), "x=5.00 y=6.00")
+        self.assertEqual(first.view.GetStatusBar().GetStatusText(6), "x=1.00 y=2.00")
+        standalone_plot, _ = self.make_plot()
+        standalone_plot.on_newxy(7, 8)
+        self.assertEqual(first.view.GetStatusBar().GetStatusText(6), "x=1.00 y=2.00")
+        self.assertEqual(second.view.GetStatusBar().GetStatusText(6), "x=5.00 y=6.00")
+
         for presenter, limits in ((first, (10, 20)), (second, (30, 40))):
             plot = presenter.view.plot1
             plot.subplot1 = plot.figure.add_subplot()
@@ -397,6 +369,8 @@ class TestPlotEventRoutes(unittest.TestCase):
             first.view.on_exit()
             self.app.Yield()
             self.assertFalse(first.view)
+            second.view.plot1.on_newxy(3, 4)
+            self.assertEqual(second.view.GetStatusBar().GetStatusText(6), "x=3.00 y=4.00")
             self.assertIsNone(closed_plot.mzlimits_callback)
             key.return_value = False
             self.right_click(second.view.plot1)
@@ -408,3 +382,62 @@ class TestPlotEventRoutes(unittest.TestCase):
             self.assertEqual(second.on_dataprep_button.call_count, 2)
             self.assertEqual(second.eng.autointegrate.call_count, 2)
             np.testing.assert_array_equal(second.eng.data.data2[:, 1], [1, 0, 3])
+
+    def test_callbacks_and_event_payloads_are_owned_by_the_window(self):
+        plot, _ = self.make_plot()
+        for name, handler in (("cursor_callback", plot.on_newxy), ("left_click_callback", plot.on_left_click)):
+            handler(1, 2)
+            callback = Mock()
+            setattr(plot, name, callback)
+            handler(1, 2)
+            callback.assert_called_once_with(1, 2)
+
+        scans, mz, swoop = Mock(), Mock(), Mock()
+        plot.Bind(plot.EVT_SCANS_SELECTED, scans)
+        plot.Bind(plot.EVT_MZLIMITS, mz)
+        plot.Bind(plot.EVT_SWOOP_DRAG, swoop)
+        plot.on_scans_selected(3, 6)
+        event = scans.call_args.args[0]
+        self.assertEqual((event.smin, event.smax, event.GetId()), (3, 6, plot.GetId()))
+        plot.on_right_click()
+        self.assertIsNone(scans.call_args.args[0].smin)
+        plot.on_swoop_drag([1, 2, 3, 4])
+        self.assertEqual(swoop.call_args.args[0].sarray, [1, 2, 3, 4])
+
+        plot.int = 1
+        plot.on_right_click()
+        plot.integrate_callback = Mock()
+        plot.on_right_click()
+        plot.integrate_callback.assert_called_once_with()
+        plot.int, plot.smash = 0, 1
+        plot.on_right_click(SimpleNamespace(dblclick=True))
+        plot.smash_callback = Mock()
+        plot.on_right_click(SimpleNamespace(dblclick=True))
+        plot.smash_callback.assert_called_once_with()
+        plot.on_right_click(SimpleNamespace(dblclick=False))
+        plot.mzlimits_callback = Mock()
+        plot.on_right_click(SimpleNamespace(dblclick=False))
+        plot.mzlimits_callback.assert_called_once_with()
+        self.assertEqual(mz.call_count, 2)
+        plot.smash = 2
+        plot.on_right_click()
+        self.assertIsInstance(mz.call_args.args[0], self.plotting.MZLimitsEvent)
+
+        plot._clear_callbacks_on_destroy(Mock(**{"GetEventObject.return_value": plot.canvas}))
+        self.assertIsNotNone(plot.cursor_callback)
+        plot.Destroy()
+        self.app.Yield()
+        for attr in ("cursor_callback", "left_click_callback", "smash_callback", "integrate_callback", "mzlimits_callback"):
+            self.assertIsNone(getattr(plot, attr))
+
+    def test_fixed_span_posts_scan_event_to_bound_handler(self):
+        plot, axes = self.make_plot()
+        axes.plot(range(5), range(5))
+        selection = Mock()
+        plot.Bind(plot.EVT_SCANS_SELECTED, selection)
+        plot.setup_zoom([axes], "fixed_span")
+        plot.zoom.press(SimpleNamespace(xdata=3, inaxes=axes, button=1))
+        plot.zoom.release(SimpleNamespace(xdata=1, inaxes=axes, button=1))
+        selection.assert_called_once()
+        event = selection.call_args.args[0]
+        self.assertEqual((event.smin, event.smax, event.GetId()), (1, 3, plot.GetId()))

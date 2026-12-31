@@ -50,7 +50,7 @@ datas.append((
 ))
 
 if system == "Windows":
-    for name in ("UniDec.exe", "CDCReader.exe", "h5repack.exe", "unideclib.dll"):
+    for name in ("UniDec.exe", "CDCReader.exe", "unideclib.dll"):
         binaries.append((str(bin_dir / name), "unidec/bin"))
     binaries += [
         (str(path), "unidec/bin")

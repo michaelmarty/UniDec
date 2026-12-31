@@ -1,6 +1,7 @@
 import os
 import ntpath
 import platform
+import shutil
 from copy import copy
 
 import h5py
@@ -302,7 +303,6 @@ class UniDecConfig(object):
         self.exampledatadir = ''
         self.presetdirCD = ''
         self.presetdir = ''
-        self.h5repackfile = ''
         self.recentfileCD = ''
         self.recentfile = ''
         self.masstablefile = ''
@@ -574,6 +574,8 @@ class UniDecConfig(object):
             lo, hi = (updates.get(key, getattr(self, key)) for key in (lower, upper))
             if lo in (None, "") or hi in (None, ""):
                 continue
+            if lower == "masslb":
+                lo, hi = abs(lo), abs(hi)
             allow_equal = lower == "startz" or (lower == "integratelb" and lo == hi == 0)
             if lo > hi or (lo == hi and not allow_equal):
                 for key in (lower, upper):
@@ -636,9 +638,6 @@ class UniDecConfig(object):
                     setattr(self, attr, np.array([]))
                 continue
             if not enabled and not managed:
-                continue
-            if not explicit and not os.path.isfile(path) and not enabled:
-                setattr(self, attr, np.array([]))
                 continue
             try:
                 if not path:
@@ -940,6 +939,12 @@ class UniDecConfig(object):
             severity = 1
             warning = "The Z cutoff percent parameter is out of range.\n Set to 0<= x < 1"
 
+        if (self.imflag == 0 and self.cdmsflag == 0 and self.netflag != 1
+                and not (self.filetype == 1 and 0 < self.chromsig < float("inf"))
+                and self.zzsig == 0 and self.msig == 0):
+            severity = 1
+            warning = "Charge and mass smoothing cannot both be zero. Set at least one to a nonzero value."
+
         if self.imflag == 1:
             if self.nativeccsub <= self.nativeccslb:
                 severity = 1
@@ -1106,33 +1111,47 @@ class UniDecConfig(object):
         self.CDcalmode = 0
         self.mzsig = 10
 
+    _missing_engine_reported = False
+
+    def _report_missing_engine(self, executable):
+        """Say once how to get the UniDec engine."""
+        if UniDecConfig._missing_engine_reported:
+            return
+        UniDecConfig._missing_engine_reported = True
+        fix = ("Reinstall UniDec" if self.system == "Windows" else
+               "Run build_native.sh in the UniDec source folder, or install a UniDec wheel")
+        print(f"The UniDec engine ({executable}) was not found. {fix}.")
+
     def initialize_system_paths(self):
         """Locate the UniDec executable and set the paths for bundled resources."""
         package_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         fallback_dir = os.path.dirname(package_dir)
         if self.system == "Windows":
-            executable, repacker, self.opencommand = "unidec.exe", "h5repack.exe", 'start "" '
+            executable, self.opencommand = "unidec.exe", 'start "" '
         elif self.system == "Darwin":
-            executable, repacker, self.opencommand = "unidecmac", "h5repack", "open "
+            executable, self.opencommand = "unidecmac", "open "
             fallback_dir = "/Applications/GUniDecMac.app/Contents/MacOS"
         else:
-            executable, repacker, self.opencommand = "unideclinux", "h5repack", "gnome-open "
+            executable, self.opencommand = "unideclinux", "gnome-open "
 
         for directory in (os.path.join(package_dir, "bin"), package_dir, fallback_dir):
             if os.path.isfile(os.path.join(directory, executable)):
+                executable_dir = directory
                 break
         else:
-            directory = ""
-            print(f"Assuming {executable} is in system path.")
-            print(package_dir)
+            # Without an engine, the presets and tables are still in the package.
+            directory = os.path.join(package_dir, "bin")
+            executable_dir = ""
 
         self.defaultUnidecName = self.UniDecName = executable
         self.defaultUnidecDir = self.UniDecDir = directory
-        self.UniDecPath = os.path.join(directory, executable)
+        self.UniDecPath = os.path.join(executable_dir, executable)
         # UNIDEC_BIN_DIR selects other native binaries (such as a build with the netflag 1 net); resources stay here.
         override = os.environ.get("UNIDEC_BIN_DIR", "")
         if override and os.path.isfile(os.path.join(override, executable)):
             self.UniDecPath = os.path.join(override, executable)
+        elif not executable_dir and shutil.which(executable) is None:
+            self._report_missing_engine(executable)
 
         if self.system == 'Windows' and 'MASSLYNX_RAW_DLL' not in os.environ:
             masslynx_dll = os.path.join(directory, 'MassLynxRaw.dll')
@@ -1144,7 +1163,6 @@ class UniDecConfig(object):
         self.masstablefile = os.path.join(self.UniDecDir, "mass_table.csv")
         self.recentfile = os.path.join(self.UniDecDir, "recent.txt")
         self.recentfileCD = os.path.join(self.UniDecDir, "recentCD.txt")
-        self.h5repackfile = os.path.join(directory, repacker)
         self.presetdir = os.path.join(self.UniDecDir, "Presets")
         self.presetdirCD = os.path.join(self.UniDecDir, "Presets", "CDMS")
         self.exampledatadir = os.path.join(self.UniDecDir, "Example Data")
@@ -1191,11 +1209,7 @@ class UniDecConfig(object):
         except Exception:
             pass
 
-        # colormap = cm.get_cmap(cmap, n)
         colormap = mpl.colormaps[cmap].resampled(n)
-        if colormap is None:
-            # colormap = cm.get_cmap(u"rainbow", n)
-            colormap = mpl.colormaps[u"rainbow"].resampled(n)
         colors = colormap(np.arange(n))
         return colors
 

@@ -137,11 +137,11 @@ CONVENTIONAL_PARAMETER_SPECS = (
     ParameterSpec("endz", int, "endz", "endz", 1, 1000, units="charge", default=50,
                   description="Highest charge state in the deconvolution range.",
                   tooltip="Maximum allowed charge state in deconvolution."),
-    ParameterSpec("masslb", float, "masslb", "masslb", 0, 1e9, units="Da", default=5000,
+    ParameterSpec("masslb", float, "masslb", "masslb", -1e9, 1e9, units="Da", default=5000,
                   description="Lower mass limit for deconvolution.",
                   tooltip="Minimum allowed mass in deconvolution.\n"
                           "Tip: A negative value will force the axis to the absolute value."),
-    ParameterSpec("massub", float, "massub", "massub", 0, 1e9, units="Da", default=500000,
+    ParameterSpec("massub", float, "massub", "massub", -1e9, 1e9, units="Da", default=500000,
                   description="Upper mass limit for deconvolution.",
                   tooltip="Maximum allowed mass in deconvolution.\n"
                           "Tip: A negative value will force the axis to the absolute value."),
@@ -194,9 +194,16 @@ CONVENTIONAL_PARAMETER_SPECS = (
                   description="1 replaces the iterative fit with the UniDecNet charge-assignment net "
                               "(experimental).",
                   tooltip="Experimental. Replace the iterative fit with the UniDecNet charge-assignment network.\n"
-                          "Needs Linear m/z or Linear Interpolated binning; ignores beta and the smoothing widths."),
+                          "Needs Linear m/z, Linear Interpolated, or Linear Smart binning; ignores beta and the smoothing widths."),
     ParameterSpec("netfile", str, "netfile", "netfile", modes=("ms",), public=False, optional=True, default="",
                   description="UniDecNet weights file. Empty uses unidecnet.udnet beside the UniDec binary."),
+    ParameterSpec("denoiseflag", int, "denoiseflag", "denoiseflag", 0, 1, modes=("ms",), affects="processing",
+                  public=False, default=0,
+                  description="1 denoises the cropped spectrum with the UniDecPrep denoiser (experimental) and "
+                              "skips the other data processing steps.",
+                  tooltip="Experimental. Denoise the spectrum with the UniDecPrep network after the m/z crop.\n"
+                          "Skips the other data processing settings (smoothing, background, binning, "
+                          "normalization, threshold).\nNeeds the UniDecPrep denoiser (UNIDEC_PREP_DIR)."),
     ParameterSpec("variablepw", int, "variablepw", "variablepw", public=False, default=0,
                   default_scope="construction"),
     ParameterSpec("minratio", float, "minratio", "minratio", public=False, default=0.0,
@@ -261,11 +268,13 @@ CONVENTIONAL_PARAMETER_SPECS = (
     ParameterSpec("linflag", int, "linflag", "linflag", public=False, default=2,
                   choice_labels=("Linear m/z (Constant \N{GREEK CAPITAL LETTER DELTA}m/z)",
                                  "Linear resolution (Constant (m/z)/(\N{GREEK CAPITAL LETTER DELTA}m/z))",
-                                 "Nonlinear", "Linear Interpolated", "Linear Resolution Interpolated"),
+                                 "Nonlinear", "Linear Interpolated", "Linear Resolution Interpolated",
+                                 "Linear Smart", "Linear Resolution Smart"),
                   tooltip="Sets how to bin the data\nValue set by above with Bin Every\nLinear bins with linear m/z axis"
                           "\nLinear Resolution bins with m/z axis that has a constant resolution"
                           "\nNonlinear merges adjacent data points"
-                          "\nInterpolation uses the same axes but with interpolation instead of integration"),
+                          "\nInterpolation uses the same axes but with interpolation instead of integration"
+                          "\nSmart conserves total intensity; centroids use integration."),
     ParameterSpec("cmap", str, "cmap", "cmap", public=False, default="nipy_spectral",
                   default_scope="initialize",
                   tooltip="Set 2D plot color function"),
@@ -594,8 +603,11 @@ WORKFLOW_PARAMETER_SPECS = (
                   tooltip="Set intensity threshold applied during data import."
                           " Data points below threshold are excluded from import. "
                           "If you adjust this, you will need to reimport the data."),
+    # Not validated on real data yet, so it must stay off unless the user turns it on
     ParameterSpec("CDiitflag", bool, "CDiitflag", public=False, default=False,
-                  default_scope="construction"),
+                  default_scope="initialize",
+                  tooltip="Experimental. Weight each ion by its inverse injection time in the histogram."
+                          " This has not been validated on real data."),
     ParameterSpec("isomode", int, "isomode", public=False, default=0,
                   default_scope="construction"),
     ParameterSpec("centroided", int, "centroided", public=False, default=0,
@@ -826,8 +838,8 @@ def validate_proposed_parameters(proposed, specs, agent_mode):
     if (proposed["minmz"] is not None and proposed["maxmz"] is not None
             and proposed["minmz"] >= proposed["maxmz"]):
         errors.append("minmz must be less than maxmz")
-    if proposed["masslb"] >= proposed["massub"]:
-        errors.append("masslb must be less than massub")
+    if abs(proposed["masslb"]) >= abs(proposed["massub"]):
+        errors.append("masslb must be less than massub in absolute value")
     if "twaveflag" in proposed:
         if (proposed["mindt"] is not None and proposed["maxdt"] is not None
                 and proposed["mindt"] >= proposed["maxdt"]):

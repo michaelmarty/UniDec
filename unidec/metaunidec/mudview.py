@@ -40,18 +40,12 @@ class Mainwindow(mainwindow_base.MainwindowBase):
         if tabbed is None:
             # If tabbed isn't specified, use the display size to decide what is best
             print("Display Size ", self.displaysize)
-            self.tabbed = 0
-
-            if self.displaysize[0] < 1600:
-                self.tabbed = 1
-            elif 1600 <= self.displaysize[0] < 1800:
-                self.config.figsize = (5, 4)
-            elif 1800 <= self.displaysize[0] < 2100:
-                self.config.figsize = (5, 4)
-            elif 2100 <= self.displaysize[0] < 3600:
-                self.config.figsize = (8, 6)
-            elif self.displaysize[0] >= 3600:
+            width = self.displaysize[0]
+            self.tabbed = int(width < 1600)
+            if width >= 3600:
                 self.config.figsize = (12, 6)
+            elif width >= 2100:
+                self.config.figsize = (8, 6)
 
         else:
             self.tabbed = tabbed
@@ -206,11 +200,12 @@ class MyFileDropTarget(WindowFileDropTarget):
         When files are dropped, either open a single file or run in batch.
         """
         path = filenames[0]
-        directory, fname = os.path.split(path)
-        if os.path.splitext(fname)[1] == ".hdf5":
+        fname = os.path.basename(path)
+        extension = os.path.splitext(fname)[1]
+        if extension == ".hdf5":
             print("Opening .hdf5 file:", fname)
             self.window.pres.open_file(path)
-        elif os.path.splitext(fname)[1] == ".csv":
+        elif extension == ".csv":
             self.window.pres.open_csv(path)
         else:
             self.window.pres.add_files(filenames)

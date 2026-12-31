@@ -1,7 +1,3 @@
-from matplotlib.transforms import blended_transform_factory
-from matplotlib.patches import Rectangle
-
-from unidec.modules.plotting.ZoomCommon import *
 from unidec.modules.plotting.ZoomSpan import _SpanSelector
 
 
@@ -42,7 +38,7 @@ class NoZoomSpan(_SpanSelector):
                     rect.set_width(0.01)
                 self.update()
                 return
-        elif event.button == self.zoombutton:
+        else:
             print("Zooming")
             if self.minspan is not None and span < self.minspan:
                 return

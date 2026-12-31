@@ -21,7 +21,8 @@ def parse_file(file_path, exp_type='Time', collision=None, dir=None):
 
 
 def auto_from_wizard(data, filename, mode):
-    # print data
+    if mode not in (0, 1):
+        raise ValueError(f"Unknown MetaUniDec import mode: {mode}")
     eng = mudeng.MetaUniDec()
     eng.data.new_file(filename)
     for i, d in enumerate(data):
@@ -45,7 +46,7 @@ def auto_from_wizard(data, filename, mode):
             importer = ImporterFactory.create_importer(path)
             if mode == 1:
                 data = importer.get_avg_scan(scan_range=(start, stop))
-            elif mode == 0:
+            else:
                 data = importer.get_avg_scan(time_range=(start, stop))
             eng.data.add_data(data, path)
         eng.data.spectra[-1].var1 = v1

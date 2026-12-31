@@ -1,9 +1,19 @@
 from unidec.engine import UniDec
-from unidec.modules.matchtools import *
+from unidec.modules.biopolymertools import calc_pep_mass
+from unidec.modules.matchtools import (
+    UPP_check_peaks,
+    calc_pairs,
+    dar_calc,
+    file_to_df,
+    parse_fmoddf,
+    parse_global_fixed_mod,
+)
 from unidec.modules import peakstructure
 from unidec.tools import get_unidec_output_path, strip_char_from_string
+import math
 import os
 import numpy as np
+import pandas as pd
 import time
 import webbrowser
 import sys
@@ -62,7 +72,10 @@ config_parameters = [
     [
         "Config Data Lintype",
         False,
-        "Data Processing Setting: The Data Linearization Type. ",
+        "Data Processing Setting: The Data Linearization Type. "
+        "0=Linear m/z, 1=Linear resolution, 2=Nonlinear (default), "
+        "3=Linear Interpolated, 4=Linear Resolution Interpolated, "
+        "5=Linear Smart, 6=Linear Resolution Smart.",
     ],
     [
         "Config Data Smoothing",
@@ -472,13 +485,13 @@ def set_param_from_row(eng, row, dirname=""):
             try:
                 eng.config.mzsig = float(val)
             except Exception as e:
-                print("Error setting massbins", k, val, e)
+                print("Error setting mzsig", k, val, e)
 
         if "Config m/z Peak Shape" in k or "Config mz Peak Shape" in k:
             try:
                 eng.config.psfun = int(float(val))
             except Exception as e:
-                print("Error setting massbins", k, val, e)
+                print("Error setting psfun", k, val, e)
 
         if "Config Integral Lower" in k:
             try:
@@ -536,9 +549,6 @@ def set_param_from_row(eng, row, dirname=""):
             kernel_file = find_kernel_file(val)
             if kernel_file is None:
                 kernel_file = find_kernel_file(os.path.join(dirname, val))
-            if kernel_file is None:
-                kernel_file = find_kernel_file(os.path.join(os.getcwd(), val))
-
             if kernel_file is not None:
                 eng.config.kernel = kernel_file
                 eng.config.doubledec = True
@@ -550,9 +560,6 @@ def set_param_from_row(eng, row, dirname=""):
             smash_file = val
             if not os.path.exists(smash_file):
                 smash_file = os.path.join(dirname, smash_file)
-            if not os.path.exists(smash_file):
-                smash_file = os.path.join(os.getcwd(), smash_file)
-
             if os.path.exists(smash_file):
                 eng.config.smashfile = smash_file
                 print("Using Smashfile", smash_file)
@@ -842,9 +849,8 @@ class UniDecBatchProcessor(object):
                 ###############################
 
                 for c in row.keys():
-                    if "Notes" in c:
-                        notes_string = row[c]
-                        notes_string = "<strong>" + c + ": </strong>" + notes_string
+                    if "Notes" in c and pd.notna(row[c]):
+                        notes_string = f"<strong>{c}: </strong>{row[c]}"
                         if results_string is None:
                             results_string = notes_string
                         else:
@@ -964,11 +970,7 @@ class UniDecBatchProcessor(object):
 
     def get_file_path(self, row, use_converted=True):
         # Read the file name
-        file = row["Sample name"]
-        try:
-            file = strip_char_from_string(file, '"')
-        except Exception as e:
-            print("Error stripping file name", file, e)
+        file = strip_char_from_string(str(row["Sample name"]), '"')
 
         # Look for the data directory
         self.data_dir = ""
@@ -1067,7 +1069,6 @@ class UniDecBatchProcessor(object):
 
         # Set the Fixed Mod if applicable
         fmod_mass = 0
-        global_fixed_mod = 0
         if self.fmoddf is not None:
             try:
                 fmod_mass, fmod_label = parse_fmoddf(self.fmoddf)
@@ -1075,12 +1076,8 @@ class UniDecBatchProcessor(object):
             except Exception:
                 print("Error calculating fixed mod mass.", self.fmoddf)
         # Add in the global fixed mod if applicable
-        try:
-            global_fixed_mod = parse_global_fixed_mod(row)
-            global_fixed_mod = float(global_fixed_mod)
-            fmod_mass += global_fixed_mod
-        except Exception:
-            print("Error calculating global fixed mod mass.", row)
+        global_fixed_mod = parse_global_fixed_mod(row)
+        fmod_mass += global_fixed_mod
 
         # Read the Protein Mass
         if "Protein Mass" in row:
@@ -1192,34 +1189,9 @@ class UniDecBatchProcessor(object):
 
 
 if __name__ == "__main__":
-    # Example usage
-    # Create a dataframe with the following columns:
-    # Sample name, Mass, Charge, Tolerance (Da), Mod File, Start Time, End Time, Data Directory
-    # Then run:
-    # batch = UniDecBatchProcessor()
-    # batch.run_df(df)
-    # batch.open_all_html()
+    if len(sys.argv) < 2:
+        sys.exit("Usage: python -m unidec.batch <batch.csv or batch.xlsx>")
+
     batch = UniDecBatchProcessor()
-    if len(sys.argv) > 1:
-        batch.run_file(sys.argv[1], decon=True, use_converted=True)
-        batch.open_all_html()
-    else:
-
-        path = "C:\\Data\\Wilson_Genentech\\BsAb\\BsAb test short.xlsx"
-        # path = "C:\\Data\\Wilson_Genentech\\BsAb\\BsAb test.xlsx"
-        # path = "C:\\Data\\Wilson_Genentech\\BsAb\\test2.csv"
-        path = "C:\\Data\\Wilson_Genentech\\Test\\BsAb test v2.xlsx"
-        path = "C:\\Data\\UPPDemo\\BsAb\\BsAb test short.xlsx"
-        path = "C:\\Data\\Wilson_Genentech\\DAR\\Biotin UPP template test.xlsx"
-        path = "C:\\Data\\UPPDemo\\BsAb\\BsAb test - Copy.xlsx"
-        # path = "C:\\Data\\UPPDemo\\DAR\\Biotin UPP template WP_MTM.xlsx"
-        path = "C:\\Data\\Wilson_Genentech\\BsAb\\BsAb test short.xlsx"
-        path = "C:\\Data\\Wilson_Genentech\\BsAb\\BsAb test short_repeat.xlsx"
-        path = "Y:\\Data\\Wilson_Genentech\\sequences_short4.xlsx"
-        # path = "C:\\Data\\PatelTest\\CTNNB13DR010_batch_trunc.csv"
-        # path = "C:\\Data\\Wilson_Genentech\\sequences_short3.xlsx"
-        pd.set_option("display.max_columns", None)
-        batch.run_file(path, decon=True, use_converted=True, interactive=False)
-
-        batch.open_global_html()
-        pass
+    batch.run_file(sys.argv[1], decon=True, use_converted=True)
+    batch.open_all_html()

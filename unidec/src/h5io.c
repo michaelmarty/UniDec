@@ -15,8 +15,16 @@
 //
 
 #include "h5io.h"
+#include <stdint.h>
 
 #ifndef UNIDEC_NO_HDF5
+
+static hid_t native_float_type(void)
+{
+	// Resolve the type in the loaded HDF5 runtime. The HDF5 2.x macro
+	// imports initialization globals absent from h5py's HDF5 1.x DLL.
+	return H5LTtext_to_dtype("H5T_NATIVE_FLOAT", H5LT_DDL);
+}
 
 int check_group(const hid_t file_id, char *dataname)
 {
@@ -32,21 +40,41 @@ int check_group_noexit(const hid_t file_id, char* dataname, const int silent)
 	return status;
 }
 
-void delete_group(const hid_t file_id, const char* dataname)
+int delete_group(const hid_t file_id, const char *dataname)
 {
-	if (H5LTpath_valid(file_id, dataname, 1)) {
-		H5Ldelete(file_id, dataname, H5P_DEFAULT);
-	}
+	const htri_t exists = H5LTpath_valid(file_id, dataname, 1);
+	if (exists == 0 || (exists > 0 && H5Ldelete(file_id, dataname, H5P_DEFAULT) >= 0)) { return 1; }
+	UD_EPRINTF("Cannot remove HDF5 output %s\n", dataname);
+	return 0;
 }
 
-
-int mh5getfilelength(const hid_t file_id, char *dataname)
+static int dataset_shape(const hid_t dataspace_id, hsize_t dims[2])
 {
-	check_group(file_id, dataname);
-	hsize_t     dims[2];
-	H5LTget_dataset_info(file_id, dataname, dims, NULL, NULL);
-	// printf("%d %d\n", dims[0], dims[1]);
-	return (int) dims[0];
+	if (dataspace_id < 0) { return 0; }
+	const int rank = H5Sget_simple_extent_ndims(dataspace_id);
+	if (rank < 1 || rank > 2 ||
+		H5Sget_simple_extent_dims(dataspace_id, dims, NULL) != rank ||
+		dims[0] > INT_MAX) {
+		return 0;
+	}
+	return rank;
+}
+
+int mh5getfilelength(const hid_t file_id, const char *dataname)
+{
+	const hid_t dataset_id = H5Dopen2(file_id, dataname, H5P_DEFAULT);
+	const hid_t dataspace_id = dataset_id >= 0 ? H5Dget_space(dataset_id) : -1;
+	hsize_t dims[2];
+	const int rank = dataset_shape(dataspace_id, dims);
+	if (dataspace_id >= 0) { H5Sclose(dataspace_id); }
+	if (dataset_id >= 0) { H5Dclose(dataset_id); }
+	if (rank == 0) {
+		UD_EPRINTF("Invalid HDF5 dataset %s: expected a vector or table with at most %d rows.\n",
+			dataname, INT_MAX);
+		UD_EXIT(12);
+		return 0;
+	}
+	return (int)dims[0];
 }
 
 int mh5readfile2d_axis_bounds(const hid_t file_id, const char *dataname, int *length, float *first, float *last)
@@ -59,10 +87,8 @@ int mh5readfile2d_axis_bounds(const hid_t file_id, const char *dataname, int *le
 		return 0;
 	}
 
-	hsize_t dims[2] = {0, 0};
-	const int rank = H5Sget_simple_extent_ndims(dataspace_id);
-	H5Sget_simple_extent_dims(dataspace_id, dims, NULL);
-	if (rank != 2 || dims[0] == 0 || dims[1] == 0 || dims[0] > INT_MAX) {
+	hsize_t dims[2];
+	if (dataset_shape(dataspace_id, dims) != 2 || dims[0] == 0 || dims[1] != 2) {
 		H5Sclose(dataspace_id);
 		H5Dclose(dataset_id);
 		return 0;
@@ -110,149 +136,233 @@ int mh5readfile2d_axis_bounds(const hid_t file_id, const char *dataname, int *le
 	return success;
 }
 
-void mh5readfile2dcolumn(const hid_t file_id, char* dataname, float* outdata, const int col)
+void mh5readfile2dcolumn(const hid_t file_id, const char *dataname, const int length,
+	float *outdata, const int col)
 {
-	check_group(file_id, dataname);
-	hsize_t     dims[2];
-	int ndims=0;
-	H5LTget_dataset_ndims(file_id, dataname, &ndims);
-	if (ndims == 1) {
-		H5LTread_dataset_float(file_id, dataname, outdata);
-		return;
+	const hid_t dataset_id = H5Dopen2(file_id, dataname, H5P_DEFAULT);
+	const hid_t dataspace_id = dataset_id >= 0 ? H5Dget_space(dataset_id) : -1;
+	hsize_t dims[2];
+	const int rank = dataset_shape(dataspace_id, dims);
+	int success = rank != 0 && length >= 0 && dims[0] == (hsize_t)length &&
+		col >= 0 && (rank == 1 ? col == 0 : (hsize_t)col < dims[1]);
+	if (success && length > 0) {
+		const hid_t memory_type = native_float_type();
+		if (rank == 1) {
+			success = memory_type >= 0 && outdata != NULL &&
+				H5Dread(dataset_id, memory_type, H5S_ALL, dataspace_id, H5P_DEFAULT, outdata) >= 0;
+		}
+		else {
+			const hsize_t offset[2] = {0, (hsize_t)col};
+			const hsize_t count[2] = {(hsize_t)length, 1};
+			const hid_t memory_space_id = H5Screate_simple(1, count, NULL);
+			success = memory_type >= 0 && outdata != NULL && memory_space_id >= 0 &&
+				H5Sselect_hyperslab(dataspace_id, H5S_SELECT_SET, offset, NULL, count, NULL) >= 0 &&
+				H5Dread(dataset_id, memory_type, memory_space_id, dataspace_id, H5P_DEFAULT, outdata) >= 0;
+			if (memory_space_id >= 0) { H5Sclose(memory_space_id); }
+		}
+		if (memory_type >= 0) { H5Tclose(memory_type); }
 	}
-	H5LTget_dataset_info(file_id, dataname, dims, NULL, NULL);
-	//printf("%d %d %d %s\n", dims[0], dims[1], ndims, dataname);
-
-	float *data = calloc(dims[0] * dims[1], sizeof(float));
-	H5LTread_dataset_float(file_id, dataname, data);
-	for (int i = 0; i < dims[0]; i++)
-	{
-		outdata[i] = data[i * dims[1] + col];
+	if (dataspace_id >= 0) { H5Sclose(dataspace_id); }
+	if (dataset_id >= 0) { H5Dclose(dataset_id); }
+	if (!success) {
+		UD_EPRINTF("Cannot read HDF5 dataset %s: expected column %d with %d numeric rows.\n",
+			dataname, col, length);
+		UD_EXIT(12);
 	}
-	free(data);
 }
 
-
-
-void mh5readfile2d(const hid_t file_id, char *dataname, const int lengthmz, float *dataMZ, float *dataInt)
+static int read_float_columns(const hid_t file_id, const char *dataname, const int length,
+	const int column_count, float *const columns[], const int required)
 {
-	check_group(file_id, dataname);
-	const int newlen = lengthmz * 2;
-	float *data = calloc(newlen, sizeof(float));
-	H5LTread_dataset_float(file_id, dataname, data);
-	for (int i = 0; i<lengthmz; i++)
-	{
-		dataMZ[i] = data[i * 2];
-		dataInt[i] = data[i * 2 + 1];
-	}
-	free(data);
-}
-
-void mh5readfile3d(const hid_t file_id, char *dataname, const int lengthmz, float *dataMZ, float *dataInt, float *data3)
-{
-	check_group(file_id, dataname);
-	const int newlen = lengthmz * 3;
-	float *data = calloc(newlen, sizeof(float));
-	H5LTread_dataset_float(file_id, dataname, data);
-	for (int i = 0; i<lengthmz; i++)
-	{
-		dataMZ[i] = data[i * 3];
-		dataInt[i] = data[i * 3 + 1];
-		data3[i] = data[i * 3 + 2];
-	}
-	free(data);
-}
-
-void mh5readfile1d(const hid_t file_id, char *dataname, float *data)
-{
-	check_group(file_id, dataname);
-	H5LTread_dataset_float(file_id, dataname, data);
-}
-
-// Reuse an existing dataset when its rank and dimensions already match. This
-// avoids HDF5 metadata churn and file fragmentation during repeated runs.
-static int overwrite_float_dataset(const hid_t file_id, const char *dataname, const int rank,
-	const hsize_t *dims, const float *data)
-{
-	if (!H5LTpath_valid(file_id, dataname, 1)) { return 0; }
-
-	hid_t dataset_id = H5Dopen2(file_id, dataname, H5P_DEFAULT);
-	if (dataset_id < 0) { return 0; }
-	hid_t dataspace_id = H5Dget_space(dataset_id);
-	if (dataspace_id < 0) {
-		H5Dclose(dataset_id);
-		return 0;
-	}
-
-	hsize_t existing_dims[2] = {0, 0};
-	const int existing_rank = H5Sget_simple_extent_ndims(dataspace_id);
-	int same_shape = existing_rank == rank;
-	if (same_shape) {
-		H5Sget_simple_extent_dims(dataspace_id, existing_dims, NULL);
-		for (int i = 0; i < rank; i++) {
-			if (existing_dims[i] != dims[i]) {
-				same_shape = 0;
-				break;
+	const hid_t dataset_id = H5Dopen2(file_id, dataname, H5P_DEFAULT);
+	const hid_t dataspace_id = dataset_id >= 0 ? H5Dget_space(dataset_id) : -1;
+	hsize_t dims[2];
+	const int rank = dataset_shape(dataspace_id, dims);
+	const int expected_rank = column_count == 1 ? 1 : 2;
+	int success = rank == expected_rank && length >= 0 && dims[0] == (hsize_t)length &&
+		(rank == 1 || dims[1] == (hsize_t)column_count) &&
+		(size_t)length <= SIZE_MAX / sizeof(float) / (size_t)column_count;
+	float *packed = NULL;
+	if (success && length > 0) {
+		for (int col = 0; col < column_count; col++) {
+			success = success && columns[col] != NULL;
+		}
+		if (success && column_count > 1) {
+			packed = malloc((size_t)length * column_count * sizeof(float));
+			success = packed != NULL;
+		}
+		float *target = column_count == 1 ? columns[0] : packed;
+		const hid_t memory_type = success ? native_float_type() : -1;
+		success = memory_type >= 0 &&
+			H5Dread(dataset_id, memory_type, H5S_ALL, dataspace_id, H5P_DEFAULT, target) >= 0;
+		if (memory_type >= 0) { H5Tclose(memory_type); }
+		if (success && packed != NULL) {
+			for (int row = 0; row < length; row++) {
+				for (int col = 0; col < column_count; col++) {
+					columns[col][row] = packed[(size_t)row * column_count + col];
+				}
 			}
 		}
 	}
+	free(packed);
+	if (dataspace_id >= 0) { H5Sclose(dataspace_id); }
+	if (dataset_id >= 0) { H5Dclose(dataset_id); }
+	if (!success && required) {
+		UD_EPRINTF("Cannot read HDF5 dataset %s: expected %d rows in a rank-%d numeric dataset with %d column(s).\n",
+			dataname, length, expected_rank, column_count);
+		UD_EXIT(12);
+	}
+	return success;
+}
 
-	int overwritten = 0;
-	if (same_shape) {
-		hid_t file_type_id = H5Dget_type(dataset_id);
-		const int is_float32 = file_type_id >= 0 && H5Tget_class(file_type_id) == H5T_FLOAT &&
-			H5Tget_size(file_type_id) == sizeof(float);
-		hid_t memory_type_id = is_float32 ? H5Tget_native_type(file_type_id, H5T_DIR_DEFAULT) : -1;
-		if (memory_type_id >= 0) {
-			overwritten = H5Dwrite(dataset_id, memory_type_id, H5S_ALL, H5S_ALL, H5P_DEFAULT, data) >= 0;
-			H5Tclose(memory_type_id);
+void mh5readfile2d(const hid_t file_id, const char *dataname, const int length,
+	float *dataMZ, float *dataInt)
+{
+	float *const columns[] = {dataMZ, dataInt};
+	read_float_columns(file_id, dataname, length, 2, columns, 1);
+}
+
+void mh5readfile3d(const hid_t file_id, const char *dataname, const int length,
+	float *dataMZ, float *dataInt, float *data3)
+{
+	float *const columns[] = {dataMZ, dataInt, data3};
+	read_float_columns(file_id, dataname, length, 3, columns, 1);
+}
+
+void mh5readfile1d(const hid_t file_id, const char *dataname, const int length, float *data)
+{
+	float *const columns[] = {data};
+	read_float_columns(file_id, dataname, length, 1, columns, 1);
+}
+
+int mh5readfile1d_optional(const hid_t file_id, const char *dataname, const int length, float *data)
+{
+	float *const columns[] = {data};
+	int success;
+	H5E_BEGIN_TRY {
+		success = read_float_columns(file_id, dataname, length, 1, columns, 0);
+	} H5E_END_TRY;
+	return success;
+}
+
+// Return 0 for a different layout and -1 for a failed write or inspection.
+static int overwrite_float_dataset(const hid_t file_id, const char *dataname, const int rank,
+	const hsize_t *dims, const float *data)
+{
+	const hid_t dataset = H5Dopen2(file_id, dataname, H5P_DEFAULT);
+	if (dataset < 0) { return -1; }
+	const hid_t space = H5Dget_space(dataset);
+	const hid_t type = H5Dget_type(dataset);
+	int result = -1;
+	if (space >= 0 && type >= 0) {
+		hsize_t existing[2];
+		const int existing_rank = H5Sget_simple_extent_ndims(space);
+		const H5T_class_t type_class = H5Tget_class(type);
+		if (existing_rank >= 0 && type_class != H5T_NO_CLASS) {
+			result = 0;
+			if (existing_rank == rank && type_class == H5T_FLOAT && H5Tget_size(type) == sizeof(float)) {
+				if (H5Sget_simple_extent_dims(space, existing, NULL) != rank) {
+					result = -1;
+				} else if (existing[0] == dims[0] && (rank == 1 || existing[1] == dims[1])) {
+					const hid_t memory_type = H5Tget_native_type(type, H5T_DIR_DEFAULT);
+					const int success = H5Sget_simple_extent_npoints(space) == 0 ||
+						(memory_type >= 0 &&
+						 H5Dwrite(dataset, memory_type, H5S_ALL, H5S_ALL, H5P_DEFAULT, data) >= 0);
+					if (memory_type >= 0) { H5Tclose(memory_type); }
+					result = success ? 1 : -1;
+				}
+			}
 		}
-		if (file_type_id >= 0) { H5Tclose(file_type_id); }
 	}
-	H5Sclose(dataspace_id);
-	H5Dclose(dataset_id);
-	return overwritten;
+	if (type >= 0) { H5Tclose(type); }
+	if (space >= 0) { H5Sclose(space); }
+	if (H5Dclose(dataset) < 0) { result = -1; }
+	return result;
 }
 
-void mh5writefile1d(const hid_t file_id, const char *dataname, const int length, const float *data1)
+static int replace_float_dataset(const hid_t file_id, const char *path, const int rank,
+	const hsize_t *dims, const float *data)
 {
-	const hsize_t length2[1] = { length};
-	if (overwrite_float_dataset(file_id, dataname, 1, length2, data1)) { return; }
-	if (H5LTpath_valid(file_id, dataname, 1)){
-		H5Ldelete(file_id, dataname, H5P_DEFAULT);
+	const hid_t previous = H5Dopen2(file_id, path, H5P_DEFAULT);
+	const hid_t space = H5Screate_simple(rank, dims, NULL);
+	const hid_t memory_type = native_float_type();
+	const hid_t replacement = space >= 0 && memory_type >= 0 ? H5Dcreate_anon(file_id, memory_type, space,
+		H5P_DEFAULT, H5P_DEFAULT) : -1;
+	int success = previous >= 0 && replacement >= 0 &&
+		(H5Sget_simple_extent_npoints(space) == 0 ||
+		 H5Dwrite(replacement, memory_type, H5S_ALL, H5S_ALL, H5P_DEFAULT, data) >= 0);
+	if (success) {
+		// Populate the replacement before unlinking the previous dataset.
+		success = H5Ldelete(file_id, path, H5P_DEFAULT) >= 0;
+		if (success && H5Olink(replacement, file_id, path, H5P_DEFAULT, H5P_DEFAULT) < 0) {
+			success = 0;
+			if (H5Olink(previous, file_id, path, H5P_DEFAULT, H5P_DEFAULT) < 0) {
+				UD_EPRINTF("Cannot restore the previous HDF5 dataset %s\n", path);
+			}
+		}
 	}
-	H5LTmake_dataset_float(file_id, dataname, 1, length2, data1);
+	if (replacement >= 0 && H5Dclose(replacement) < 0) { success = 0; }
+	if (memory_type >= 0) { H5Tclose(memory_type); }
+	if (space >= 0) { H5Sclose(space); }
+	if (previous >= 0 && H5Dclose(previous) < 0) { success = 0; }
+	return success;
 }
 
-void mh5writefile2d(const hid_t file_id, const char *dataname, const int length, const float *data1, const float *data2)
+static int write_float_dataset(const hid_t file_id, const char *path, const int rank,
+	const hsize_t *dims, const float *data)
 {
-	const hsize_t length2[2] = { length ,2};
-	const int len2 = length * 2;
-	float *data = calloc(len2, sizeof(float));
-	for (int i = 0; i<length; i++)
-	{
-		data[2*i] = data1[i];
-		data[2*i+1] = data2[i];
+	const htri_t exists = H5Lexists(file_id, path, H5P_DEFAULT);
+	if (exists == 0 && H5LTmake_dataset_float(file_id, path, rank, dims, data) >= 0) { return 1; }
+	if (exists > 0) {
+		const int overwritten = overwrite_float_dataset(file_id, path, rank, dims, data);
+		if (overwritten > 0 || (overwritten == 0 && replace_float_dataset(file_id, path, rank, dims, data))) {
+			return 1;
+		}
 	}
-	if (overwrite_float_dataset(file_id, dataname, 2, length2, data)) {
-		free(data);
-		return;
+	UD_EPRINTF("Cannot write HDF5 dataset %s\n", path);
+	return 0;
+}
+
+int mh5writefile1d(const hid_t file_id, const char *path, const int length, const float *data)
+{
+	if (length < 0 || (length > 0 && data == NULL)) {
+		UD_EPRINTF("Invalid HDF5 output data for %s\n", path);
+		return 0;
 	}
-	if (H5LTpath_valid(file_id, dataname, 1)){
-		H5Ldelete(file_id, dataname, H5P_DEFAULT);
+	const hsize_t dims[1] = {(hsize_t)length};
+	return write_float_dataset(file_id, path, 1, dims, data);
+}
+
+int mh5writefile2d(const hid_t file_id, const char *path, const int length, const float *data1, const float *data2)
+{
+	if (length < 0 || (size_t)length > SIZE_MAX / sizeof(float) / 2 ||
+		(length > 0 && (data1 == NULL || data2 == NULL))) {
+		UD_EPRINTF("Invalid HDF5 output data for %s\n", path);
+		return 0;
 	}
-	H5LTmake_dataset_float(file_id, dataname, 2, length2, data);
+	if (length == 0) { return mh5writefile2d_grid(file_id, path, 0, 2, NULL); }
+	float *data = malloc((size_t)length * 2 * sizeof(float));
+	if (data == NULL) {
+		UD_EPRINTF("Unable to allocate HDF5 output data for %s\n", path);
+		return 0;
+	}
+	for (int i = 0; i < length; i++) {
+		data[(size_t)i * 2] = data1[i];
+		data[(size_t)i * 2 + 1] = data2[i];
+	}
+	const int success = mh5writefile2d_grid(file_id, path, length, 2, data);
 	free(data);
+	return success;
 }
 
-void mh5writefile2d_grid(const hid_t file_id, const char *dataname, const int length1, const int length2, const float *data1)
+int mh5writefile2d_grid(const hid_t file_id, const char *path, const int length1, const int length2, const float *data)
 {
-	const hsize_t length[2] = { length1 ,length2 };
-	if (overwrite_float_dataset(file_id, dataname, 2, length, data1)) { return; }
-	if (H5LTpath_valid(file_id, dataname, 1)) {
-		H5Ldelete(file_id, dataname, H5P_DEFAULT);
+	if (length1 < 0 || length2 < 0 || (length1 > 0 && length2 > 0 && data == NULL)) {
+		UD_EPRINTF("Invalid HDF5 output data for %s\n", path);
+		return 0;
 	}
-	H5LTmake_dataset_float(file_id, dataname, 2, length, data1);
+	const hsize_t dims[2] = {(hsize_t)length1, (hsize_t)length2};
+	return write_float_dataset(file_id, path, 2, dims, data);
 }
 
 int int_attr(const hid_t file_id, const char *gname, char * attr_name, int value)
@@ -283,16 +393,18 @@ float float_attr(const hid_t file_id, const char *gname, char * attr_name, float
 	return value;
 }
 
-void write_attr_int(const hid_t file_id, const char *gname, const char *attr_name, const int value)
+int write_attr_int(const hid_t file_id, const char *group, const char *name, const int value)
 {
-	const int buff[1] = { value };
-	H5LTset_attribute_int(file_id, gname, attr_name, buff, 1);
+	if (H5LTset_attribute_int(file_id, group, name, &value, 1) >= 0) { return 1; }
+	UD_EPRINTF("Cannot write HDF5 attribute %s on %s\n", name, group);
+	return 0;
 }
 
-void write_attr_float(const hid_t file_id, const char *gname, const char *attr_name, const float value)
+int write_attr_float(const hid_t file_id, const char *group, const char *name, const float value)
 {
-	const float buff[1] = { value };
-	H5LTset_attribute_float(file_id, gname, attr_name, buff, 1);
+	if (H5LTset_attribute_float(file_id, group, name, &value, 1) >= 0) { return 1; }
+	UD_EPRINTF("Cannot write HDF5 attribute %s on %s\n", name, group);
+	return 0;
 }
 
 // Reads a string attribute (variable or fixed length, as h5py or HDF5 tools write it) into value, if present.
@@ -303,25 +415,24 @@ static void string_attr(const hid_t file_id, const char *gname, const char *attr
 	if (attr < 0) { return; }
 	const hid_t type = H5Aget_type(attr);
 	if (type >= 0 && H5Tget_class(type) == H5T_STRING) {
-		const hid_t mem = H5Tcopy(H5T_C_S1);
-		H5Tset_cset(mem, H5Tget_cset(type));
 		if (H5Tis_variable_str(type) > 0) {
 			char *text = NULL;
-			H5Tset_size(mem, H5T_VARIABLE);
-			if (H5Aread(attr, mem, &text) >= 0 && text != NULL) {
+			if (H5Aread(attr, type, &text) >= 0 && text != NULL) {
 				snprintf(value, size, "%s", text);
 				H5free_memory(text);
 			}
 		}
 		else {
 			const size_t length = H5Tget_size(type);
+			const hid_t mem = H5Tcopy(type);
 			char *text = calloc(length + 1, 1);
-			H5Tset_size(mem, length + 1);
-			H5Tset_strpad(mem, H5T_STR_NULLTERM);
-			if (text != NULL && H5Aread(attr, mem, text) >= 0) { snprintf(value, size, "%s", text); }
+			if (text != NULL && mem >= 0 && H5Tset_size(mem, length + 1) >= 0 &&
+				H5Tset_strpad(mem, H5T_STR_NULLTERM) >= 0 && H5Aread(attr, mem, text) >= 0) {
+				snprintf(value, size, "%s", text);
+			}
 			free(text);
+			if (mem >= 0) { H5Tclose(mem); }
 		}
-		H5Tclose(mem);
 	}
 	else { UD_PRINTF("Error with: %s\n", attr_name); }
 	if (type >= 0) { H5Tclose(type); }
@@ -342,7 +453,6 @@ Config mh5LoadConfig(Config config, hid_t file_id)
 	config.aggressiveflag=int_attr(file_id, "/config", "aggressiveflag",
 		int_attr(file_id, "/config", "aggressive", config.aggressiveflag));
 	config.rawflag=int_attr(file_id, "/config", "rawflag", config.rawflag);
-	config.rescale_newblur = int_attr(file_id, "/config", "rescale_newblur", config.rescale_newblur);
 	config.poolflag=int_attr(file_id, "/config", "poolflag", config.poolflag);
 	config.isotopemode=int_attr(file_id, "/config", "isotopemode", config.isotopemode);
 	config.orbimode = int_attr(file_id, "/config", "orbimode", config.orbimode);
@@ -414,6 +524,9 @@ Config mh5LoadConfig(Config config, hid_t file_id)
 		// Only conventional collections run chromatographic deconvolution.
 		if (!im_project && !cd_project) {
 			config.chromsig = float_attr(file_id, "/config", "chromsig", config.chromsig);
+			if (config.chromsig > 0 && isfinite(config.chromsig)) {
+				config.doubledec = int_attr(file_id, "/config", "doubledec", config.doubledec);
+			}
 		}
 		config.linflag = 2;
 		const int legacy_fast = config.rawflag == 2 || config.rawflag == 3;
@@ -423,6 +536,9 @@ Config mh5LoadConfig(Config config, hid_t file_id)
 		config.imflag = im_project;
 		config.cdmsflag = cd_project;
 	}
+	const int rescale_default = config.chromsig > 0 && isfinite(config.chromsig) ?
+		0 : config.rescale_newblur;
+	config.rescale_newblur = int_attr(file_id, "/config", "rescale_newblur", rescale_default);
 	config.minmz = float_attr(file_id, "/config", "minmz", config.minmz);
 	config.maxmz = float_attr(file_id, "/config", "maxmz", config.maxmz);
 	config.mzbins = float_attr(file_id, "/config", "mzbins", config.mzbins);
@@ -462,31 +578,39 @@ void strjoin(const char *s1, const char *s2, char *newstring)
 
 #ifndef UNIDEC_NO_HDF5
 
-void makegroup(const hid_t file_id, const char *dataset)
+int makegroup(const hid_t file_id, const char *path)
 {
-	const htri_t status = H5Lexists(file_id, dataset, H5P_DEFAULT);
-	if (status == 0) {
-		const hid_t group_id = H5Gcreate2(file_id, dataset, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
-		H5Gclose(group_id);
-		//printf("Peaks Group not found. Creating...\n");
+	const htri_t exists = H5Lexists(file_id, path, H5P_DEFAULT);
+	const hid_t group = exists == 0 ? H5Gcreate2(file_id, path, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT) :
+		exists > 0 ? H5Gopen2(file_id, path, H5P_DEFAULT) : -1;
+	if (group >= 0 && H5Gclose(group) >= 0) { return 1; }
+	UD_EPRINTF("Cannot open or create HDF5 output group %s\n", path);
+	return 0;
+}
+
+int set_needs_grids(const hid_t file_id)
+{
+	return write_attr_int(file_id, "/config", "gridsflag", 0);
+}
+
+int set_got_grids(const hid_t file_id)
+{
+	if (H5Fflush(file_id, H5F_SCOPE_LOCAL) < 0) {
+		UD_EPRINTF("Cannot flush HDF5 grids before marking them ready\n");
+		return 0;
 	}
-}
-
-void set_needs_grids(const hid_t file_id)
-{
-	write_attr_int(file_id, "/config", "gridsflag", 0);
-}
-
-void set_got_grids(const hid_t file_id)
-{
-	write_attr_int(file_id, "/config", "gridsflag", 1);
+	if (!write_attr_int(file_id, "/config", "gridsflag", 1)) { return 0; }
+	if (H5Fflush(file_id, H5F_SCOPE_LOCAL) >= 0) { return 1; }
+	UD_EPRINTF("Cannot flush the HDF5 grid readiness flag\n");
+	set_needs_grids(file_id);
+	return 0;
 }
 
 int question_grids(const hid_t file_id)
 {
 	//int status = check_group(file_id, "/ms_dataset/mass_axis");
 	const int status = H5Lexists(file_id, "/ms_dataset/mass_axis", H5P_DEFAULT);
-	if (status == 0) { write_attr_int(file_id, "/config", "gridsflag", 0); }//printf("Grids not found %d\n", status);}
+	if (status <= 0) { return 0; }
 	return int_attr(file_id, "/config", "gridsflag", 0);
 }
 
@@ -494,7 +618,7 @@ int question_rawgrid(const hid_t file_id)
 {
 	//int status = check_group(file_id, "/ms_dataset/mass_axis");
 	const int status = H5Lexists(file_id, "/ms_dataset/raw_axis", H5P_DEFAULT);
-	if (status == 0) { write_attr_int(file_id, "/config", "gridsflag", 0); }//printf("Grids not found %d\n", status);}
+	if (status <= 0) { return 0; }
 	return int_attr(file_id, "/config", "gridsflag", 0);
 }
 
@@ -503,9 +627,11 @@ hid_t mh5openfile(const char *filename)
 	return H5Fopen(filename, H5F_ACC_RDWR, H5P_DEFAULT);
 }
 
-void mh5closefile(const hid_t file_id)
+int mh5closefile(const hid_t file_id)
 {
-	H5Fclose(file_id);
+	if (H5Fclose(file_id) >= 0) { return 1; }
+	UD_EPRINTF("Cannot close HDF5 output file\n");
+	return 0;
 }
 
 int mh5pathvalid(const hid_t file_id, const char *path)
@@ -526,28 +652,29 @@ static void no_hdf5(const char *function)
 
 int check_group(const hid_t file_id, char *dataname) { no_hdf5("check_group"); return 0; }
 int check_group_noexit(const hid_t file_id, char *dataname, const int silent) { no_hdf5("check_group_noexit"); return 0; }
-void delete_group(const hid_t file_id, const char *dataname) { no_hdf5("delete_group"); }
-int mh5getfilelength(const hid_t file_id, char *dataname) { no_hdf5("mh5getfilelength"); return 0; }
+int delete_group(const hid_t file_id, const char *dataname) { no_hdf5("delete_group"); return 0; }
+int mh5getfilelength(const hid_t file_id, const char *dataname) { no_hdf5("mh5getfilelength"); return 0; }
 int mh5readfile2d_axis_bounds(const hid_t file_id, const char *dataname, int *length, float *first, float *last) { no_hdf5("mh5readfile2d_axis_bounds"); return 0; }
-void mh5readfile2dcolumn(const hid_t file_id, char *dataname, float *outdata, const int col) { no_hdf5("mh5readfile2dcolumn"); }
-void mh5readfile2d(const hid_t file_id, char *dataname, const int lengthmz, float *dataMZ, float *dataInt) { no_hdf5("mh5readfile2d"); }
-void mh5readfile3d(const hid_t file_id, char *dataname, const int lengthmz, float *dataMZ, float *dataInt, float *data3) { no_hdf5("mh5readfile3d"); }
-void mh5readfile1d(const hid_t file_id, char *dataname, float *data) { no_hdf5("mh5readfile1d"); }
-void mh5writefile1d(const hid_t file_id, const char *dataname, const int length, const float *data1) { no_hdf5("mh5writefile1d"); }
-void mh5writefile2d(const hid_t file_id, const char *dataname, const int length, const float *data1, const float *data2) { no_hdf5("mh5writefile2d"); }
-void mh5writefile2d_grid(const hid_t file_id, const char *dataname, const int length1, const int length2, const float *data1) { no_hdf5("mh5writefile2d_grid"); }
+void mh5readfile2dcolumn(const hid_t file_id, const char *dataname, const int length, float *outdata, const int col) { no_hdf5("mh5readfile2dcolumn"); }
+void mh5readfile2d(const hid_t file_id, const char *dataname, const int length, float *dataMZ, float *dataInt) { no_hdf5("mh5readfile2d"); }
+void mh5readfile3d(const hid_t file_id, const char *dataname, const int length, float *dataMZ, float *dataInt, float *data3) { no_hdf5("mh5readfile3d"); }
+void mh5readfile1d(const hid_t file_id, const char *dataname, const int length, float *data) { no_hdf5("mh5readfile1d"); }
+int mh5readfile1d_optional(const hid_t file_id, const char *dataname, const int length, float *data) { return 0; }
+int mh5writefile1d(const hid_t file_id, const char *dataname, const int length, const float *data1) { no_hdf5("mh5writefile1d"); return 0; }
+int mh5writefile2d(const hid_t file_id, const char *dataname, const int length, const float *data1, const float *data2) { no_hdf5("mh5writefile2d"); return 0; }
+int mh5writefile2d_grid(const hid_t file_id, const char *dataname, const int length1, const int length2, const float *data1) { no_hdf5("mh5writefile2d_grid"); return 0; }
 int int_attr(const hid_t file_id, const char *gname, char *attr_name, int value) { no_hdf5("int_attr"); return value; }
 float float_attr(const hid_t file_id, const char *gname, char *attr_name, float value) { no_hdf5("float_attr"); return value; }
-void write_attr_int(const hid_t file_id, const char *gname, const char *attr_name, const int value) { no_hdf5("write_attr_int"); }
-void write_attr_float(const hid_t file_id, const char *gname, const char *attr_name, const float value) { no_hdf5("write_attr_float"); }
+int write_attr_int(const hid_t file_id, const char *gname, const char *attr_name, const int value) { no_hdf5("write_attr_int"); return 0; }
+int write_attr_float(const hid_t file_id, const char *gname, const char *attr_name, const float value) { no_hdf5("write_attr_float"); return 0; }
 Config mh5LoadConfig(Config config, hid_t file_id) { no_hdf5("mh5LoadConfig"); return config; }
-void makegroup(const hid_t file_id, const char *dataset) { no_hdf5("makegroup"); }
-void set_needs_grids(const hid_t file_id) { no_hdf5("set_needs_grids"); }
-void set_got_grids(const hid_t file_id) { no_hdf5("set_got_grids"); }
+int makegroup(const hid_t file_id, const char *dataset) { no_hdf5("makegroup"); return 0; }
+int set_needs_grids(const hid_t file_id) { no_hdf5("set_needs_grids"); return 0; }
+int set_got_grids(const hid_t file_id) { no_hdf5("set_got_grids"); return 0; }
 int question_grids(const hid_t file_id) { no_hdf5("question_grids"); return 0; }
 int question_rawgrid(const hid_t file_id) { no_hdf5("question_rawgrid"); return 0; }
 hid_t mh5openfile(const char *filename) { no_hdf5("mh5openfile"); return -1; }
-void mh5closefile(const hid_t file_id) { no_hdf5("mh5closefile"); }
+int mh5closefile(const hid_t file_id) { no_hdf5("mh5closefile"); return 0; }
 int mh5pathvalid(const hid_t file_id, const char *path) { no_hdf5("mh5pathvalid"); return 0; }
 
 #endif // UNIDEC_NO_HDF5

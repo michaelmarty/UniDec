@@ -108,9 +108,11 @@ class ImportWizard(ImportWizardFrame):
     def auto(self, evt, file_path=None, filtered_lines=None):
         if file_path is None and (filtered_lines is None or len(filtered_lines) <= 2):
             file_path = FileDialogs.open_file_dialog("Open File", "*.csv")
-            filtered_lines = []
+            if file_path is None:
+                return
 
         if file_path is not None:
+            filtered_lines = []
             # read in the comma-delimited import file
             f = open(file_path, 'r')
             lines = f.readlines()
@@ -186,15 +188,13 @@ class ImportWizard(ImportWizardFrame):
         f.close()
 
         # From line 1, get whether it should be linear, t-wave, ms, or ms times
-        if lines[0].startswith('ionMS import wizard'):
-            if 'Linear' in lines:
-                self.rb.SetSelection(0)
-            elif 'T-wave' in lines:
-                self.rb.SetSelection(1)
-            elif 'MS' in lines:
-                self.rb.SetSelection(2)
-            elif 'MS Times' in lines:
-                self.rb.SetSelection(3)
+        if len(lines) < 2:
+            return
+        header = lines[0].strip().split(',')
+        if header[0] == 'ionMS import wizard' and len(header) > 1:
+            selection = {"linear": 0, "t-wave": 1, "ms": 2, "ms times": 3}.get(header[1].strip().lower())
+            if selection is not None:
+                self.rb.SetSelection(selection)
 
         # From line 2, get column labels and set in grid
         cols = lines[1].strip().split(',')

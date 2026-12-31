@@ -154,6 +154,7 @@ class PlottingWindowBase(PlotBase, wx.Panel):
         if resetzoom:
             self.reset_zoom()
 
+        zoomvals = self.zoomvals
         if setupzoom:
             try:
                 self.setup_zoom([self.subplot1], self.zoomtype)
@@ -164,8 +165,14 @@ class PlottingWindowBase(PlotBase, wx.Panel):
                 self.zoomout()
             except:
                 pass
-        if self.zoomvals is not None:
-            self.set_zoomvals()
+        if zoomvals is not None:
+            if self.zoom is None:
+                self.set_zoomvals(zoomvals)
+            else:
+                xmin, xmax, ymin, ymax = zoomvals
+                # The draw callback records zoom values. Draw after setting both axes.
+                self.zoom.set_xlim(xmin, xmax, draw=False)
+                self.zoom.set_ylim(ymin, ymax, draw=False)
 
         self.canvas.draw()
         self.active_size = self.GetSize()
@@ -337,39 +344,7 @@ class PlottingWindowBase(PlotBase, wx.Panel):
         :param event: wx.Event
         :return: None
         """
-        if self.resizeflag:
-            # print(self.GetSize())
-            # print(self.GetClientSize())
-            if self.parent is not None:
-                pass
-                '''
-                print("Client Size:", self.parent.GetClientSize())
-                print("Parent Size:", self.parent.GetSize())
-                psize = self.parent.GetClientSize()
-                sizer = self.parent.GetSizer()
-                cellsize = sizer.GetCellSize(0, 0)
-                print("Cell Size:", cellsize)
-
-                halfcolumn = [psize[0] / 2, psize[1] / 2]
-                if cellsize[0] != 0:
-                    newcellsize = (cellsize[0] * halfcolumn[0] / cellsize[0], cellsize[1] * halfcolumn[0] / cellsize[0])
-                    print(newcellsize)
-                    # self.canvas.resize(*newcellsize)
-                    # self.canvas.SetSize(newcellsize)
-                    # self.canvas.SetMinSize(newcellsize)
-                    self.set_resize(newcellsize)'''
-
-            # self.canvas.SetMinSize(self.GetSize())
-            # self.SetMinSize(self.GetSize())
-
-            # self.SetSize(self.GetSize())
-            # self.canvas.SetClientSize(self.GetSize())
-            # self.canvas.SetMinClientSize(self.GetSize())
-            # print(self.GetClientSize())
-            # self.canvas.resize(self.GetSize())
-            # self.canvas.draw()
-            # self.SetClientSize(self.GetSize())
-            self.resizeflag = False
+        self.resizeflag = False
 
     def set_resize(self, newsize):
         self.SetSize(newsize)
@@ -546,9 +521,9 @@ class PlotAny(PlottingWindowBase, Plot1dBase, Plot2dBase):
         :param kwargs: Keywords passed to PlottingWindow
         :return: Plot2d object
         """
-        PlottingWindowBase.__init__(self, *args, **kwargs)
         Plot1dBase.__init__(self, *args, **kwargs)
-        Plot2dBase.__init__(self, *args, **kwargs)
+        PlottingWindowBase.__init__(self, *args, **kwargs)
+        self.is2d = True
 
 
 class NetworkFrame(PlottingWindowBase):

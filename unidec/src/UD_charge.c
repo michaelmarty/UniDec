@@ -115,7 +115,7 @@ void z_slice(const float *ivals, const int mindex, float *zdat, const int zlen, 
 
 void z_slice_range(const float *ivals, const int mindex1, const int mindex2, float *zdat, const int zlen, const float thresh)
 {
-	for (int i = mindex1; i < mindex2; i++)
+	for (int i = mindex1; i <= mindex2; i++)
 	{
 		for (int j = 0; j < zlen; j++)
 		{
@@ -267,9 +267,7 @@ void charge_peak_extracts(int argc, char *argv[], Config config, const int ultra
 		exit(1);
 	}
 
-	mh5readfile2dcolumn(config.file_id, poutdat, peakx, 0);
-
-	//mh5readfile1d(file_id, poutdat, peakx);
+	mh5readfile2dcolumn(config.file_id, poutdat, plen, peakx, 0);
 
 	int num = 0;
 	num = int_attr(config.file_id, "/ms_dataset", "num", num);
@@ -295,7 +293,13 @@ void charge_peak_extracts(int argc, char *argv[], Config config, const int ultra
 
 		int masslen = mh5getfilelength(config.file_id, outdat);
 		int zlen = mh5getfilelength(config.file_id, outdat2);
-		int glen = mh5getfilelength(config.file_id, outdat3);
+		const int glen = mh5getfilelength(config.file_id, outdat3);
+		if (masslen <= 0 || zlen <= 0 || glen / zlen != masslen || glen % zlen != 0) {
+			free(peakx);
+			free(extracts);
+			UD_EPRINTF("Invalid HDF5 mass grid size in %s.\n", outdat3);
+			UD_EXIT(12);
+		}
 
 		float *mass_ints = NULL;
 		float *massaxis = NULL;
@@ -334,7 +338,7 @@ void charge_peak_extracts(int argc, char *argv[], Config config, const int ultra
 			free(zaxis);
 			exit(1);
 		}
-		mh5readfile1d(config.file_id, outdat3, grid);
+		mh5readfile1d(config.file_id, outdat3, glen, grid);
 		float sum = 0;
 		float max = 0;
 		for (int j = 0; j < plen; j++)
@@ -392,13 +396,13 @@ void charge_peak_extracts(int argc, char *argv[], Config config, const int ultra
 	}
 
 	strcpy(dataset, "/peaks");
-	makegroup(config.file_id, dataset);
+	if (!makegroup(config.file_id, dataset)) { UD_EXIT(1); }
 	if (ultra)
 		strjoin(dataset, "/ultrazextracts", outdat);
 	else
 		strjoin(dataset, "/extracts", outdat);
 	printf("\tWriting Charge Extracts to: %s\t%d %d %f %f\n", outdat, config.exchoicez, config.exnormz, config.exwindow, config.exthresh);
-	mh5writefile2d_grid(config.file_id, outdat, num, plen, extracts);
+	if (!mh5writefile2d_grid(config.file_id, outdat, num, plen, extracts)) { UD_EXIT(1); }
 	free(peakx);
 	free(extracts);
 	//printf("Success!\n");
