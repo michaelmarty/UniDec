@@ -181,7 +181,9 @@ Intel libraries from the oneAPI are distributed under licenses found in the bin 
 
 RDKit libraries are gratefully used for LipiDec and are distributed under the CC-SA license. Please [cite them when using these features](https://www.rdkit.org/docs/Overview.html#citing-the-rdkit). 
 
-FFTW libraries are distributed under the GPL license, which is included alongside the relevant files.
+UniDec computes Fourier transforms with the Intel libraries on Windows x64 and with [PocketFFT](https://github.com/mreineck/pocketfft) on other systems. PocketFFT is distributed under the BSD 3-Clause license, which is included in unidec/src/pocketfft.
+
+UniDec no longer uses FFTW. The separate IsoDec and IsoGen packages do, and FFTW is distributed under the GPL license.
 
 ## UniDec Compatible File Types
 
@@ -256,8 +258,9 @@ If you would like to try to run experimental features from the v3 branch, this s
 
 The native executable and shared library are deployed to `unidec/bin/`.
 The native source and [CMake project](unidec/src/CMakeLists.txt) are in
-`unidec/src/`. Building requires CMake 3.25 or later, HDF5 with C and
-high-level libraries, and single-precision FFTW or Intel MKL.
+`unidec/src/`. Building requires CMake 3.25 or later and HDF5 with C and
+high-level libraries. Intel MKL is used if CMake finds it. Otherwise, the bundled
+PocketFFT is built, which needs a C++ compiler.
 
 From the UniDec repository root, run `bash ./build_native.sh` on Linux or
 macOS (Apple silicon; Intel Macs are not tested or supported). For an Intel
@@ -376,6 +379,12 @@ Injection-time weighting is now available for CD-MS as an experimental option. I
 Removed the Python version of CD-MS deconvolution and the EXE Mode menu that selected it. CD-MS now always uses the compiled engine.
 
 The Linux and macOS wheels now include every library that the engine needs, so Homebrew is no longer required on a Mac. The macOS wheel needs Apple silicon and macOS 15 or newer. The source no longer includes Linux or macOS programs, so run `build_native.sh` when installing from source.
+
+The Linux wheels now also include the presets, example data, and mass tables, which were missing. The Linux and macOS wheels no longer carry Windows programs.
+
+On a Mac, dialogs such as peak width, NativeZ, and figure settings could ignore what you entered, and the autocorrelation window failed to open. Both are fixed. Sorting the peak list on a Mac or Linux now keeps your selection, and CSV files with a UTF-8 header open from the Launcher.
+
+UniChromCD and UniChrom are faster. On Windows x64, they now use several threads for Fourier transforms, and the pip version uses Intel MKL. On other systems, PocketFFT replaces FFTW, which spent several seconds on setup before UniChromCD runs.
 
 PDF reports no longer need LaTeX.
 

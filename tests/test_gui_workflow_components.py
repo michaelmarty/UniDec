@@ -124,6 +124,18 @@ class TestGUIWorkflowComponents(unittest.TestCase):
             self.addCleanup(missing.Destroy)
             self.assertEqual(entries.size, 0)
 
+    def test_preset_menu_sorts_names_when_the_file_system_does_not(self):
+        from unidec.modules.isolated_packages import preset_manager
+
+        with TemporaryDirectory() as directory:
+            names = ["b.dat", "C.dat", "a.dat"]
+            for name in names:
+                Path(directory, name).touch()
+            with patch.object(preset_manager.os, "listdir", return_value=names):
+                menu, entries = preset_manager.make_preset_menu(directory)
+            self.addCleanup(menu.Destroy)
+            self.assertEqual([Path(path).name for _, path, _ in entries], ["a.dat", "b.dat", "C.dat"])
+
     def test_preset_browser_opens_selected_entry_and_reports_an_empty_menu(self):
         from unidec.modules.isolated_packages import preset_manager
 

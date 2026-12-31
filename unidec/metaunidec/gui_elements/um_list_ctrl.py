@@ -185,4 +185,3 @@ class SelectMarker(MarkerDialog):
         id = e.GetId()
         self.textmarker = self.mdkeys[id]
         self.EndModal(wx.ID_OK)
-        self.Destroy()

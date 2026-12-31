@@ -1,12 +1,13 @@
 import wx
 import numpy as np
 from unidec.modules.plotting import PlottingWindow
+from unidec.modules.gui_elements.modal_dialog import ModalDialog
 from unidec.tools import make_peak_shape, simp_string_to_value, isolated_peak_fit
 
 __author__ = 'Michael.Marty'
 
 
-class PeakTools1d(wx.Dialog):
+class PeakTools1d(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Create a dialog for fitting the peak shapes from the data.
@@ -14,7 +15,7 @@ class PeakTools1d(wx.Dialog):
         :param kwargs: Passed to wx.Dialog
         :return: None
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((700, 740))
         self.SetTitle("Peak Fitting Tools")
         self.config = None
@@ -119,7 +120,6 @@ class PeakTools1d(wx.Dialog):
         """
         self.config.psfun = self.ctlpsfun.GetSelection()
         self.config.mzsig = simp_string_to_value(self.ctlmzsig.GetValue())
-        self.Destroy()
         self.EndModal(wx.ID_OK)
 
     def on_close_cancel(self, e):
@@ -128,7 +128,6 @@ class PeakTools1d(wx.Dialog):
         :param e: Unused event
         :return: None
         """
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)
 
     def on_reset(self, e):
@@ -200,7 +199,7 @@ class PeakTools1d(wx.Dialog):
         pass
 
 
-class PeakTools2d(wx.Dialog):
+class PeakTools2d(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Create a dialog for fitting peak shapes in 2D IM-MS data. Fits 1D first in MS then flips to other dimension.
@@ -208,7 +207,7 @@ class PeakTools2d(wx.Dialog):
         :param kwargs:
         :return:
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((700, 750))
         self.SetTitle("Peak Fitting Tools")
         self.plot1 = None
@@ -352,7 +351,6 @@ class PeakTools2d(wx.Dialog):
         self.config.mzsig = simp_string_to_value(self.outmzsig.GetValue())
         setattr(self.config, self.width_field, simp_string_to_value(self.outdtsig.GetValue()))
         self.config.psfun = int(self.psfun) if self.flipflag else self.ctlpsfun.GetSelection()
-        self.Destroy()
         self.EndModal(wx.ID_OK)
 
     def on_close_cancel(self, e):
@@ -361,7 +359,6 @@ class PeakTools2d(wx.Dialog):
         :param e: Unused event
         :return: None
         """
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)
 
     def on_flip(self, e):

@@ -112,7 +112,7 @@ class TestFFTWindow(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as output:
             frame.on_get_peaks()
         self.assertIn("Peak value: 701.0", output.getvalue())
-        self.assertIn("Peak Fit: 701", output.getvalue())
+        self.assertAlmostEqual(float(output.getvalue().split("Peak Fit: ")[1].split()[0]), 701, places=5)
         with patch.object(self.fft.fitting, "isolated_peak_fit", side_effect=RuntimeError("did not converge")), \
                 redirect_stdout(io.StringIO()) as output:
             frame.on_get_peaks()

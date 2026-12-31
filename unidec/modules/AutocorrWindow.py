@@ -4,6 +4,7 @@ import wx
 
 from unidec.modules import peakstructure
 from unidec.modules.plotting import PlottingWindow
+from unidec.modules.gui_elements.modal_dialog import ModalDialog
 import unidec.tools as ud
 
 __author__ = 'Michael.Marty'
@@ -31,10 +32,10 @@ class CorrListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEdit
         wx.ListCtrl.__init__(self, parent, id_value, pos, size, style)
         listmix.ListCtrlAutoWidthMixin.__init__(self)
         listmix.TextEditMixin.__init__(self)
-        self.InsertColumn(1, "Mass Diff (Da)")
-        self.SetColumnWidth(1, width=100)  # , wx.LIST_AUTOSIZE)
         self.InsertColumn(0, "")
+        self.InsertColumn(1, "Mass Diff (Da)")
         self.SetColumnWidth(0, width=25)  # , wx.LIST_AUTOSIZE)
+        self.SetColumnWidth(1, width=100)  # , wx.LIST_AUTOSIZE)
 
     def populate(self, pks):
         """
@@ -79,7 +80,7 @@ class CorrListCtrlPanel(wx.Panel):
         self.SetAutoLayout(True)
 
 
-class AutocorrWindow(wx.Dialog):
+class AutocorrWindow(ModalDialog):
     """
     Dialog window for autocorrelation.
     """
@@ -91,7 +92,7 @@ class AutocorrWindow(wx.Dialog):
         :param kwargs: Passed to wx.Dialog
         :return: None
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((800, 600))
         self.SetTitle("Autocorrelation Plots")
         self.config = None
@@ -172,7 +173,6 @@ class AutocorrWindow(wx.Dialog):
         :return: None
         """
         self.EndModal(wx.ID_OK)
-        self.Destroy()
 
     def on_close_cancel(self, e):
         """
@@ -181,4 +181,3 @@ class AutocorrWindow(wx.Dialog):
         :return: None
         """
         self.EndModal(wx.ID_CANCEL)
-        self.Destroy()

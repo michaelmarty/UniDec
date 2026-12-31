@@ -6,7 +6,6 @@ python3-tk
 build-essential
 cmake
 pkg-config
-libfftw3-dev
 libhdf5-dev
 # To build with pyinstaller
 libgdk-pixbuf-2.0-dev

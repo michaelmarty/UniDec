@@ -113,7 +113,7 @@ class TestBatchExports(unittest.TestCase):
 
     def test_console_batch_reads_csv_and_opens_only_existing_reports(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             (root / "first.txt").touch()
             source = root / "batch.csv"
             pd.DataFrame({"Sample name": ["first.txt", "missing.txt"]}).to_csv(source, index=False)

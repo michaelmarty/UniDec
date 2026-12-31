@@ -1,6 +1,7 @@
 import os
 import wx
 from unidec import tools as ud
+from unidec.modules.gui_elements.modal_dialog import ModalDialog
 
 __author__ = 'Michael.Marty'
 
@@ -17,7 +18,7 @@ def setup_tab_box(tab, plot):
     tab.SetSizerAndFit(box1)
 
 
-class SingleInputDialog(wx.Dialog):
+class SingleInputDialog(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Simple dialog for a single textctrl input.
@@ -30,7 +31,7 @@ class SingleInputDialog(wx.Dialog):
             del kwargs["width"]
         else:
             self.width = 400
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((self.width, 200))
         self.value = None
         self.inputbox = None
@@ -67,7 +68,6 @@ class SingleInputDialog(wx.Dialog):
         """
         """
         self.EndModal(wx.ID_CANCEL)
-        self.Destroy()
 
     def on_close(self, e):
         """
@@ -77,11 +77,10 @@ class SingleInputDialog(wx.Dialog):
         """
         self.value = self.inputbox.GetValue()
         self.EndModal(wx.ID_OK)
-        self.Destroy()
         return self.value
 
 
-class DoubleInputDialog(wx.Dialog):
+class DoubleInputDialog(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Simple dialog for a two textctrl inputs.
@@ -89,7 +88,7 @@ class DoubleInputDialog(wx.Dialog):
         :param kwargs: Passed to wx.Dialog.
         :return: None
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((500, 200))
         self.value = None
         self.value2 = None
@@ -125,7 +124,6 @@ class DoubleInputDialog(wx.Dialog):
         """
         """
         self.EndModal(wx.ID_CANCEL)
-        self.Destroy()
 
     def on_close(self, e):
         """
@@ -133,14 +131,13 @@ class DoubleInputDialog(wx.Dialog):
         self.value = self.inputbox.GetValue()
         self.value2 = self.inputbox2.GetValue()
         self.EndModal(wx.ID_OK)
-        self.Destroy()
         return self.value, self.value2
 
 
 
 
 
-class MultiInputDialog(wx.Dialog):
+class MultiInputDialog(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Simple dialog for a multiple textctrl inputs.
@@ -148,7 +145,7 @@ class MultiInputDialog(wx.Dialog):
         :param kwargs: Passed to wx.Dialog.
         :return: None
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((500, 200))
         self.value = None
         self.inputbox = None
@@ -191,7 +188,6 @@ class MultiInputDialog(wx.Dialog):
         """
         """
         self.EndModal(wx.ID_CANCEL)
-        self.Destroy()
 
     def on_close(self, e):
         """
@@ -201,11 +197,10 @@ class MultiInputDialog(wx.Dialog):
             value = inputbox.GetValue()
             self.values.append(value)
         self.EndModal(wx.ID_OK)
-        self.Destroy()
         return self.values
 
 
-class AdditionalParameters(wx.Dialog):
+class AdditionalParameters(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Create a dialog for setting some obscure additional parameters.
@@ -213,7 +208,7 @@ class AdditionalParameters(wx.Dialog):
         :param kwargs: Passed to wx.Dialog
         :return: None
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((400, 200))
         self.SetTitle("Set Experimental Parameters")
         self.config = None
@@ -297,7 +292,6 @@ class AdditionalParameters(wx.Dialog):
         self.config.zerolog = ud.string_to_value(self.inputbox8.GetValue())
         # self.config.damp = ud.string_to_value(self.inputbox6.GetValue())
         self.EndModal(wx.ID_OK)
-        self.Destroy()
 
     def on_close_cancel(self, e):
         """
@@ -306,10 +300,9 @@ class AdditionalParameters(wx.Dialog):
         :return: None
         """
         self.EndModal(wx.ID_CANCEL)
-        self.Destroy()
 
 
-class SaveFigureDialog(wx.Dialog):
+class SaveFigureDialog(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Window for setting save figure parameters.
@@ -317,7 +310,7 @@ class SaveFigureDialog(wx.Dialog):
         :param kwargs: Passed to wx.Dialog
         :return: None
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((500, 300))
         self.SetTitle("Save Figures")
         self.config = None
@@ -441,7 +434,6 @@ class SaveFigureDialog(wx.Dialog):
                      float(self.b4.GetValue())]
         self.figsize = [float(self.widebox.GetValue()), float(self.tallbox.GetValue())]
         self.EndModal(wx.ID_OK)
-        self.Destroy()
 
     def on_close_cancel(self, e):
         """
@@ -450,7 +442,6 @@ class SaveFigureDialog(wx.Dialog):
         :return: None
         """
         self.EndModal(wx.ID_CANCEL)
-        self.Destroy()
 
     def on_choose_dir(self, e):
         """
@@ -466,7 +457,7 @@ class SaveFigureDialog(wx.Dialog):
         dlg.Destroy()
 
 
-class FileNameDialog(wx.Dialog):
+class FileNameDialog(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Window for renaming default file names.
@@ -474,7 +465,7 @@ class FileNameDialog(wx.Dialog):
         :param kwargs: Passed to wx.Dialog
         :return: None
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((250, 350))
         self.SetTitle("Change File Names")
         self.config = None
@@ -620,7 +611,6 @@ class FileNameDialog(wx.Dialog):
             self.config.dirname = dirval
             print(dirval)
         self.EndModal(wx.ID_OK)
-        self.Destroy()
 
     def on_close_cancel(self, e):
         """
@@ -629,6 +619,5 @@ class FileNameDialog(wx.Dialog):
         :return: None
         """
         self.EndModal(wx.ID_CANCEL)
-        self.Destroy()
 
 

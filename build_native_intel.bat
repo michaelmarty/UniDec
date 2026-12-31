@@ -11,10 +11,11 @@ if errorlevel 1 exit /b %errorlevel%
 
 set "CC=icx-cl"
 set "CXX=icx-cl"
-cmake -S "%~dp0unidec\src" -B "%UNIDEC_BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DUNIDEC_REQUIRE_INTELLLVM=ON
+cmake -S "%~dp0unidec\src" -B "%UNIDEC_BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DUNIDEC_REQUIRE_INTELLLVM=ON -DUNIDEC_REQUIRE_MKL=ON
 if errorlevel 1 exit /b %errorlevel%
+rem A failed link can return a negative code, which "if errorlevel 1" misses.
 cmake --build "%UNIDEC_BUILD_DIR%" --parallel
-if errorlevel 1 exit /b %errorlevel%
+if not "%errorlevel%"=="0" exit /b 1
 
 if not exist "%~dp0unidec\bin\UniDec.exe" exit /b 1
 if not exist "%~dp0unidec\bin\unideclib.dll" exit /b 1

@@ -12,6 +12,7 @@ from unidec.modules import matchtools
 import unidec.tools as ud
 from unidec.modules.plotting.color_utils import get_luminance
 from unidec.modules.gui_elements.list_controls import EditableListCtrl, delete_rows, selected_rows
+from unidec.modules.gui_elements.modal_dialog import ModalDialog
 
 '''
 Module for window defining the oligomers, the expected masses, and for matching peaks to the defined oligomers.
@@ -509,7 +510,7 @@ class CommonMasses(wx.ListCtrl,  # listmix.ListCtrlAutoWidthMixin,
         return self
 
 
-class MassSelection(wx.Dialog):
+class MassSelection(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Initialize the dialog
@@ -517,7 +518,7 @@ class MassSelection(wx.Dialog):
         :param kwargs: Passed to wx.Dialog
         :return: None
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.matchtype = None
         self.oligoindexes = None
         self.basemass = 0
@@ -1115,11 +1116,10 @@ class MassSelection(wx.Dialog):
         if not ud.isempty(matchlist):
             self.config.matchlist = matchlist
 
-        self.Destroy()
         try:
             self.EndModal(wx.ID_OK)
         except Exception as e:
-            pass
+            self.Destroy()
 
     def on_close_cancel(self, e):
         """
@@ -1130,7 +1130,6 @@ class MassSelection(wx.Dialog):
         if self._original_matches is not None:
             for peak, label, match, error in self._original_matches:
                 peak.label, peak.match, peak.matcherror = label, match, error
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)
 
     def pop_from_peaks(self, e):

@@ -267,7 +267,19 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
         # Used by the ColumnSorterMixin, see wx/lib/mixins/listctrl.py
         return self.list_ctrl
 
+    def SortListItems(self, col=-1, ascending=1):
+        listmix.ColumnSorterMixin.SortListItems(self, col, ascending)
+        self.OnSortOrderChanged()  # The mixin only calls this after a header click.
+
+    def OnSortOrderChanged(self):
+        # The list control on macOS and Linux clears the selection when it sorts.
+        for row in range(self.list_ctrl.GetItemCount()):
+            if self.list_ctrl.GetItemData(row) in self._sort_selection and not self.list_ctrl.IsSelected(row):
+                self.list_ctrl.Select(row)
+
     def GetColumnSorter(self):
+        self._sort_selection = {self.list_ctrl.GetItemData(row) for row in range(self.list_ctrl.GetItemCount())
+                                if self.list_ctrl.IsSelected(row)}
         self.itemDataMap = {}
         for row in range(self.list_ctrl.GetItemCount()):
             values = [self.list_ctrl.GetItemText(row, col) for col in range(5)]
@@ -753,5 +765,4 @@ class SelectMarker(MarkerDialog):
         textmarker = self.pks.textmarkers[id]
         self.pks.peaks[self.index].marker = marker
         self.pks.peaks[self.index].textmarker = textmarker
-        self.Destroy()
         self.EndModal(wx.ID_OK)

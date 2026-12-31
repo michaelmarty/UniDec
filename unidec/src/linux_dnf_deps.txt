@@ -3,10 +3,9 @@
 python3-wxpython4
 python3-tkinter
 # To build the C code with build_native.sh
-gcc
+gcc-c++
 cmake
 pkgconf-pkg-config
-fftw-devel
 hdf5-devel
 # To build with pyinstaller
 gdk-pixbuf2-devel

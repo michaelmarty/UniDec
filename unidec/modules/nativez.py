@@ -8,6 +8,7 @@ from scipy.interpolate import interp1d
 from wx.lib.agw import ultimatelistctrl as ulc
 from unidec import tools as ud
 from unidec.modules.plotting import PlottingWindow
+from unidec.modules.gui_elements.modal_dialog import ModalDialog
 from unidec.modules import MassFitter, offset_tools
 from unidec.modules.unidecstructure import UniDecConfig
 
@@ -48,7 +49,7 @@ class Zoffset:
         self.marker = marker
 
 
-class NativeZ(wx.Dialog):
+class NativeZ(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Create a dialog for examining the native charge/mass relationship and extraction specific CID states.
@@ -57,7 +58,7 @@ class NativeZ(wx.Dialog):
         :param kwargs: Passed to wx.Dialog
         :return: None
         """
-        # wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        # ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         super(NativeZ, self).__init__(style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         defaultsize = [1400, 1000]
         displaysize = wx.GetDisplaySize()
@@ -527,7 +528,6 @@ class NativeZ(wx.Dialog):
         self.config.zoffs = self.zoffs
         self.config.massoffset = float(self.ctlmassoffset.GetValue())
         self.config.extractshape = self.ctlfilt.GetSelection()
-        self.Destroy()
         self.EndModal(wx.ID_OK)
 
     def on_close_cancel(self, e):
@@ -536,7 +536,6 @@ class NativeZ(wx.Dialog):
         :param e: Unused event
         :return: None
         """
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)
 
 
@@ -716,5 +715,4 @@ if __name__ == "__main__":
         config=None,
         pks=None
     )
-    native_z.Show()
-    app.MainLoop()
+    native_z.ShowModal()

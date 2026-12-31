@@ -5,6 +5,7 @@ import numpy as np
 # import matplotlib.cm as cm
 import matplotlib as mpl
 from unidec.modules.plotting import PlottingWindow
+from unidec.modules.gui_elements.modal_dialog import ModalDialog
 # noinspection PyUnresolvedReferences
 import unidec.tools as ud
 from unidec.modules.IM_functions import (
@@ -117,7 +118,7 @@ class IMListCtrlPanel(wx.Panel):
         self.SetAutoLayout(True)
 
 
-class IMTools(wx.Dialog):
+class IMTools(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Initialize the dialog window.
@@ -126,7 +127,7 @@ class IMTools(wx.Dialog):
         :return: None
         """
         # super(IMTools, self).__init__(*args, **kwargs)
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((600, 800))
         self.SetTitle("Ion Mobility Tools")
         self.pnl = None
@@ -282,7 +283,6 @@ class IMTools(wx.Dialog):
         """
         self.get_from_gui(e)
         self.EndModal(wx.ID_OK)
-        self.Destroy()
 
     def on_close_cancel(self, e):
         """
@@ -291,7 +291,6 @@ class IMTools(wx.Dialog):
         :return: None
         """
         self.EndModal(wx.ID_CANCEL)
-        self.Destroy()
 
     def load_to_gui(self, e):
         """
@@ -383,7 +382,7 @@ class IMTools(wx.Dialog):
         self._calibration_panel.Layout()
 
 
-class IMToolExtract(wx.Dialog):
+class IMToolExtract(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Creates dialog window for performing extraction of IM data slices.
@@ -392,7 +391,7 @@ class IMToolExtract(wx.Dialog):
         :return: None
         """
         # super(IMToolExtract, self).__init__(*args, **kwargs)
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((800, 800))
         self.SetTitle("Ion Mobility Extraction Tools")
         self.plot1 = None
@@ -490,7 +489,6 @@ class IMToolExtract(wx.Dialog):
         self.get_from_gui(e)
         self.config.zout = self.zout
         self.EndModal(wx.ID_OK)
-        self.Destroy()
 
     def on_close_cancel(self, e):
         """
@@ -499,7 +497,6 @@ class IMToolExtract(wx.Dialog):
         :return: None
         """
         self.EndModal(wx.ID_CANCEL)
-        self.Destroy()
 
     def loadpeaks(self, e):
         """

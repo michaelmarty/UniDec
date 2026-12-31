@@ -430,9 +430,8 @@ class TestMassTools(unittest.TestCase):
         dlg.oligomerlistbox.add_line()
         dlg.on_match_all()
         dlg.set_tolerance(10)
-        with patch.object(dlg, "Destroy") as destroy, patch.object(dlg, "EndModal") as end:
+        with patch.object(dlg, "EndModal") as end:
             self.click(dlg, "Ok")
-            destroy.assert_called_once_with()
             end.assert_called_once_with(self.wx.ID_OK)
         self.assertEqual(self.config.matchtolerance, 10.)
         np.testing.assert_array_equal(self.config.masslist, [150.])
@@ -443,9 +442,8 @@ class TestMassTools(unittest.TestCase):
         dlg = self.dialog()
         dlg.masslistbox.clear()
         dlg.oligomerlistbox.clear()
-        with patch.object(dlg, "Destroy") as destroy, patch.object(dlg, "EndModal") as end:
+        with patch.object(dlg, "EndModal") as end:
             self.click(dlg, "Cancel")
-            destroy.assert_called_once_with()
             end.assert_called_once_with(self.wx.ID_CANCEL)
         self.assertEqual(self.config.masslist, [100., 200.])
         self.assertEqual(len(self.config.oligomerlist), 2)

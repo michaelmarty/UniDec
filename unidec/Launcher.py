@@ -21,7 +21,11 @@ import unidec
 from unidec._version import __version__
 from unidec.modules import isodec_paths  # Every app opened from here uses the same IsoDec.
 
+_text_locale = locale.setlocale(locale.LC_CTYPE)
 locale.setlocale(locale.LC_ALL, 'C')
+if sys.platform != "win32":
+    # The C locale would make Python read text files as ASCII, which fails on UTF-8 spectra.
+    locale.setlocale(locale.LC_CTYPE, _text_locale)
 
 
 class UniDecLauncher(object):

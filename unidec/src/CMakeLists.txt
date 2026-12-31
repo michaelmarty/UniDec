@@ -161,8 +161,9 @@ endif()
 
 #target_link_libraries(unidec PUBLIC unideclib)
 
-# Set linking for FFTW libraries
-# Find MKL (Math Kernel Library)
+# Set linking for the Fourier transforms. MKL is used where it is found, and the
+# bundled PocketFFT everywhere else. Both provide the same FFTW functions.
+option(UNIDEC_REQUIRE_MKL "Fail configuration unless Intel MKL is found" OFF)
 if(WIN32)
     # Link the Windows MKL implementation into both binaries so they can run
     # from unidec/bin after an MKL upgrade without finding versioned DLLs on PATH.
@@ -171,6 +172,7 @@ if(WIN32)
 endif()
 find_package(MKL QUIET)
 if (MKL_FOUND)
+    message(STATUS "Fourier transforms: Intel MKL")
     target_compile_definitions(unidec PRIVATE UNIDEC_USE_MKL)
     target_include_directories(unidec PRIVATE "${MKL_ROOT}/include")
     if (WIN32)
@@ -184,35 +186,27 @@ if (MKL_FOUND)
     set(FFTW_DIR "${MKL_ROOT}/include/fftw")
     include_directories("${FFTW_DIR}")
     message(STATUS "MKL Include: ${MKL_INCLUDE_DIRS}")
+elseif(UNIDEC_REQUIRE_MKL)
+    message(FATAL_ERROR "UNIDEC_REQUIRE_MKL is enabled, but CMake did not find Intel MKL.")
 else()
-    message("MKL not found. Looking for FFTW elsewhere.")
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(FFTW3F QUIET IMPORTED_TARGET fftw3f)
-    endif()
-
-    if(TARGET PkgConfig::FFTW3F)
-        target_link_libraries(unidec PUBLIC PkgConfig::FFTW3F)
-        target_link_libraries(unideclib PUBLIC PkgConfig::FFTW3F)
-    else()
-        find_path(FFTW3F_INCLUDE_DIR NAMES fftw3.h HINTS "${FFTW_ROOT}" ENV FFTW_ROOT PATH_SUFFIXES include)
-        find_library(FFTW3F_LIBRARY NAMES fftw3f HINTS "${FFTW_ROOT}" ENV FFTW_ROOT PATH_SUFFIXES lib lib64)
-        if(NOT FFTW3F_INCLUDE_DIR OR NOT FFTW3F_LIBRARY)
-            message(FATAL_ERROR "FFTW single-precision library not found. Install fftw3/fftw or set FFTW_ROOT.")
+    message(STATUS "Fourier transforms: PocketFFT")
+    enable_language(CXX)
+    find_package(Threads REQUIRED)
+    foreach(target unidec unideclib)
+        target_sources(${target} PRIVATE pocketfft/udfft.cpp)
+        target_compile_features(${target} PRIVATE cxx_std_17)
+        target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/pocketfft")
+        target_link_libraries(${target} PUBLIC Threads::Threads)
+        if(MSVC)
+            # Link the C++ runtime statically, because an older msvcp140.dll next to the
+            # program crashes in std::mutex. The C runtime stays shared with HDF5.
+            set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
+            target_link_options(${target} PRIVATE /NODEFAULTLIB:libucrt.lib /DEFAULTLIB:ucrt.lib)
         endif()
-        target_include_directories(unidec PRIVATE "${FFTW3F_INCLUDE_DIR}")
-        target_include_directories(unideclib PRIVATE "${FFTW3F_INCLUDE_DIR}")
-        target_link_libraries(unidec PUBLIC "${FFTW3F_LIBRARY}")
-        target_link_libraries(unideclib PUBLIC "${FFTW3F_LIBRARY}")
-    endif()
-
-    find_library(FFTW3F_THREADS_LIBRARY NAMES fftw3f_threads HINTS "${FFTW_ROOT}" ENV FFTW_ROOT PATH_SUFFIXES lib lib64)
-    if (FFTW3F_THREADS_LIBRARY)
-        target_compile_definitions(unidec PRIVATE UNIDEC_USE_FFTW_THREADS)
-        target_link_libraries(unidec PUBLIC ${FFTW3F_THREADS_LIBRARY})
-    endif()
+    endforeach()
 endif()
-
+# MKL and PocketFFT plan single-threaded transforms unless they are told otherwise.
+target_compile_definitions(unidec PRIVATE UNIDEC_USE_FFTW_THREADS)
 
 option(UNIDEC_ENABLE_OPENMP "Build UniDec with OpenMP parallelism" ON)
 option(UNIDEC_PROFILE_UNICHROM "Emit UniChrom wall-time phase timings" OFF)

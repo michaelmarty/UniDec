@@ -1,7 +1,9 @@
 """Test launcher routing, window buttons, and GUI test progress."""
 
 from importlib.util import find_spec
+import os
 import runpy
+import subprocess
 import sys
 import unittest
 from unittest.mock import Mock, call, patch
@@ -41,6 +43,12 @@ class TestLauncherRouting(unittest.TestCase):
                     if button:
                         expected.append(getattr(call, button)())
                     self.assertEqual(view.return_value.mock_calls, expected)
+
+    def test_import_keeps_the_text_encoding(self):
+        code = ("import locale; locale.setlocale(locale.LC_CTYPE, ''); before = locale.getpreferredencoding(False); "
+                "import unidec.Launcher; assert locale.getpreferredencoding(False) == before")
+        subprocess.run([sys.executable, "-c", code], check=True, timeout=120,
+                       env={**os.environ, "LC_ALL": "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"})
 
     def test_run_launcher_starts_presenter_or_passes_self_test_arguments(self):
         from unidec import gui_self_test

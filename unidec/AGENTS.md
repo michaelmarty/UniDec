@@ -5,8 +5,9 @@ This file applies to `public/UniDec/unidec/`, including the C/C++ engine in
 
 ## Native Code
 
-- CMake requires version 3.25, HDF5 C/HL, and single-precision FFTW or MKL;
-  OpenMP is optional.
+- CMake requires version 3.25, HDF5 C/HL, and a C++ compiler unless MKL is found;
+  OpenMP is optional. Fourier transforms use MKL where CMake finds it and the
+  bundled `src/pocketfft` elsewhere. Do not add FFTW, which is GPL.
 - Keep declarations, definitions, command dispatch, and CMake source lists in
   sync. Maintain portable C11/C++ across Windows and Linux (x64 and ARM64) and
   macOS (ARM64 only; Intel Macs are not supported), guarding platform-specific
@@ -55,7 +56,7 @@ cmake -S public/UniDec/unidec/src -B build/unidec -DCMAKE_BUILD_TYPE=Release
 cmake --build build/unidec --config Release --parallel
 ```
 
-Supply HDF5/FFTW roots or a toolchain as needed.
+Supply HDF5/MKL roots or a toolchain as needed.
 
 ## WSL Linux Validation
 
@@ -64,7 +65,7 @@ interpreter from the mounted drive. In Ubuntu under WSL2:
 
 ```shell
 sudo apt-get update
-sudo apt-get install --yes build-essential ninja-build pkg-config libhdf5-dev libfftw3-dev python3-venv
+sudo apt-get install --yes build-essential ninja-build pkg-config libhdf5-dev python3-venv
 python3 -m venv ~/.venvs/unidecdev
 ~/.venvs/unidecdev/bin/python -m pip install --upgrade pip "cmake>=3.25"
 ```

@@ -6,6 +6,7 @@ import wx.lib.mixins.listctrl as listmix
 
 from unidec.modules.plotting.color_utils import get_luminance
 from unidec.modules.gui_elements.file_drop import WindowFileDropTarget
+from unidec.modules.gui_elements.modal_dialog import ModalDialog
 
 
 class EditableListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMixin):
@@ -151,9 +152,9 @@ class DCDropTarget(WindowFileDropTarget):
         return 0
 
 
-class MarkerDialog(wx.Dialog):
+class MarkerDialog(ModalDialog):
     def __init__(self, *args, **kwargs):
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((285, 125))
         self.SetTitle("Pick the Peak Marker")
 
@@ -177,4 +178,3 @@ class MarkerDialog(wx.Dialog):
 
     def on_close_cancel(self, e):
         self.EndModal(wx.ID_CANCEL)
-        self.Destroy()

@@ -47,6 +47,7 @@ isodec = "isodec.__main__:main"
 
 [tool.setuptools]
 include-package-data = true
+license-files = ["LICENSE", "unidec/src/pocketfft/LICENSE.md"]
 
 [tool.setuptools.dynamic]
 version = {attr = "unidec._version.__version__"}

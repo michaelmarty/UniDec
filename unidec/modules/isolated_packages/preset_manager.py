@@ -27,7 +27,7 @@ def make_preset_menu(toppath=None, exclude_dir=None, topi=1500, ext="", exclude_
     never = "UniDec_Figures_and_Files"
 
     try:
-        for p1 in os.listdir(toppath):
+        for p1 in sorted(os.listdir(toppath), key=str.lower):
             path = os.path.join(toppath, p1)
             if os.path.isfile(path) and ext in os.path.splitext(path)[1] and exclude_ext not in os.path.splitext(path)[
                 1]:
@@ -39,7 +39,7 @@ def make_preset_menu(toppath=None, exclude_dir=None, topi=1500, ext="", exclude_
                     and os.path.split(path)[1] not in exclude_dir_list:
                 opmenu2 = wx.Menu()
                 opmenu.AppendSubMenu(opmenu2, p1)
-                for p in os.listdir(path):
+                for p in sorted(os.listdir(path), key=str.lower):
                     path2 = os.path.join(path, p)
                     if os.path.isfile(path2) and ext in os.path.splitext(path2)[1] and exclude_ext not in \
                             os.path.splitext(path2)[1]:
@@ -52,7 +52,7 @@ def make_preset_menu(toppath=None, exclude_dir=None, topi=1500, ext="", exclude_
                             and os.path.split(path2)[1] not in exclude_dir_list:
                         opmenu3 = wx.Menu()
                         opmenu2.AppendSubMenu(opmenu3, p)
-                        for p in os.listdir(path2):
+                        for p in sorted(os.listdir(path2), key=str.lower):
                             path3 = os.path.join(path2, p)
                             if os.path.isfile(path3) and ext in os.path.splitext(path3)[1] and exclude_ext not in \
                                     os.path.splitext(path3)[1]:
@@ -65,7 +65,7 @@ def make_preset_menu(toppath=None, exclude_dir=None, topi=1500, ext="", exclude_
                                     and os.path.split(path3)[1] not in exclude_dir_list:
                                 opmenu4 = wx.Menu()
                                 opmenu3.AppendSubMenu(opmenu4, p)
-                                for p in os.listdir(path3):
+                                for p in sorted(os.listdir(path3), key=str.lower):
                                     path4 = os.path.join(path3, p)
                                     if os.path.isfile(path4) and ext in os.path.splitext(path4)[
                                         1] and exclude_ext not in os.path.splitext(path4)[1]:

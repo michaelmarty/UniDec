@@ -9,6 +9,7 @@ import matplotlib as mpl
 from scipy.spatial.distance import euclidean
 
 from unidec.modules.plotting import PlottingWindow
+from unidec.modules.gui_elements.modal_dialog import ModalDialog
 from unidec.modules.isolated_packages import FileDialogs
 import unidec.tools as ud
 
@@ -242,7 +243,7 @@ class SmashListCtrlPanel(_SelectionListCtrlPanel):
     _list_type = SmashListCrtl
 
 
-class _SelectionDialog(wx.Dialog):
+class _SelectionDialog(ModalDialog):
     _cd_axis_label = "Arrival Time (ms)"
     _require_plot_data = False
     _reset_plot_zoom = False
@@ -255,7 +256,7 @@ class _SelectionDialog(wx.Dialog):
         :param kwargs: Passed to wx.Dialog
         :return: None
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetTitle(self._title)
         self.config = None
         self.data = []
@@ -355,7 +356,6 @@ class _SelectionDialog(wx.Dialog):
             rows = self._nonzero_ranges(rows)
         setattr(self.config, self._config_field, rows if len(rows) > 0 else [])
         self.EndModal(wx.ID_OK)
-        self.Destroy()
 
     @staticmethod
     def _nonzero_ranges(rows):
@@ -369,7 +369,6 @@ class _SelectionDialog(wx.Dialog):
         :return: None
         """
         self.EndModal(wx.ID_CANCEL)
-        self.Destroy()
 
     def on_clear(self, e):
         """

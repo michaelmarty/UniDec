@@ -58,7 +58,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           brew untap aws/tap 2>/dev/null || true
-          brew install fftw hdf5 libomp pkg-config
+          brew install hdf5 libomp pkg-config
 
       - name: Build native UniDec
         if: runner.os == 'macOS'
@@ -95,7 +95,7 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment_target }}
         run: |
           python -m pip install --upgrade build delocate wheel
-          rm -f unidec/bin/UniDec.exe unidec/bin/unidec.exe unidec/bin/unideclib.dll
+          rm -f unidec/bin/*.exe unidec/bin/*.dll unidec/bin/*.lib
           python -m build --wheel --outdir dist-macos
           python -m wheel tags --platform-tag "macosx_${MACOSX_DEPLOYMENT_TARGET/./_}_arm64" --remove dist-macos/*.whl
           delocate-wheel --require-archs arm64 --wheel-dir repaired-macos --verbose dist-macos/*.whl
@@ -107,7 +107,7 @@ jobs:
         run: |
           docker run --rm --volume "$PWD:/io" --workdir /io \
             quay.io/pypa/manylinux_2_28_${{ matrix.manylinux }} /bin/bash -euxo pipefail -c '
-              dnf install --assumeyes fftw-devel hdf5-devel
+              dnf install --assumeyes hdf5-devel
               export PATH=/opt/python/cp310-cp310/bin:$PATH
               python -m pip install --upgrade build cmake wheel
               bash ./build_native.sh
@@ -120,8 +120,10 @@ jobs:
                   sort -u
               )
               while IFS= read -r dependency; do
+                # Every Linux system that the wheel supports has the C++ runtime. A bundled older copy
+                # could replace the one that other Python packages need.
                 case "$(basename "$dependency")" in
-                  libc.so.*|libdl.so.*|libm.so.*|libpthread.so.*|librt.so.*|libutil.so.*)
+                  libstdc++.so.*|libgcc_s.so.*|libc.so.*|libdl.so.*|libm.so.*|libpthread.so.*|librt.so.*|libutil.so.*)
                     continue
                     ;;
                 esac
@@ -130,7 +132,9 @@ jobs:
               for binary in unidec/bin/unideclinux unidec/bin/*.so*; do
                 patchelf --force-rpath --set-rpath "\$ORIGIN" "$binary"
               done
-              rm -f unidec/bin/UniDec.exe unidec/bin/unidec.exe unidec/bin/unideclib.dll
+              rm -f unidec/bin/*.exe unidec/bin/*.dll unidec/bin/*.lib
+              # setuptools-git lists the data files, and git refuses a folder that another user owns.
+              git config --global --add safe.directory /io
               python -m build --wheel --outdir dist-linux
               python -m wheel tags --platform-tag linux_${{ matrix.manylinux }} --remove dist-linux/*.whl
               mkdir repaired-linux
@@ -178,7 +182,7 @@ jobs:
             artifact: native-windows-arm64
     env:
       ONEAPI_WINDOWS_URL: https://registrationcenter-download.intel.com/akdlm/IRC_NAS/bae85ab1-cfcd-4251-8d42-a0c27949ea33/intel-oneapi-toolkit-2026.0.0.193_offline.exe
-      ONEAPI_WINDOWS_COMPONENTS: intel.oneapi.win.cpp-dpcpp-common
+      ONEAPI_WINDOWS_COMPONENTS: intel.oneapi.win.cpp-dpcpp-common:intel.oneapi.win.mkl.devel
 
     steps:
       - name: Check out the tagged source
@@ -197,7 +201,7 @@ jobs:
         shell: pwsh
         run: |
           $vcpkgRoot = (Resolve-Path -LiteralPath $env:VCPKG_INSTALLATION_ROOT).Path.Replace('\', '/')
-          & "$vcpkgRoot/vcpkg.exe" install "hdf5[hl]:${{ matrix.triplet }}" "fftw3:${{ matrix.triplet }}"
+          & "$vcpkgRoot/vcpkg.exe" install "hdf5[hl]:${{ matrix.triplet }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $hdf5Libraries = "$vcpkgRoot/installed/${{ matrix.triplet }}/lib"
           if (-not (Get-ChildItem -LiteralPath $hdf5Libraries -Filter '*hdf5*hl*.lib')) {
@@ -205,7 +209,7 @@ jobs:
           }
           "VCPKG_ROOT_PATH=$vcpkgRoot" >> $env:GITHUB_ENV
 
-      - name: Install Intel oneAPI C compiler
+      - name: Install Intel oneAPI C compiler and MKL
         if: matrix.compiler == 'IntelLLVM'
         shell: cmd
         run: |
@@ -251,12 +255,15 @@ jobs:
           if errorlevel 1 exit /b 1
           call "C:\Program Files (x86)\Intel\oneAPI\compiler\latest\env\vars.bat"
           if errorlevel 1 exit /b 1
+          call "C:\Program Files (x86)\Intel\oneAPI\mkl\latest\env\vars.bat"
+          if errorlevel 1 exit /b 1
           set "CC=icx-cl"
           set "CXX=icx-cl"
-          cmake -S unidec/src -B build/unidec-release-intel -G Ninja -DCMAKE_BUILD_TYPE=Release -DUNIDEC_REQUIRE_INTELLLVM=ON -DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT_PATH%/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DHDF5_ROOT=%VCPKG_ROOT_PATH%/installed/${{ matrix.triplet }} -DFFTW_ROOT=%VCPKG_ROOT_PATH%/installed/${{ matrix.triplet }}
+          cmake -S unidec/src -B build/unidec-release-intel -G Ninja -DCMAKE_BUILD_TYPE=Release -DUNIDEC_REQUIRE_INTELLLVM=ON -DUNIDEC_REQUIRE_MKL=ON -DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT_PATH%/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DHDF5_ROOT=%VCPKG_ROOT_PATH%/installed/${{ matrix.triplet }}
           if errorlevel 1 exit /b 1
+          rem A failed link can return a negative code. The older program in the source must not be used then.
           cmake --build build/unidec-release-intel --parallel
-          if errorlevel 1 exit /b 1
+          if not "%errorlevel%"=="0" exit /b 1
           for %%D in (libiomp5md.dll libmmd.dll svml_dispmd.dll) do (
             for /f "delims=" %%P in ('where %%D') do copy /y "%%P" "unidec\bin\%%D"
             if not exist "unidec\bin\%%D" (
@@ -273,7 +280,6 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT_PATH/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} `
             -DHDF5_ROOT="$env:VCPKG_ROOT_PATH/installed/${{ matrix.triplet }}" `
-            -DFFTW_ROOT="$env:VCPKG_ROOT_PATH/installed/${{ matrix.triplet }}" `
             -DUNIDEC_ENABLE_OPENMP=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build/unidec-windows-arm64 --config Release --parallel
@@ -423,6 +429,22 @@ jobs:
           windows_arm_wheel, = Path('distpypi').glob('*-none-win_arm64.whl')
           macos_arm_wheel, = Path('distpypi').glob('*-none-macosx_15_0_arm64.whl')
           sdist, = Path('distpypi').glob('*.tar.gz')
+          for path in sorted(Path('distpypi').iterdir()):
+              size = path.stat().st_size / 1e6
+              print(f'{path.name}: {size:.1f} MB')
+              if size > 100:
+                  raise RuntimeError(f'{path.name} is larger than the 100 MB that PyPI accepts.')
+          for wheel in Path('distpypi').glob('*.whl'):
+              with zipfile.ZipFile(wheel) as archive:
+                  names = set(archive.namelist())
+              for name in ('mass_table.csv', 'unimod.sqlite', 'Example Data/ADH.txt', 'Presets/CDMS/GroEL_CDMS_1_conf.dat'):
+                  if f'unidec/bin/{name}' not in names:
+                      raise RuntimeError(f'{wheel.name} does not contain {name}.')
+              # FFTW is GPL, so no wheel may bundle it.
+              if any('fftw' in Path(name).name.lower() and not name.endswith('.h') for name in names):
+                  raise RuntimeError(f'{wheel.name} bundles FFTW.')
+              if not any('.dist-info/' in name and name.endswith('pocketfft/LICENSE.md') for name in names):
+                  raise RuntimeError(f'{wheel.name} does not contain the PocketFFT license.')
           with zipfile.ZipFile(universal_wheel) as archive:
               for name, source in x64_binaries.items():
                   packaged = archive.read(f'unidec/bin/{name}')
@@ -437,7 +459,7 @@ jobs:
               names = set(archive.namelist())
               if 'unidec/bin/libunideclib.dylib' not in names:
                   raise RuntimeError('macOS ARM64 wheel does not contain the UniDec library.')
-              for library in ('libhdf5', 'libfftw3f', 'libomp'):
+              for library in ('libhdf5', 'libomp'):
                   if not any(name.startswith(f'unidec/.dylibs/{library}') for name in names):
                       raise RuntimeError(f'macOS ARM64 wheel does not bundle {library}.')
               mode = archive.getinfo('unidec/bin/unidecmac').external_attr >> 16
