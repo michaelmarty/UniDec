@@ -5,6 +5,7 @@ import gc
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -33,6 +34,16 @@ class WorkerSpec:
     generate_hdf5: bool = False
 
 
+def _waters_workers():
+    """Return the Waters worker when its test data, which is not bundled, is configured."""
+    data = os.environ.get("UNIDEC_IMPORTER_TEST_DATA")
+    if not data or sys.platform != "win32" or platform.machine().upper() != "AMD64":
+        return ()
+    # resolve_fixture keeps absolute paths, so this one is not looked up in Example Data.
+    fixture = str(Path(data).resolve() / "test_waters.raw")
+    return (WorkerSpec("unidec-waters", "UniDec Waters", fixture, "unidec"),)
+
+
 WORKERS = (
     WorkerSpec("unidec", "UniDec", "ADH.txt", "unidec"),
     WorkerSpec("unidec-im", "UniDec IM", "IMMS/aqpz.dat", "unidec-im"),
@@ -48,7 +59,7 @@ WORKERS = (
     WorkerSpec("metaunidec", "MetaUniDec", "UniChrom/SEC_Native_Bispecific_Special.raw",
                "metaunidec", generate_hdf5=True),
     WorkerSpec("unichrom-cd", "UniChromCD", "CDMS/BgalGroEL.dmt", "unichrom-cd"),
-)
+) + _waters_workers()
 WORKER_BY_NAME = {worker.name: worker for worker in WORKERS}
 
 
@@ -176,7 +187,7 @@ def _validate_application(app, spec, fixture):
     if not recorded or Path(recorded).resolve().parent != fixture.resolve().parent:
         raise AssertionError("application did not record the copied fixture path")
 
-    if spec.application == "unidec":
+    if spec.name == "unidec":
         app.on_auto()
         mass = np.asarray(app.eng.data.massdat)
         _finite_nonempty(mass, "ADH deconvolution")

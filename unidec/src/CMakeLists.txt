@@ -193,6 +193,8 @@ else()
     enable_language(CXX)
     find_package(Threads REQUIRED)
     foreach(target unidec unideclib)
+        # Visual Studio projects ignore the C++17 setting of a target that links as C.
+        set_property(TARGET ${target} PROPERTY LINKER_LANGUAGE CXX)
         target_sources(${target} PRIVATE pocketfft/udfft.cpp)
         target_compile_features(${target} PRIVATE cxx_std_17)
         target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/pocketfft")

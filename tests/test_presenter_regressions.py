@@ -337,7 +337,8 @@ class TestPresenterRegressions(unittest.TestCase):
                         Path(config.recentfile).touch()
                         return Mock(system="Linux")
 
-                    with patch.object(self.wx, "App"), patch.object(mainwindow, "Mainwindow", side_effect=create_view):
+                    with patch.object(self.wx, "App"), patch("sys.argv", ["unichrom"]), \
+                            patch.object(mainwindow, "Mainwindow", side_effect=create_view):
                         opened = presenter.on_open_ud(1)
                     self.assertEqual(opened.eng.config.original_file, "collection_spectrum_2.txt")
                     exported = Path(presenter.eng.config.udir, opened.eng.config.original_file)

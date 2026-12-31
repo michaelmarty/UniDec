@@ -19,7 +19,7 @@ packaging
 pandas
 pillow
 plotly
-pymzml
+pymzml!=2.7.2
 isodec>=2.0.3
 pyisogen>=1.1.4
 UniDecImporter>=1.0.5

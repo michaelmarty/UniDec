@@ -3,6 +3,7 @@
 import ast
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import unittest
@@ -67,7 +68,8 @@ def package_test_paths():
     return included, excluded
 
 
-def run_windows_tests(test_paths):
+def run_isolated_tests(test_paths):
+    """Run most GUI modules in their own process, so a crash or hang names the module that caused it."""
     from tests.run_headless_tests import HEADLESS_TEST_MODULES
 
     headless = {name.rsplit(".", 1)[-1] for name in HEADLESS_TEST_MODULES}
@@ -77,19 +79,22 @@ def run_windows_tests(test_paths):
     groups.extend((["-m", "unittest", "-v"], [p], 300) for p in test_paths
                   if p.stem not in headless and p.stem not in SHARED_PRESENTER_MODULES)
     failed = []
-    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONFAULTHANDLER="1")
     for command, paths, timeout in groups:
         if not paths:
             continue
         names = [f"tests.{p.stem}" for p in paths]
         print(f"Running {', '.join(names)}", flush=True)
         process = subprocess.Popen([sys.executable, *command, *names],
-                                   cwd=PACKAGE_DIRECTORY, env=env)
+                                   cwd=PACKAGE_DIRECTORY, env=env, start_new_session=True)
         try:
             returncode = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                           capture_output=True, check=False, timeout=30)
+            if sys.platform == "win32":
+                subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                               capture_output=True, check=False, timeout=30)
+            else:
+                os.killpg(process.pid, signal.SIGKILL)
             process.wait(timeout=30)
             failed.extend(p.name for p in paths)
             print(f"Timed out after {timeout} s: {', '.join(names)}", flush=True)
@@ -130,7 +135,7 @@ def main():
             if path.stem in NATIVE_WORKFLOW_MODULES:
                 print(f"Excluded {path.name}: runs in separate native suite", flush=True)
         test_paths = [path for path in test_paths if path.stem not in NATIVE_WORKFLOW_MODULES]
-    run_tests = run_windows_tests if sys.platform == "win32" else run_shared_tests
+    run_tests = run_isolated_tests if sys.platform in ("win32", "darwin") else run_shared_tests
     raise SystemExit(0 if run_tests(test_paths) else 1)
 
 

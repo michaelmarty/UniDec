@@ -16,6 +16,7 @@ class TestTestRunners(unittest.TestCase):
         for first, timeout in (("test_gui_launch", 300), ("test_tools_peaks", 900),
                                ("test_gunidec", 900)):
             with self.subTest(first=first), \
+                    patch.object(automatic.sys, "platform", "win32"), \
                     patch.object(automatic.subprocess, "Popen") as popen, \
                     patch.object(automatic.subprocess, "run") as kill, \
                     redirect_stdout(StringIO()) as output:
@@ -23,7 +24,7 @@ class TestTestRunners(unittest.TestCase):
                 process.pid = 12345
                 process.wait.side_effect = [subprocess.TimeoutExpired("fake", timeout), 1, 0]
                 paths = [Path(first + ".py"), Path("test_parameter_panels.py")]
-                self.assertFalse(automatic.run_windows_tests(paths))
+                self.assertFalse(automatic.run_isolated_tests(paths))
                 self.assertEqual(popen.call_count, 2)
                 self.assertEqual(process.wait.call_args_list[0].kwargs, {"timeout": timeout})
                 self.assertEqual(process.wait.call_args_list[-1].kwargs, {"timeout": 300})
@@ -31,6 +32,18 @@ class TestTestRunners(unittest.TestCase):
                 self.assertIn(f"Timed out after {timeout} s", output.getvalue())
                 self.assertIn(first + ".py", output.getvalue())
                 self.assertIn("tests.test_parameter_panels", popen.call_args.args[0])
+
+    def test_hung_macos_group_is_killed_with_its_children(self):
+        with patch.object(automatic.sys, "platform", "darwin"), \
+                patch.object(automatic.subprocess, "Popen") as popen, \
+                patch.object(automatic.os, "killpg", create=True) as kill, \
+                patch.object(automatic.signal, "SIGKILL", 9, create=True), \
+                redirect_stdout(StringIO()):
+            popen.return_value.pid = 12345
+            popen.return_value.wait.side_effect = [subprocess.TimeoutExpired("fake", 300), 1]
+            self.assertFalse(automatic.run_isolated_tests([Path("test_gui_launch.py")]))
+        self.assertTrue(popen.call_args.kwargs["start_new_session"])
+        kill.assert_called_once_with(12345, 9)
 
     def test_required_native_workflow_reports_a_missing_binary_as_failure(self):
         from tests import test_bundled_cd_processing as cd
@@ -65,13 +78,13 @@ class TestTestRunners(unittest.TestCase):
         self.assertEqual({path.stem for path in paths}, headless_names | gui_names)
         self.assertTrue(set(automatic.SHARED_PRESENTER_MODULES) <= gui_names)
 
-    def test_windows_runs_headless_and_presenters_once_and_keeps_gui_isolated(self):
+    def test_isolated_run_does_headless_and_presenters_once_and_keeps_gui_isolated(self):
         paths = [Path(name + ".py") for name in (
             "test_tools_peaks", "test_cd_engine", "test_gunidec",
             "test_unidec_presbase", "test_gui_launch", "test_parameter_panels")]
         with patch.object(automatic.subprocess, "Popen") as run, redirect_stdout(StringIO()):
             run.return_value.wait.return_value = 0
-            self.assertTrue(automatic.run_windows_tests(paths))
+            self.assertTrue(automatic.run_isolated_tests(paths))
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual(len(commands), 4)
         self.assertEqual(commands[0][1:], ["tests/run_headless_tests.py",
@@ -87,7 +100,7 @@ class TestTestRunners(unittest.TestCase):
         paths = [Path("test_tools_peaks.py"), Path("test_gui_launch.py")]
         with patch.object(automatic.subprocess, "Popen") as run, redirect_stdout(StringIO()) as output:
             run.return_value.wait.return_value = 1
-            self.assertFalse(automatic.run_windows_tests(paths))
+            self.assertFalse(automatic.run_isolated_tests(paths))
         self.assertEqual(run.call_count, 2)
         self.assertIn("test_tools_peaks", output.getvalue())
         self.assertIn("test_gui_launch", output.getvalue())

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -21,6 +22,27 @@ class TestGuiSelfTest(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
         for worker in gui_self_test.WORKERS:
             self.assertTrue(gui_self_test.resolve_fixture(worker.fixture).exists())
+
+    def test_waters_worker_requires_configured_data_on_windows_x64(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for data, system, machine, expected in ((directory, "win32", "AMD64", True),
+                                                    ("", "win32", "AMD64", False),
+                                                    (directory, "win32", "ARM64", False),
+                                                    (directory, "linux", "x86_64", False)):
+                with self.subTest(data=bool(data), system=system, machine=machine), \
+                        patch.dict(os.environ, UNIDEC_IMPORTER_TEST_DATA=data), \
+                        patch.object(gui_self_test.sys, "platform", system), \
+                        patch.object(gui_self_test.platform, "machine", return_value=machine):
+                    workers = gui_self_test._waters_workers()
+                self.assertEqual(bool(workers), expected)
+                if expected:
+                    # Missing configured data must fail instead of being skipped.
+                    self.assertFalse(workers[0].optional)
+                    with self.assertRaises(FileNotFoundError):
+                        gui_self_test.resolve_fixture(workers[0].fixture)
+                    Path(directory, "test_waters.raw").mkdir()
+                    self.assertEqual(gui_self_test.resolve_fixture(workers[0].fixture),
+                                     Path(directory).resolve() / "test_waters.raw")
 
     def test_copy_fixture_supports_files_and_directories(self):
         with tempfile.TemporaryDirectory() as source_dir, tempfile.TemporaryDirectory() as output_dir:
