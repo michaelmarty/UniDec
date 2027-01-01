@@ -272,6 +272,11 @@ class TestGUIWorkflowComponents(unittest.TestCase):
                     self.assertIn(expected, html.ToText())
                 finally:
                     help_window.Destroy()
+        # MetaUniDec opens its help topics without a parent.
+        help_window = HelpDlg(1)
+        self.addCleanup(help_window.Destroy)
+        self.assertIsNone(help_window.GetParent())
+        self.assertEqual(help_window.GetTitle(), "Help")
 
     @staticmethod
     def periodic_spectra():
