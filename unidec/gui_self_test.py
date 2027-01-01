@@ -350,7 +350,8 @@ def run_controller(report_path=None, timeout=120, callback=None, cancel_event=No
                         "status": FAIL,
                         "message": f"Could not read worker report: {error}",
                     }
-                if return_code != 0:
+                skipped = return_code == 2 and result.get("status") == SKIP
+                if return_code != 0 and not skipped:
                     result["status"] = FAIL
                     result["message"] = f"Worker exited {return_code}. {result.get('message', '')}".rstrip()
             else:

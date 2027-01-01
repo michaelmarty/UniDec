@@ -120,6 +120,27 @@ class TestGuiSelfTest(unittest.TestCase):
         self.assertEqual(report["summary"][gui_self_test.FAIL], 1)
         self.assertIn("exited 7", report["results"][0]["message"])
 
+    def test_controller_accepts_only_a_reported_skip_with_the_skip_exit_code(self):
+        worker = gui_self_test.WORKERS[0]
+        for reported, return_code, expected in ((gui_self_test.SKIP, 2, gui_self_test.SKIP),
+                                                (gui_self_test.SKIP, 7, gui_self_test.FAIL),
+                                                (gui_self_test.PASS, 2, gui_self_test.FAIL)):
+            def run_process(command, timeout, cancel_event=None):
+                report_path = Path(command[command.index("--report") + 1])
+                report_path.write_text(json.dumps({"status": reported, "message": "Details"}), encoding="utf-8")
+                return return_code, "", "", None
+
+            with self.subTest(reported=reported, return_code=return_code), \
+                    tempfile.TemporaryDirectory() as directory, \
+                    patch.object(gui_self_test, "WORKERS", (worker,)), \
+                    patch.object(gui_self_test, "_run_process", side_effect=run_process):
+                report = gui_self_test.run_controller(Path(directory, "report.json"))
+                self.assertEqual(report["results"][0]["status"], expected)
+                self.assertEqual(report["summary"][expected], 1)
+                self.assertEqual(report["success"], expected == gui_self_test.SKIP)
+                if expected == gui_self_test.SKIP:
+                    self.assertEqual(report["results"][0]["message"], "Details")
+
     def test_controller_reports_cancellation_before_first_worker(self):
         cancel_event = threading.Event()
         cancel_event.set()
