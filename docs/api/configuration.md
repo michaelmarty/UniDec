@@ -29,7 +29,7 @@ assert config.validate_parameters(selection) == selection
 assert config.parameter_values(("startz", "endz")) == initial
 assert config.update_parameters(selection) == selection
 assert config.parameter_values(("startz", "endz")) == selection
-assert config.numz == 17
+assert config.endz - config.startz + 1 == 17
 ```
 
 ```{toctree}
@@ -42,5 +42,5 @@ generated/parameters
 
 | Entry point | Supported operations |
 | --- | --- |
-| {any}`ParameterSpec <unidec.modules.unidecstructure.ParameterSpec>` | Defines parameter metadata for the schema. |
+| {any}`ParameterSpec <unidec.modules.unidec_parameters.ParameterSpec>` | Defines parameter metadata for the schema. |
 | {any}`UniDecConfig <unidec.modules.unidecstructure.UniDecConfig>` | {any}`parameter_schema <unidec.modules.unidecstructure.UniDecConfig.parameter_schema>`, {any}`parameter_values <unidec.modules.unidecstructure.UniDecConfig.parameter_values>`, {any}`validate_parameters <unidec.modules.unidecstructure.UniDecConfig.validate_parameters>`, {any}`update_parameters <unidec.modules.unidecstructure.UniDecConfig.update_parameters>` |

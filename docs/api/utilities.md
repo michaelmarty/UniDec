@@ -16,3 +16,5 @@ The [scientific analysis guide](../guides/scientific-analysis.md) gives runnable
 | Input readers | `UniDecImporter.get_importer` and the [importer guide](../guides/importing.md) | Selects a reader by extension and path type. The guide covers supported formats, vendor SDKs, array shapes, and scan or time selection. |
 
 Start with the [API map](index.md) if you need an end-to-end workflow. Search the [internal module reference](internals/index.md) for implementation details and additional expert symbols.
+
+Pass `averagine_type` to select the IsoGen model (default `"PEPTIDE"`). Set `return_neutral=True` to get `(envelope, neutral_envelope)` from one calculation. Both arrays use the same intensity cutoff and contain the same intensities. The first array uses the requested charge, and the second uses neutral mass. To migrate an integer-charge call from `fast_calc_averagine_isotope_dist_dualoutput`, pass the old `type` as `averagine_type` and the old `isotopethresh` as `threshold` (previously `0.01` by default).

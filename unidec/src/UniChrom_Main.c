@@ -69,16 +69,20 @@ static int mirrored_scan_UniChrom(int scan, const int scan_count)
 
 
 static int initialize_fft_UniChrom(UniChromFFT *context, const int size[3],
-                                   const float dtsig, const int zero_padding)
+                                   const float chromsig, const int zero_padding)
 {
     memset(context, 0, sizeof(*context));
-    const int64_t padding = (int64_t)ceilf(3.0f * dtsig);
+    const double padding_value = ceilf(3.0f * chromsig);
+    if (!(padding_value >= 0 && padding_value <= (INT_MAX - size[2]) / 2)) {
+        fprintf(stderr, "UniChrom FFT grid is too large\n");
+        return 0;
+    }
+    const int64_t padding = (int64_t)padding_value;
     const int64_t padded_scan_count = (int64_t)size[2] + 2 * padding;
     const int64_t real_length = padded_scan_count * size[0];
     const int64_t spectrum_length = padded_scan_count * (size[0] / 2 + 1);
     if (real_length <= 0 || real_length > INT_MAX ||
-        spectrum_length <= 0 || spectrum_length > INT_MAX ||
-        padding < 0 || padding > INT_MAX || padded_scan_count > INT_MAX) {
+        spectrum_length <= 0 || spectrum_length > INT_MAX) {
         fprintf(stderr, "UniChrom FFT grid is too large\n");
         return 0;
     }
@@ -183,22 +187,36 @@ static void fold_scans_UniChrom(UniChromFFT *context)
 }
 
 
-/* The caller fills real_work; the inverse result remains unnormalized. */
 static void execute_convolution_UniChrom(const fftwf_complex *kernel_fft,
                                          const int conjugate_kernel,
                                          UniChromFFT *context)
 {
-    fftwf_execute(context->forward_plan);
-    #pragma omp parallel for schedule(static) if(context->spectrum_length >= UNICHROM_OMP_MIN_LENGTH)
-    for (int i = 0; i < context->spectrum_length; i++) {
-        const float a = context->spectrum_work[i][0];
-        const float b = context->spectrum_work[i][1];
-        const float c = kernel_fft[i][0];
-        const float d = conjugate_kernel ? -kernel_fft[i][1] : kernel_fft[i][1];
-        context->spectrum_work[i][0] = a * c - b * d;
-        context->spectrum_work[i][1] = b * c + a * d;
+    execute_real_fft_convolution(context->forward_plan, context->backward_plan,
+                                 context->spectrum_work, kernel_fft, context->spectrum_length,
+                                 conjugate_kernel, UNICHROM_OMP_MIN_LENGTH);
+}
+
+static void project_charges_UniChrom(UniChromFFT *context, const float *cube,
+                                     const int charge_count, const int *allowed_offsets,
+                                     const int *allowed_charges)
+{
+    const int length = context->scan_count * context->mz_count;
+    #pragma omp parallel for schedule(static) if(length >= UNICHROM_OMP_MIN_LENGTH)
+    for (int index = 0; index < length; index++) {
+        const float *row = cube + (size_t)index * charge_count;
+        float value = 0;
+        if (allowed_offsets != NULL) {
+            const int mz = index % context->mz_count;
+            for (int p = allowed_offsets[mz]; p < allowed_offsets[mz + 1]; p++) {
+                value += row[allowed_charges[p]];
+            }
+        } else {
+            for (int charge = 0; charge < charge_count; charge++) {
+                value += row[charge];
+            }
+        }
+        context->cropped_work[index] = value;
     }
-    fftwf_execute(context->backward_plan);
 }
 
 
@@ -249,9 +267,9 @@ static int make_kernel_fft_UniChrom(fftwf_complex *kernel_fft,
     }
     for (int scan = context->padded_scan_count - 1; scan >= 0; scan--) {
         const float scan_peak = context->padded_scan_count == 1 ? 1.0f :
-            mzpeakshape(0, (float)scan, config.dtsig, config.psfun) +
+            mzpeakshape(0, (float)scan, config.chromsig, config.psfun) +
             mzpeakshape((float)context->padded_scan_count, (float)scan,
-                        config.dtsig, config.psfun);
+                        config.chromsig, config.psfun);
         for (int mz = 0; mz < size[0]; mz++) {
             context->real_work[(size_t)scan * size[0] + mz] =
                 scan_peak * context->real_work[mz];
@@ -268,20 +286,8 @@ static int make_kernel_fft_UniChrom(fftwf_complex *kernel_fft,
 }
 
 
-static void normalize_kernel_fft_UniChrom(fftwf_complex *kernel_fft,
-                                          const int length)
-{
-    const float inverse_sum = 1.0f / kernel_fft[0][0];
-    #pragma omp parallel for schedule(static) if(length >= UNICHROM_OMP_MIN_LENGTH)
-    for (int i = 0; i < length; i++) {
-        kernel_fft[i][0] *= inverse_sum;
-        kernel_fft[i][1] *= inverse_sum;
-    }
-}
-
-
 static void make_allowed_grid_UniChrom(const Config config,
-                                       const float *mz_axis, const float *mz_sum,
+                                       const float *mz_axis, const float *mz_support,
                                        const int mz_count, char *allowed)
 {
     for (int mz = 0; mz < mz_count; mz++) {
@@ -290,7 +296,7 @@ static void make_allowed_grid_UniChrom(const Config config,
             const float mass = calcmass(mz_axis[mz], charge, config.adductmass);
             const float native_limit = nativecharge(mass, 0);
             allowed[index2D(config.numz, mz, charge_index)] =
-                mz_sum[mz] > config.intthresh &&
+                mz_support[mz] > config.intthresh &&
                 mass > config.masslb && mass < config.massub &&
                 (float)charge < native_limit + config.nativezub &&
                 (float)charge > native_limit + config.nativezlb;
@@ -314,6 +320,32 @@ static void clear_disallowed_UniChrom(float *cube, const char *allowed,
 }
 
 
+static void clear_missing_samples_UniChrom(float *cube, const float *observed,
+                                            const int point_count, const int charge_count,
+                                            const float threshold)
+{
+    #pragma omp parallel for schedule(static) if(point_count >= UNICHROM_OMP_MIN_LENGTH)
+    for (int point = 0; point < point_count; point++) {
+        if (!(observed[point] > threshold)) {
+            memset(cube + (size_t)point * charge_count, 0, (size_t)charge_count * sizeof(float));
+        }
+    }
+}
+
+
+void normalize_output_UniChrom(float *cube, const int length, const float data_max,
+                               const float fit_max, const int datanorm)
+{
+    const float reference_max = datanorm == 1 ? Max(cube, length) : fit_max;
+    if (reference_max > 0 && data_max > 0) {
+        const float divisor = reference_max / data_max;
+        if (divisor > 0 && isfinite(divisor) && divisor != 1) {
+            Normalize(length, cube, divisor);
+        }
+    }
+}
+
+
 static void scale_merged_sum_UniChrom(float *sum, const int sum_length,
                                       const float *grid, const int grid_length,
                                       const int datanorm)
@@ -328,7 +360,7 @@ static void scale_merged_sum_UniChrom(float *sum, const int sum_length,
 }
 
 
-static void find_mass_axis_UniChrom(const Config config, const float *cube,
+static int find_mass_axis_UniChrom(const Config config, const float *cube,
                                     const char *allowed, const float *mz_axis,
                                     const int size[3], float *mass_min,
                                     float *mass_max)
@@ -336,7 +368,12 @@ static void find_mass_axis_UniChrom(const Config config, const float *cube,
     if (config.fixedmassaxis) {
         *mass_min = config.masslb;
         *mass_max = config.massub;
-        return;
+        return 1;
+    }
+    if (cube == NULL) {
+        *mass_min = floorf(config.masslb / config.massbins) * config.massbins;
+        *mass_max = ceilf(config.massub / config.massbins) * config.massbins;
+        return 1;
     }
     const float cube_max = Max(cube, size[2] * size[0] * size[1]);
     const float cutoff = cube_max * 0.000001f;
@@ -344,7 +381,7 @@ static void find_mass_axis_UniChrom(const Config config, const float *cube,
     unsigned char *above_cutoff = calloc((size_t)scan_length, sizeof(*above_cutoff));
     if (above_cutoff == NULL) {
         fprintf(stderr, "Unable to allocate UniChrom mass axis workspace\n");
-        exit(11);
+        return 0;
     }
     /* Test contiguous cells together so each scan's cache lines are read once. */
     const int block_size = 4096;
@@ -383,23 +420,30 @@ static void find_mass_axis_UniChrom(const Config config, const float *cube,
     }
     *mass_min = floorf(*mass_min / config.massbins) * config.massbins;
     *mass_max = ceilf(*mass_max / config.massbins) * config.massbins;
+    return 1;
 }
 
 
-void transform_mass_grid_UniChrom(Config config, const float *cube,
+int transform_mass_grid_UniChrom(Config config, const float *cube,
                                   const float *mz_axis, const int scan_count,
                                   const int mz_count, const int charge_count,
                                   const float mass_min, const float mass_max,
                                   float *mass_axis, const int mass_count,
                                   float *mass_grid)
 {
+    if (config.poolflag < 0 || config.poolflag > 2) {
+        fprintf(stderr, "Invalid UniChrom poolflag %d\n", config.poolflag);
+        return 1987;
+    }
     const int scan_length = mz_count * charge_count;
     int *charges = malloc((size_t)charge_count * sizeof(int));
     float *masses = config.poolflag == 0 ?
         malloc((size_t)scan_length * sizeof(float)) : NULL;
     if (charges == NULL || (config.poolflag == 0 && masses == NULL)) {
         fprintf(stderr, "Unable to allocate UniChrom mass transform indexes\n");
-        exit(11);
+        free(charges);
+        free(masses);
+        return 11;
     }
     for (int charge_index = 0; charge_index < charge_count; charge_index++) {
         charges[charge_index] = config.startz + charge_index;
@@ -430,19 +474,55 @@ void transform_mass_grid_UniChrom(Config config, const float *cube,
             IntegrateTransform(config, &decon, masses, mass_max, mass_min);
         } else if (config.poolflag == 1) {
             InterpolateTransform(config, &decon, &input);
-        } else if (config.poolflag == 2) {
-            SmartTransform(config, &decon, &input);
         } else {
-            fprintf(stderr, "Invalid UniChrom poolflag %d\n", config.poolflag);
-            exit(1987);
+            SmartTransform(config, &decon, &input);
         }
     }
     free(charges);
     free(masses);
+    return 0;
 }
 
 
-static void write_outputs_UniChrom(const Config config, const float *cube,
+int doubledec_UniChrom(const Config *config, float *mass_grid, const int scan_count,
+                      const float *mass_axis, const int mass_count)
+{
+    if (!config->doubledec) { return 0; }
+
+    char path[] = "/config/doubledec_kernel";
+    if (!check_group_noexit(config->file_id, path, 1)) {
+        fprintf(stderr, "UniChrom DoubleDec requires an embedded kernel in %s\n", path);
+        return 12;
+    }
+    const int length = mh5getfilelength(config->file_id, path);
+    if (length == 0) {
+        fprintf(stderr, "UniChrom DoubleDec kernel %s is empty\n", path);
+        return 12;
+    }
+    float *axis = calloc((size_t)length, sizeof(float));
+    float *weights = calloc((size_t)length, sizeof(float));
+    if (!axis || !weights) {
+        fprintf(stderr, "Unable to allocate UniChrom DoubleDec kernel\n");
+        free(axis);
+        free(weights);
+        return 11;
+    }
+    mh5readfile2d(config->file_id, path, length, axis, weights);
+    const int success = doubledec_mass_grid(mass_grid, scan_count, mass_axis, mass_count,
+                                            axis, weights, length);
+    free(axis);
+    free(weights);
+    if (!success) {
+        fprintf(stderr, "UniChrom DoubleDec could not use %s or reconstruct the mass grid. "
+                        "Use a strictly increasing mass axis and finite, nonnegative intensities "
+                        "with at least one positive intensity in the kernel.\n", path);
+        return 12;
+    }
+    return 0;
+}
+
+
+static int write_outputs_UniChrom(const Config config, const float *cube,
                                    const char *allowed, const int *allowed_offsets,
                                    const int *allowed_charges, const float *mz_axis,
                                    const int size[3])
@@ -452,58 +532,81 @@ static void write_outputs_UniChrom(const Config config, const float *cube,
     const int mz_count = size[0];
     const int charge_count = size[1];
     const int scan_length = mz_count * charge_count;
+    int result = 11;
+    float *mass_axis = NULL, *mass_grid = NULL, *mass_sum = NULL;
     float *mz_grid = calloc((size_t)scan_count * mz_count, sizeof(float));
     float *mz_sum = calloc((size_t)mz_count, sizeof(float));
     if (mz_grid == NULL || mz_sum == NULL) {
         fprintf(stderr, "Unable to allocate UniChrom m/z outputs\n");
-        exit(11);
+        goto cleanup;
     }
-    #pragma omp parallel for schedule(static) if(scan_count > 1)
-    for (int scan = 0; scan < scan_count; scan++) {
-        const float *scan_cube = cube + (size_t)scan * scan_length;
-        for (int mz = 0; mz < mz_count; mz++) {
-            float value = 0;
-            if (allowed_offsets != NULL) {
-                for (int p = allowed_offsets[mz]; p < allowed_offsets[mz + 1]; p++) {
-                    value += scan_cube[index2D(charge_count, mz, allowed_charges[p])];
+    // A NULL cube represents a collection with no signal in any scan.
+    if (cube != NULL) {
+        #pragma omp parallel for schedule(static) if(scan_count > 1)
+        for (int scan = 0; scan < scan_count; scan++) {
+            const float *scan_cube = cube + (size_t)scan * scan_length;
+            for (int mz = 0; mz < mz_count; mz++) {
+                float value = 0;
+                if (allowed_offsets != NULL) {
+                    for (int p = allowed_offsets[mz]; p < allowed_offsets[mz + 1]; p++) {
+                        value += scan_cube[index2D(charge_count, mz, allowed_charges[p])];
+                    }
+                } else {
+                    for (int charge = 0; charge < charge_count; charge++) {
+                        const int index = index2D(charge_count, mz, charge);
+                        if (allowed[index]) { value += scan_cube[index]; }
+                    }
                 }
-            } else {
-                for (int charge = 0; charge < charge_count; charge++) {
-                    const int index = index2D(charge_count, mz, charge);
-                    if (allowed[index]) { value += scan_cube[index]; }
-                }
+                mz_grid[(size_t)scan * mz_count + mz] = value;
             }
-            mz_grid[(size_t)scan * mz_count + mz] = value;
         }
-    }
-    for (int scan = 0; scan < scan_count; scan++) {
-        for (int mz = 0; mz < mz_count; mz++) {
-            mz_sum[mz] += mz_grid[(size_t)scan * mz_count + mz];
+        for (int scan = 0; scan < scan_count; scan++) {
+            for (int mz = 0; mz < mz_count; mz++) {
+                mz_sum[mz] += mz_grid[(size_t)scan * mz_count + mz];
+            }
         }
+        scale_merged_sum_UniChrom(mz_sum, mz_count, mz_grid,
+                                  scan_count * mz_count, config.datanorm);
     }
-    scale_merged_sum_UniChrom(mz_sum, mz_count, mz_grid,
-                              scan_count * mz_count, config.datanorm);
     UNICHROM_PROFILE_END(output_mz);
 
     UNICHROM_PROFILE_START(output_mass);
     float mass_min = 0;
     float mass_max = 0;
-    find_mass_axis_UniChrom(config, cube, allowed, mz_axis, size,
-                            &mass_min, &mass_max);
-    const int mass_count = 1 + (int)((mass_max - mass_min) / config.massbins);
-    float *mass_axis = calloc((size_t)mass_count, sizeof(float));
-    float *mass_grid = calloc((size_t)scan_count * mass_count, sizeof(float));
-    float *mass_sum = calloc((size_t)mass_count, sizeof(float));
+    if (!(config.massbins > 0) || !isfinite(config.massbins)) {
+        fprintf(stderr, "Invalid UniChrom mass bin size\n");
+        goto cleanup;
+    }
+    if (!find_mass_axis_UniChrom(config, cube, allowed, mz_axis, size,
+                                 &mass_min, &mass_max)) {
+        goto cleanup;
+    }
+    const float mass_steps = (mass_max - mass_min) / config.massbins;
+    // Per-scan mass_data stores two floats per mass bin.
+    if (!(mass_steps >= 0 && (double)mass_steps < INT_MAX / 2) ||
+        (int64_t)scan_count * (1 + (int)mass_steps) > INT_MAX) {
+        fprintf(stderr, "Invalid or oversized UniChrom mass output grid\n");
+        goto cleanup;
+    }
+    const int mass_count = 1 + (int)mass_steps;
+    mass_axis = calloc((size_t)mass_count, sizeof(float));
+    mass_grid = calloc((size_t)scan_count * mass_count, sizeof(float));
+    mass_sum = calloc((size_t)mass_count, sizeof(float));
     if (mass_axis == NULL || mass_grid == NULL || mass_sum == NULL) {
         fprintf(stderr, "Unable to allocate UniChrom mass outputs (%d bins)\n", mass_count);
-        exit(11);
+        goto cleanup;
     }
     for (int mass = 0; mass < mass_count; mass++) {
         mass_axis[mass] = mass_min + (float)mass * config.massbins;
     }
-    transform_mass_grid_UniChrom(config, cube, mz_axis, scan_count, mz_count,
-                                 charge_count, mass_min, mass_max, mass_axis,
-                                 mass_count, mass_grid);
+    if (cube != NULL) {
+        result = transform_mass_grid_UniChrom(config, cube, mz_axis, scan_count, mz_count,
+                                              charge_count, mass_min, mass_max, mass_axis,
+                                              mass_count, mass_grid);
+        if (result != 0) { goto cleanup; }
+    }
+    result = doubledec_UniChrom(&config, mass_grid, scan_count, mass_axis, mass_count);
+    if (result != 0) { goto cleanup; }
     for (int scan = 0; scan < scan_count; scan++) {
         for (int mass = 0; mass < mass_count; mass++) {
             mass_sum[mass] += mass_grid[(size_t)scan * mass_count + mass];
@@ -514,33 +617,41 @@ static void write_outputs_UniChrom(const Config config, const float *cube,
     UNICHROM_PROFILE_END(output_mass);
 
     UNICHROM_PROFILE_START(output_hdf5);
-    mh5writefile1d(config.file_id, "/ms_dataset/mz_grid",
-                   scan_count * mz_count, mz_grid);
-    mh5writefile1d(config.file_id, "/ms_dataset/mz_axis", mz_count, mz_axis);
-    mh5writefile1d(config.file_id, "/ms_dataset/mz_sum", mz_count, mz_sum);
-    mh5writefile1d(config.file_id, "/ms_dataset/mass_grid",
-                   scan_count * mass_count, mass_grid);
-    mh5writefile1d(config.file_id, "/ms_dataset/mass_axis", mass_count, mass_axis);
-    mh5writefile1d(config.file_id, "/ms_dataset/mass_sum", mass_count, mass_sum);
+    if (!mh5writefile1d(config.file_id, "/ms_dataset/mz_grid", scan_count * mz_count, mz_grid) ||
+        ! mh5writefile1d(config.file_id, "/ms_dataset/mz_axis", mz_count, mz_axis) ||
+        ! mh5writefile1d(config.file_id, "/ms_dataset/mz_sum", mz_count, mz_sum) ||
+        ! mh5writefile1d(config.file_id, "/ms_dataset/mass_grid", scan_count * mass_count, mass_grid) ||
+        ! mh5writefile1d(config.file_id, "/ms_dataset/mass_axis", mass_count, mass_axis) ||
+        ! mh5writefile1d(config.file_id, "/ms_dataset/mass_sum", mass_count, mass_sum)) {
+        result = 1;
+        goto cleanup;
+    }
 
     for (int scan = 0; scan < scan_count; scan++) {
         char group[1024];
         char path[1024];
         snprintf(group, sizeof(group), "/ms_dataset/%d", scan);
         snprintf(path, sizeof(path), "/ms_dataset/%d/mass_data", scan);
-        mh5writefile2d(config.file_id, path, mass_count, mass_axis,
-                       mass_grid + (size_t)scan * mass_count);
-        write_attr_int(config.file_id, group, "length_mz", mz_count);
-        write_attr_int(config.file_id, group, "length_mass", mass_count);
-        write_attr_float(config.file_id, group, "mzsig", config.mzsig);
-        write_attr_float(config.file_id, group, "dtsig", config.dtsig);
+        if (!mh5writefile2d(config.file_id, path, mass_count, mass_axis, mass_grid + (size_t)scan * mass_count) ||
+            ! write_attr_int(config.file_id, group, "length_mz", mz_count) ||
+            ! write_attr_int(config.file_id, group, "length_mass", mass_count) ||
+            ! write_attr_float(config.file_id, group, "mzsig", config.mzsig) ||
+            ! write_attr_float(config.file_id, group, "chromsig", config.chromsig)) {
+            result = 1;
+            goto cleanup;
+        }
     }
-    set_got_grids(config.file_id);
+    if (!set_got_grids(config.file_id)) {
+        result = 1;
+        goto cleanup;
+    }
     UNICHROM_PROFILE_END(output_hdf5);
     printf("UniChrom outputs: %d x %d m/z grid; %d x %d mass grid\n",
            scan_count, mz_count, scan_count, mass_count);
+cleanup:
     free(mz_grid); free(mz_sum);
     free(mass_axis); free(mass_grid); free(mass_sum);
+    return result;
 }
 
 
@@ -631,8 +742,8 @@ int run_chromatogram(int argc, char *argv[], Config config)
                                       "unichromzeropad", 0);
     const int scan_count = int_attr(config.file_id, "/ms_dataset", "num", 0);
     if (scan_count < 1 || config.numz < 1 ||
-        !(config.dtsig > 0) || !isfinite(config.dtsig)) {
-        fprintf(stderr, "Invalid UniChrom scan, charge, or dtsig configuration\n");
+        !(config.chromsig > 0) || !isfinite(config.chromsig)) {
+        fprintf(stderr, "Invalid UniChrom scan, charge, or chromsig configuration\n");
         H5Fclose(config.file_id);
         return 2;
     }
@@ -649,13 +760,15 @@ int run_chromatogram(int argc, char *argv[], Config config)
     UNICHROM_PROFILE_START(preprocess);
     printf("UniChrom: processing and linearizing %d spectra\n", scan_count);
     for (int scan = 0; scan < scan_count; scan++) {
-        config.metamode = scan;
+        config.active_index = scan;
         config.silent = 1;
-        process_data(argc, argv, config);
+        if (!process_data(argc, argv, config)) { goto cleanup_file_UniChrom; }
     }
     UNICHROM_PROFILE_END(preprocess);
     UNICHROM_PROFILE_START(grid_io);
-    make_grid(argc, argv, config, "/processed_data", "/mz_grid", "/mz_axis", "/mz_sum");
+    if (!make_grid(argc, argv, config, "/processed_data", "/mz_grid", "/mz_axis", "/mz_sum")) {
+        goto cleanup_file_UniChrom;
+    }
     UNICHROM_PROFILE_END(grid_io);
     UNICHROM_PROFILE_START(setup);
 
@@ -670,34 +783,50 @@ int run_chromatogram(int argc, char *argv[], Config config)
     const int scan_length = mz_count * config.numz;
     const int cube_length = scan_length * scan_count;
     float *mz_axis = calloc((size_t)mz_count, sizeof(float));
-    float *mz_sum = calloc((size_t)mz_count, sizeof(float));
+    float *mz_support = calloc((size_t)mz_count, sizeof(float));
     float *observed = fftwf_malloc((size_t)observed_length * sizeof(float));
     float *charge_axis = calloc((size_t)config.numz, sizeof(float));
     char *allowed = calloc((size_t)scan_length, sizeof(char));
     int *allowed_offsets = NULL;
     int *allowed_charges = NULL;
-    if (mz_axis == NULL || mz_sum == NULL || observed == NULL ||
+    if (mz_axis == NULL || mz_support == NULL || observed == NULL ||
         charge_axis == NULL || allowed == NULL) {
         fprintf(stderr, "Unable to allocate UniChrom input arrays\n");
         goto cleanup_inputs_UniChrom;
     }
-    mh5readfile1d(config.file_id, "/ms_dataset/mz_axis", mz_axis);
-    mh5readfile1d(config.file_id, "/ms_dataset/mz_sum", mz_sum);
-    mh5readfile1d(config.file_id, "/ms_dataset/mz_grid", observed);
+    mh5readfile1d(config.file_id, "/ms_dataset/mz_axis", mz_count, mz_axis);
+    mh5readfile1d(config.file_id, "/ms_dataset/mz_grid", observed_length, observed);
+    const int charge_smoothing_requested = config.zsig != 0 && config.numit != 0;
+    if (charge_smoothing_requested && config.intthresh != 0) {
+        // Keep a shared neighborhood entry whenever any scan meets the threshold.
+        memcpy(mz_support, observed, (size_t)mz_count * sizeof(float));
+        for (int scan = 1; scan < scan_count; scan++) {
+            const float *scan_observed = observed + (size_t)scan * mz_count;
+            for (int mz = 0; mz < mz_count; mz++) {
+                mz_support[mz] = fmaxf(mz_support[mz], scan_observed[mz]);
+            }
+        }
+    } else {
+        mh5readfile1d(config.file_id, "/ms_dataset/mz_sum", mz_count, mz_support);
+    }
     for (int charge = 0; charge < config.numz; charge++) {
         charge_axis[charge] = (float)(config.startz + charge);
     }
-    make_allowed_grid_UniChrom(config, mz_axis, mz_sum, mz_count, allowed);
+    make_allowed_grid_UniChrom(config, mz_axis, mz_support, mz_count, allowed);
 
     int allowed_count = 0;
     for (int i = 0; i < scan_length; i++) { allowed_count += allowed[i] != 0; }
     if (allowed_count == 0) {
+        if (IsAllZero(observed, observed_length)) {
+            result = write_outputs_UniChrom(config, NULL, allowed, NULL, NULL, mz_axis, size);
+            goto cleanup_inputs_UniChrom;
+        }
         fprintf(stderr, "UniChrom mass/charge constraints exclude the full grid\n");
         goto cleanup_inputs_UniChrom;
     }
     /* For genuinely sparse charge masks, cache the allowed charge indices per
      * m/z row.  Dense masks keep the simple contiguous loop. */
-    if (allowed_count * 4 < scan_length * 3) {
+    if ((int64_t)allowed_count * 4 < (int64_t)scan_length * 3) {
         allowed_offsets = calloc((size_t)mz_count + 1, sizeof(int));
         allowed_charges = calloc((size_t)allowed_count, sizeof(int));
         if (allowed_offsets != NULL && allowed_charges != NULL) {
@@ -720,19 +849,21 @@ int run_chromatogram(int argc, char *argv[], Config config)
     printf("UniChrom dimensions: %d chromatography x %d m/z x %d charge (%d cells)\n",
            scan_count, mz_count, config.numz, cube_length);
     printf("UniChrom peak widths: chromatography %g scans, m/z %g (internal sigma units)\n",
-           config.dtsig, config.mzsig);
+           config.chromsig, config.mzsig);
 
     float *blur = fftwf_malloc((size_t)cube_length * sizeof(float));
     float *scratch = fftwf_malloc((size_t)cube_length * sizeof(float));
     float *oldblur = fftwf_malloc((size_t)cube_length * sizeof(float));
     float *sensitivity = fftwf_malloc((size_t)observed_length * sizeof(float));
     IntraDecon unidec_blur = InitIntraDecon();
-    int *nztab = config.suppression_harmonic > 0 ?
+    fftwf_complex *kernel_fft = NULL;
+    const int need_charges = config.suppression_harmonic > 0 || config.orbimode == 1;
+    int *nztab = need_charges ?
         calloc((size_t)config.numz, sizeof(int)) : NULL;
     float *smoothing_sums = config.psig >= 1 ?
         calloc((size_t)scan_count * config.numz, sizeof(float)) : NULL;
     if (blur == NULL || scratch == NULL || oldblur == NULL || sensitivity == NULL ||
-        (config.suppression_harmonic > 0 && nztab == NULL) ||
+        (need_charges && nztab == NULL) ||
         (config.psig >= 1 && smoothing_sums == NULL)) {
         fprintf(stderr, "Unable to allocate UniChrom iteration arrays\n");
         goto cleanup_processing_UniChrom;
@@ -763,6 +894,7 @@ int run_chromatogram(int argc, char *argv[], Config config)
     }
     const int batched_mean_blur = unidec_blur.numclose == 3 &&
                                   unidec_blur.log_blur != NULL && scan_count > 1;
+    const int mask_charge_smoothing = charge_smoothing_requested && unidec_blur.numclose > 1;
 
 #ifdef _OPENMP
     const int fft_thread_count = omp_get_max_threads();
@@ -782,20 +914,19 @@ int run_chromatogram(int argc, char *argv[], Config config)
         fftwf_plan_with_nthreads(fft_thread_count);
     }
 #endif
-    if (!initialize_fft_UniChrom(&fft_context, size, config.dtsig,
+    if (!initialize_fft_UniChrom(&fft_context, size, config.chromsig,
                                  zero_padding)) {
         goto cleanup_processing_UniChrom;
     }
     printf("UniChrom scan boundary: %s padding, %d scans per side\n",
            fft_context.mirror_padding ? "mirrored" : "zero",
            fft_context.scan_padding);
-    fftwf_complex *kernel_fft = fftwf_malloc(
+    kernel_fft = fftwf_malloc(
         (size_t)fft_context.spectrum_length * sizeof(fftwf_complex));
     if (kernel_fft == NULL ||
         !make_kernel_fft_UniChrom(kernel_fft, &fft_context, size,
                                   mz_axis, config) ||
         !make_sensitivity_UniChrom(sensitivity, kernel_fft, &fft_context)) {
-        fftwf_free(kernel_fft);
         goto cleanup_processing_UniChrom;
     }
     UNICHROM_PROFILE_END(setup);
@@ -860,6 +991,12 @@ int run_chromatogram(int argc, char *argv[], Config config)
         regularizer_tick = unichrom_profile_time();
 #endif
         if (unidec_blur.numclose > 1) {
+            // The neighborhood indexes are shared across scans. Zero-valued inputs
+            // give missing neighbors the same treatment as the ragged scan mask.
+            if (mask_charge_smoothing) {
+                clear_missing_samples_UniChrom(blur, observed, observed_length,
+                                               config.numz, config.intthresh);
+            }
             if (batched_mean_blur) {
                 blur_it_mean_three_batches(&unidec_blur, scratch, blur, scan_count, config.zerolog);
             } else {
@@ -872,6 +1009,10 @@ int run_chromatogram(int argc, char *argv[], Config config)
                 }
             }
             float *swap = blur; blur = scratch; scratch = swap;
+            if (mask_charge_smoothing) {
+                clear_missing_samples_UniChrom(blur, observed, observed_length,
+                                               config.numz, config.intthresh);
+            }
         }
 #ifdef UNICHROM_PROFILE
         profile_blur += unichrom_profile_time() - regularizer_tick;
@@ -884,22 +1025,7 @@ int run_chromatogram(int argc, char *argv[], Config config)
         }
         /* S(H x) = H(S x): convolution is identical for every charge. */
         const float fft_scale = 1.0f / (float)fft_context.normalization;
-        #pragma omp parallel for schedule(static) if(observed_length >= UNICHROM_OMP_MIN_LENGTH)
-        for (int index = 0; index < observed_length; index++) {
-            const float *row = blur + (size_t)index * config.numz;
-            float value = 0;
-            if (allowed_offsets != NULL) {
-                const int mz = index % mz_count;
-                for (int p = allowed_offsets[mz]; p < allowed_offsets[mz + 1]; p++) {
-                    value += row[allowed_charges[p]];
-                }
-            } else {
-                for (int charge = 0; charge < config.numz; charge++) {
-                    value += row[charge];
-                }
-            }
-            fft_context.cropped_work[index] = value;
-        }
+        project_charges_UniChrom(&fft_context, blur, config.numz, allowed_offsets, allowed_charges);
         extend_scans_UniChrom(&fft_context, fft_context.cropped_work);
 #ifdef UNICHROM_PROFILE
         profile_projection += unichrom_profile_time() - profile_tick;
@@ -997,7 +1123,20 @@ int run_chromatogram(int argc, char *argv[], Config config)
 #endif
     UNICHROM_PROFILE_END(solve);
 
-    const float *output_cube = blur;
+    float fit_max = 0;
+    if (fit_rescale_enabled_UniChrom(&config)) {
+        project_charges_UniChrom(&fft_context, blur, config.numz, allowed_offsets, allowed_charges);
+        extend_scans_UniChrom(&fft_context, fft_context.cropped_work);
+        execute_convolution_UniChrom(kernel_fft, 0, &fft_context);
+        crop_scans_UniChrom(&fft_context);
+        /* Use the same kernel normalization as the reconvolved output. */
+        fit_max = Max(fft_context.cropped_work, observed_length) /
+                  (float)fft_context.normalization / kernel_fft[0][0];
+    }
+    if (config.orbimode == 1) {
+        charge_scaling(blur, nztab, scan_count * mz_count, config.numz);
+    }
+    float *output_cube = blur;
     if (config.rawflag == 0 || config.rawflag == 2) {
         UNICHROM_PROFILE_START(output_fft);
 #ifdef UNICHROM_PROFILE
@@ -1005,7 +1144,8 @@ int run_chromatogram(int argc, char *argv[], Config config)
         double profile_output_transform = 0, profile_output_scatter = 0;
         double profile_output_tick = unichrom_profile_time();
 #endif
-        normalize_kernel_fft_UniChrom(kernel_fft, fft_context.spectrum_length);
+        normalize_kernel_spectrum(kernel_fft, fft_context.spectrum_length,
+                                  kernel_fft[0][0], UNICHROM_OMP_MIN_LENGTH);
         const float scale = 1.0f / (float)fft_context.normalization;
         /* Mass output needs each charge plane, with the mask applied after
          * convolution. Batch contiguous planes so FFTW can transform them in
@@ -1022,12 +1162,9 @@ int run_chromatogram(int argc, char *argv[], Config config)
         fftwf_plan batch_forward = NULL;
         fftwf_plan batch_backward = NULL;
         if (batch_real != NULL && batch_spectrum != NULL) {
-            batch_forward = fftwf_plan_many_dft_r2c(
-                2, dimensions, batch_size, batch_real, NULL, 1, real_plane,
-                batch_spectrum, NULL, 1, spectrum_plane, FFTW_ESTIMATE);
-            batch_backward = fftwf_plan_many_dft_c2r(
-                2, dimensions, batch_size, batch_spectrum, NULL, 1, spectrum_plane,
-                batch_real, NULL, 1, real_plane, FFTW_ESTIMATE);
+            plan_batched_real_fft_2d(&batch_forward, &batch_backward, dimensions, batch_size,
+                                     batch_real, real_plane, batch_spectrum, spectrum_plane,
+                                     FFTW_ESTIMATE);
         }
 #ifdef UNICHROM_PROFILE
         profile_output_plan += unichrom_profile_time() - profile_output_tick;
@@ -1061,12 +1198,7 @@ int run_chromatogram(int argc, char *argv[], Config config)
                 for (int slot = 0; slot < batch_size; slot++) {
                     fftwf_complex *plane = batch_spectrum + (size_t)slot * spectrum_plane;
                     for (int i = 0; i < spectrum_plane; i++) {
-                        const float a = plane[i][0];
-                        const float b = plane[i][1];
-                        const float c = kernel_fft[i][0];
-                        const float d = kernel_fft[i][1];
-                        plane[i][0] = a * c - b * d;
-                        plane[i][1] = b * c + a * d;
+                        multiply_fft_bin(plane[i], plane[i], kernel_fft[i], 0);
                     }
                 }
                 fftwf_execute(batch_backward);
@@ -1132,6 +1264,10 @@ int run_chromatogram(int argc, char *argv[], Config config)
         fftwf_free(batch_real);
         fftwf_free(batch_spectrum);
         clear_disallowed_UniChrom(scratch, allowed, scan_count, scan_length);
+        if (mask_charge_smoothing) {
+            clear_missing_samples_UniChrom(scratch, observed, observed_length,
+                                           config.numz, config.intthresh);
+        }
         output_cube = scratch;
 #ifdef UNICHROM_PROFILE
         fprintf(stderr, "UniChrom profile output.plan       %.6f s\n", profile_output_plan);
@@ -1142,20 +1278,20 @@ int run_chromatogram(int argc, char *argv[], Config config)
         UNICHROM_PROFILE_END(output_fft);
     }
     UNICHROM_PROFILE_START(output_normalize);
-    if (config.datanorm == 1) {
-        const float output_max = Max(output_cube, cube_length);
-        if (output_max > 0 && data_max > 0) {
-            Normalize(cube_length, (float *)output_cube, output_max / data_max);
+    #pragma omp parallel for schedule(static) if(cube_length >= UNICHROM_OMP_MIN_LENGTH)
+    for (int scan = 0; scan < scan_count; scan++) {
+        if (IsAllZero(observed + (size_t)scan * mz_count, mz_count)) {
+            memset(output_cube + (size_t)scan * scan_length, 0, (size_t)scan_length * sizeof(float));
         }
     }
-    ApplyCutoff((float *)output_cube, 0, cube_length);
+    normalize_output_UniChrom(output_cube, cube_length, data_max, fit_max, config.datanorm);
+    ApplyCutoff(output_cube, 0, cube_length);
     UNICHROM_PROFILE_END(output_normalize);
-    write_outputs_UniChrom(config, output_cube, allowed, allowed_offsets,
-                           allowed_charges, mz_axis, size);
-    result = 0;
+    result = write_outputs_UniChrom(config, output_cube, allowed, allowed_offsets,
+                                    allowed_charges, mz_axis, size);
 
-    fftwf_free(kernel_fft);
 cleanup_processing_UniChrom:
+    fftwf_free(kernel_fft);
     FreeIntraDecon(unidec_blur);
     destroy_fft_UniChrom(&fft_context);
 #ifdef UNIDEC_USE_FFTW_THREADS
@@ -1168,11 +1304,11 @@ cleanup_processing_UniChrom:
     fftwf_free(sensitivity);
     free(nztab); free(smoothing_sums);
 cleanup_inputs_UniChrom:
-    free(mz_axis); free(mz_sum); fftwf_free(observed);
+    free(mz_axis); free(mz_support); fftwf_free(observed);
     free(charge_axis); free(allowed);
     free(allowed_offsets); free(allowed_charges);
 cleanup_file_UniChrom:
-    H5Fclose(config.file_id);
+    if (!mh5closefile(config.file_id) && result == 0) { result = 1; }
     printf("UniChrom finished in %.3f s\n",
            (float)(clock() - starttime) / CLOCKS_PER_SEC);
     UNICHROM_PROFILE_END(total);

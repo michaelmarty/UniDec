@@ -1,5 +1,5 @@
 import wx
-from unidec.modules.biopolymertools import *
+from unidec.modules.biopolymertools import calc_dna_mass, calc_pep_mass, calc_rna_mass
 
 
 class BiopolymerFrame(wx.Dialog):
@@ -57,14 +57,7 @@ class BiopolymerFrame(wx.Dialog):
         self.type = self.ctltype.GetSelection()
         self.typerna = self.ctltyperna.GetSelection()
 
-        if self.typerna == 0:
-            fiveend = "OH"
-        elif self.typerna == 1:
-            fiveend = "MP"
-        elif self.typerna == 2:
-            fiveend = "TP"
-        else:
-            fiveend = "OH"
+        fiveend = ("OH", "MP", "TP")[self.typerna]
 
         if self.type == 0:
             self.mass = calc_pep_mass(self.seq)
@@ -72,17 +65,17 @@ class BiopolymerFrame(wx.Dialog):
             self.mass = calc_rna_mass(self.seq, fiveend=fiveend)
         elif self.type == 2:
             self.mass = calc_dna_mass(self.seq, fiveend=fiveend)
-        elif self.type == 3:
+        else:
             self.mass = 2 * calc_dna_mass(self.seq, fiveend=fiveend)
         print("Mass:", self.mass)
         self.ctlmass.SetValue(str(self.mass))
 
     def close_ok(self, e=None):
-        self.Destroy()
-        try:
-            self.EndModal(wx.ID_OK)
-        except Exception as e:
-            pass
+        if self.IsModal():
+            # The mass and oligomer tables use zero to accept the calculated value.
+            self.EndModal(0)
+        else:
+            self.Destroy()
 
     def on_close_cancel(self, e):
         """
@@ -90,21 +83,14 @@ class BiopolymerFrame(wx.Dialog):
         :param e: Unused event
         :return: None
         """
-        self.Destroy()
-        try:
+        if self.IsModal():
             self.EndModal(wx.ID_CANCEL)
-        except Exception as e:
-            pass
-
-    # TODO: Add DNA feature
-    # TODO: Cleanup buttons and positions
-    # TODO: Add some color
+        else:
+            self.Destroy()
 
 
 if __name__ == "__main__":
-    print(mass_HPO4 + mass_HPO4 - mass_O - mass_O + mass_H + mass_H)
     app = wx.App()
     panel = BiopolymerFrame(None)
     panel.Show()
-    # panel.draw()
     app.MainLoop()

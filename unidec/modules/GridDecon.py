@@ -4,7 +4,7 @@ import numpy as np
 import wx
 import time
 
-import scipy.ndimage.filters as filt
+from scipy.ndimage import gaussian_filter
 
 from unidec.modules import unidecstructure
 from unidec.modules.plotting import PlottingWindow
@@ -29,7 +29,7 @@ def conv(b, pmat):
 
 
 def blur(b, msig, zsig):
-    return filt.gaussian_filter(b, [msig, zsig])
+    return gaussian_filter(b, [msig, zsig])
 
 
 def grid_unidec(mzgrid, igrid, numit=1000, fwhm=5, mode=0, msig=0, zsig=1):
@@ -98,11 +98,9 @@ class GridDeconWindow(wx.Frame):
             self.config = unidecstructure.UniDecConfig()
             self.config.initialize()
             self.config.cmap = u"viridis"
-            if directory is None:
-                self.directory = os.getcwd()
-        else:
-            if directory is None:
-                self.directory = self.config.dirname
+        if directory is None:
+            directory = os.getcwd() if config is None else config.dirname
+        self.directory = directory
 
         if self.config.griddecon is None:
             self.params = [98868, 760.076, 0, 120, 1, 25, 0, 20, 3, 1]
@@ -146,25 +144,25 @@ class GridDeconWindow(wx.Frame):
         self.ctlmsig = wx.TextCtrl(panel, value=str(self.params[8]))
         self.ctlzzsig = wx.TextCtrl(panel, value=str(self.params[9]))
 
-        controlsizer1.Add(wx.StaticText(panel, label="Base Mass"), 0, wx.ALIGN_CENTER_VERTICAL)
+        controlsizer1.Add(wx.StaticText(panel, label="Base Mass"))
         controlsizer1.Add(self.ctlm0, 0, wx.EXPAND)
-        controlsizer1.Add(wx.StaticText(panel, label="Monomer Mass"), 0, wx.ALIGN_CENTER_VERTICAL)
+        controlsizer1.Add(wx.StaticText(panel, label="Monomer Mass"))
         controlsizer1.Add(self.ctlm1, 0, wx.EXPAND)
-        controlsizer1.Add(wx.StaticText(panel, label="Mass Window"), 0, wx.ALIGN_CENTER_VERTICAL)
+        controlsizer1.Add(wx.StaticText(panel, label="Mass Window"))
         controlsizer1.Add(self.ctlwindow, 0, wx.EXPAND)
-        controlsizer1.Add(wx.StaticText(panel, label="Monomer Min #"), 0, wx.ALIGN_CENTER_VERTICAL)
+        controlsizer1.Add(wx.StaticText(panel, label="Monomer Min #"))
         controlsizer1.Add(self.ctlm1min, 0, wx.EXPAND)
-        controlsizer1.Add(wx.StaticText(panel, label="Monomer Max #"), 0, wx.ALIGN_CENTER_VERTICAL)
+        controlsizer1.Add(wx.StaticText(panel, label="Monomer Max #"))
         controlsizer1.Add(self.ctlm1max, 0, wx.EXPAND)
-        controlsizer1.Add(wx.StaticText(panel, label="Minimum Charge State"), 0, wx.ALIGN_CENTER_VERTICAL)
+        controlsizer1.Add(wx.StaticText(panel, label="Minimum Charge State"))
         controlsizer1.Add(self.ctlm2min, 0, wx.EXPAND)
-        controlsizer1.Add(wx.StaticText(panel, label="Maximum Charge State"), 0, wx.ALIGN_CENTER_VERTICAL)
+        controlsizer1.Add(wx.StaticText(panel, label="Maximum Charge State"))
         controlsizer1.Add(self.ctlm2max, 0, wx.EXPAND)
-        controlsizer1.Add(wx.StaticText(panel, label="Peak Full Width at Half Max"), 0, wx.ALIGN_CENTER_VERTICAL)
+        controlsizer1.Add(wx.StaticText(panel, label="Peak Full Width at Half Max"))
         controlsizer1.Add(self.ctlfwhm, 0, wx.EXPAND)
-        controlsizer1.Add(wx.StaticText(panel, label="Mass Filter Width"), 0, wx.ALIGN_CENTER_VERTICAL)
+        controlsizer1.Add(wx.StaticText(panel, label="Mass Filter Width"))
         controlsizer1.Add(self.ctlmsig, 0, wx.EXPAND)
-        controlsizer1.Add(wx.StaticText(panel, label="Charge Filter Width"), 0, wx.ALIGN_CENTER_VERTICAL)
+        controlsizer1.Add(wx.StaticText(panel, label="Charge Filter Width"))
         controlsizer1.Add(self.ctlzzsig, 0, wx.EXPAND)
 
         controlsizer2 = wx.BoxSizer(wx.HORIZONTAL)
@@ -198,7 +196,6 @@ class GridDeconWindow(wx.Frame):
     def getfromgui(self):
         """
         Extract parameters from GUI to self.params
-        :return:
         """
         try:
             self.params[0] = float(self.ctlm0.GetValue())
@@ -264,9 +261,7 @@ class GridDeconWindow(wx.Frame):
 
     def on_close(self, e=None):
         """
-        Close the window. Return self.config.discreteplot to its original value.
-        :param e:
-        :return:
+        Close the window and restore self.config.discreteplot to its original value.
         """
         print("Closing")
         self.config.discreteplot = self.storediscrete

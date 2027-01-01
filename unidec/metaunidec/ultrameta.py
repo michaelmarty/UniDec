@@ -1,12 +1,13 @@
 import json
+import os
 import time
+import matplotlib as mpl
 from matplotlib.pyplot import colormaps
 from matplotlib import rcParams
 from matplotlib import colors as mplcol
 
-from pubsub import pub
 import multiprocessing
-from unidec.modules import unidecstructure
+from unidec.modules import collector_tools, unidecstructure
 from unidec.modules.plotting import PlottingWindow
 from unidec.modules import miscwindows
 import unidec.tools as ud
@@ -14,10 +15,12 @@ import h5py
 from unidec.modules.hdf5_tools import replace_dataset, get_dataset
 from unidec.metaunidec import mudeng
 from unidec import MetaUniDec as mudpres
-from unidec.metaunidec.gui_elements.um_list_ctrl import *
+from unidec.metaunidec.gui_elements.um_list_ctrl import DCDropTarget, ListCtrlPanel
 
 import numpy as np
 import wx
+from wx.lib.scrolledpanel import ScrolledPanel
+from unidec.modules.gui_elements.help_menu import append_help_menu
 
 def read_attr(thing, string, config):
     if string in list(config.attrs.keys()):
@@ -73,8 +76,6 @@ class DataCollector(wx.Frame):
         self.SetStatusWidths([-2, -3, -8])
         del statusbar_log_silencer
 
-        pub.subscribe(self.on_motion2, 'newxy')
-
         self.filemenu = wx.Menu()
 
         self.menuSave = self.filemenu.Append(wx.ID_SAVE, "Save", "Save Parameters")
@@ -124,6 +125,7 @@ class DataCollector(wx.Frame):
         self.menuBar = wx.MenuBar()
         self.menuBar.Append(self.filemenu, "&File")
         self.menuBar.Append(self.toolsmenu, "Tools")
+        append_help_menu(self, self.menuBar)
         self.SetMenuBar(self.menuBar)
 
         self.panel = wx.Panel(self)
@@ -212,6 +214,7 @@ class DataCollector(wx.Frame):
         axes = [0.12, 0.12, 0.65, 0.8]
         self.plot1 = PlottingWindow.Plot1d(self.panel, figsize=figsize, axes=axes)
         self.plot2 = PlottingWindow.Plot1d(self.panel, figsize=figsize, axes=axes)
+        self.plot1.cursor_callback = self.plot2.cursor_callback = self.on_motion2
         self.plotsizer = wx.BoxSizer(wx.VERTICAL)
         self.plotsizer.Add(self.plot1, 0, wx.EXPAND)
         self.plotsizer.Add(self.plot2, 0, wx.EXPAND)
@@ -242,21 +245,10 @@ class DataCollector(wx.Frame):
         self.Centre()
         self.Show(True)
 
-        if __name__ == "__main__":
-            # testdir = "C:\Python\unidec\unidec_src\unidec\\x64\Release"
-            if True:
-                try:
-                    testdir = "C:\\Python\\UniDec3\\TestSpectra"
-                    testdir = "Z:\\Group Share\\BHT\\Q Exactive HF Data\\Walti HSP60\\20250729"
-                    testfile = "collection1.json"
-                    self.load(os.path.join(testdir, testfile))
-                    # self.on_plot_all()
-                    pass
-                except Exception as e:
-                    print(e)
-                    pass
-
     def open_file_in_meta(self, e=None, index=0):
+        self.update_get(e)
+        if not 0 <= index < len(self.yvals):
+            return
         y = self.yvals[index]
         path = y[0]
         if self.localpath == 1:
@@ -276,6 +268,8 @@ class DataCollector(wx.Frame):
 
     def load_x_from_peaks(self, e=None, index=0):
         self.update_get(e)
+        if not 0 <= index < len(self.yvals):
+            return
         try:
             y = self.yvals[index]
             path = y[0]
@@ -285,14 +279,13 @@ class DataCollector(wx.Frame):
                 print(path)
                 self.hdf5_file = path
 
-                hdf = h5py.File(path, 'r')
-                pdataset = hdf.require_group("/peaks")
-                ultrapeaks = get_dataset(pdataset, "ultrapeakdata")
-                peaks = get_dataset(pdataset, "peakdata")[:, 0]
-                hdf.close()
-
-                if not ud.isempty(ultrapeaks):
-                    peaks = ultrapeaks
+                with h5py.File(path, 'r') as hdf:
+                    pdataset = hdf.require_group("/peaks")
+                    peaks = get_dataset(pdataset, "ultrapeakdata")
+                    if ud.isempty(peaks):
+                        table = get_dataset(pdataset, "peakdata")
+                        if not ud.isempty(table):
+                            peaks = table[:, 0]
                 indexes = np.arange(0, len(peaks))
                 self.xpanel.list.clear_list()
                 if not ud.isempty(indexes):
@@ -301,9 +294,11 @@ class DataCollector(wx.Frame):
                         self.xpanel.list.add_line(val=peaks[i], marker=marker)
         except Exception as ex:
             print("Unable to detect peaks", ex)
-        self.load_params_from_hdf5()
+        self.load_params_from_hdf5(index=index)
 
     def load_params_from_hdf5(self, e=None, index=0):
+        if not 0 <= index < len(self.yvals):
+            return
         y = self.yvals[index]
         path = y[0]
         if self.localpath == 1:
@@ -399,7 +394,6 @@ class DataCollector(wx.Frame):
     def on_add_x(self, e):
         self.update_get()
         index = len(self.xvals)
-        print(index, self.xvals)
         marker = mdkeys[index % len(mdkeys)]
         self.xpanel.list.add_line(val=index, marker=marker)
 
@@ -410,9 +404,9 @@ class DataCollector(wx.Frame):
             filenames = dlg.GetPaths()
             for f in filenames:
                 self.ypanel.list.add_line(file_name=f)
-            if len(self.yvals) == 0:
-                self.load_x_from_peaks()
             self.localpath = 0
+            if filenames and not self.yvals:
+                self.load_x_from_peaks()
         dlg.Destroy()
 
     def update_get(self, e=None):
@@ -441,19 +435,16 @@ class DataCollector(wx.Frame):
             if not os.path.isfile(path):
                 print("Error2: File Not Found:", path)
                 return
-            hdf = h5py.File(path, 'a')
-            h5_config = hdf.require_group("config")
-            h5_config.attrs.modify("exnorm", self.config.exnorm)
-            h5_config.attrs.modify("exnormz", self.config.exnormz)
-            h5_config.attrs.modify("exchoice", self.config.exchoice)
-            h5_config.attrs.modify("exchoicez", self.config.exchoicez)
-            h5_config.attrs.modify("exwindow", self.config.exwindow)
-            h5_config.attrs.modify("exthresh", self.config.exthresh)
-
-            pdataset = hdf.require_group("/peaks")
             ultrapeakdata = np.array([int(x[1]) for x in self.xvals])
-            replace_dataset(pdataset, "ultrapeakdata", data=ultrapeakdata)
-            hdf.close()
+            with h5py.File(path, 'a') as hdf:
+                h5_config = hdf.require_group("config")
+                h5_config.attrs.modify("exnorm", self.config.exnorm)
+                h5_config.attrs.modify("exnormz", self.config.exnormz)
+                h5_config.attrs.modify("exchoice", self.config.exchoice)
+                h5_config.attrs.modify("exchoicez", self.config.exchoicez)
+                h5_config.attrs.modify("exwindow", self.config.exwindow)
+                h5_config.attrs.modify("exthresh", self.config.exthresh)
+                replace_dataset(hdf.require_group("/peaks"), "ultrapeakdata", data=ultrapeakdata)
 
             self.run_hdf5(path)
         except Exception as e:
@@ -482,6 +473,9 @@ class DataCollector(wx.Frame):
         self.plot1.clear_plot()
         self.plot2.clear_plot()
         self.update_get(e)
+        if not self.yvals:
+            self.data = []
+            return
         print("Running\n")
         # print self.yvals
         labels = np.array(self.yvals)[:, 3]
@@ -507,12 +501,11 @@ class DataCollector(wx.Frame):
                 self.update_hdf5(p)
         print("Total Execution Time: %.2gs" % (time.perf_counter() - tstart))
         for x in self.xvals:
-            print(x)
             try:
                 index = int(x[1])
                 marker = markdict[x[0]]
             except:
-                print("Error with peak index:", x)
+                print("Error with peak index:", ascii(x))
                 index = 0
                 marker = "o"
             try:
@@ -567,28 +560,11 @@ class DataCollector(wx.Frame):
                         for f in np.arange(0, self.len):
                             msdata = hdf.get(self.topname + "/" + str(f))
                             self.attrs = dict(list(msdata.attrs.items()))
-                            if self.v1name in list(self.attrs.keys()):
-                                var1 = self.attrs[self.v1name]
+                            var1, source = collector_tools.read_axis_value(self.attrs, self.v1name, f)
+                            if source == self.v1name:
                                 self.ylabel = self.v1name
-                            elif "var1" in list(self.attrs.keys()):
-                                var1 = self.attrs["var1"]
-                            elif "Variable 1" in list(self.attrs.keys()):
-                                var1 = self.attrs["Variable 1"]
-                            elif "collision_voltage" in list(self.attrs.keys()):
-                                var1 = self.attrs["collision_voltage"]
-                                if self.ylabel == "":
-                                    self.ylabel = "Collision Voltage"
-                            elif "Collision Voltage" in list(self.attrs.keys()):
-                                var1 = self.attrs["Collision Voltage"]
-                                if self.ylabel == "":
-                                    self.ylabel = "Collision Voltage"
-                            else:
-                                var1 = f
-
-                            try:
-                                var1 = float(var1)
-                            except:
-                                var1 = f
+                            elif source in ("collision_voltage", "Collision Voltage") and self.ylabel == "":
+                                self.ylabel = "Collision Voltage"
 
                             zdata = get_dataset(msdata, "charge_data")
                             try:
@@ -612,68 +588,25 @@ class DataCollector(wx.Frame):
                             exz = get_dataset(pdataset, "ultrazextracts")[:, peak]
                         except Exception as e:
                             print(e)
-                            exz = zdat
+                            exz = np.array(zdat)
                         zexts.append(exz)
 
                         ex = get_dataset(pdataset, "ultraextracts")[:, peak]
                         extracts.append(ex)
                         hdf.close()
 
-                if not ud.isempty(xvalsall) and not ud.isempty(extracts):
-                    l = len(xvalsall)
-                    unix, counts = np.unique(np.hstack(xvalsall), return_counts=True)
-                    b1 = counts == l
-                    unix = unix[b1]
-
-                    if len(unix) == 0:
-                        print("No consensus x values found for", u)
-                        print("X Values:", xvalsall)
-                        print("Grouping x values that are close")
-
-                        median_diff = np.median([np.diff(np.sort(x)) for x in xvalsall if len(x) > 1])
-                        print("Median Difference:", median_diff)
-
-                        cutoff = 0.2 * median_diff
-
-                        print("Cutoff for grouping:", cutoff)
-                        if len(xvalsall) < 2:
-                            print("Not enough x values to group, skipping")
-                            continue
-
-                        for i, x in enumerate(xvalsall[0]):
-                            closevals = [x]
-                            closeindex = [[0, i]]
-
-                            for j, xlist in enumerate(xvalsall[1:]):
-                                for k, x2 in enumerate(xlist):
-                                    if np.abs(x - x2) < cutoff:
-                                        print(f"Grouping {x} and {x2} together")
-                                        closevals.append(x2)
-                                        closeindex.append([j + 1, k])
-
-                            avg = np.mean(closevals)
-                            print(f"Average for group: {avg}")
-                            unix = np.append(unix, avg)
-                            for j, (list_index, val_index) in enumerate(closeindex):
-                                xvalsall[list_index][val_index] = avg
-
-                    for i, x in enumerate(xvalsall):
-                        x = np.array(x)
-                        b2 = np.isin(x, unix)
-                        test = np.all(b2)
-                        if not test:
-                            print("Removing some data points to take only consensus x values")
-                            print("X Values:", x)
-                            print("Consensus:", unix)
-                            extracts[i] = extracts[i][b2]
-                            zexts[i] = zexts[i][b2]
-                    xvals = unix
+                if any(xvalsall):
+                    aligned = collector_tools.align_replicates(xvalsall, extracts, zexts, u)
+                    if aligned is None:
+                        continue
+                    xvals, extracts, zexts = aligned
 
                     avg = np.mean(extracts, axis=0)
                     std = np.std(extracts, axis=0)
                     zdat = np.mean(zexts, axis=0)
                     zstd = np.std(zexts, axis=0)
-                    lab = u + " " + xlabel
+                    series_name = u + " " + xlabel
+                    lab = series_name
                     fits = []
                     zfits = []
 
@@ -713,18 +646,13 @@ class DataCollector(wx.Frame):
                             self.plot2.plotadd(xvals, zdat, color, linestyle=linestyle, newlabel=lab, marker=marker)
                     else:
                         print(zdat, zexts, avg)
-                        if fit == "exp":
-                            fits, fitdat = ud.exp_fit(xvals-xvals[0], avg)
-                            zfits, zfitdat = ud.exp_fit(xvals-xvals[0], zdat)
-                        elif fit == "lin":
-                            fits, fitdat = ud.lin_fit(xvals, avg)
-                            zfits, zfitdat = ud.lin_fit(xvals, zdat)
-                        elif fit == "sig":
-                            fits, fitdat = ud.sig_fit(xvals, avg)
-                            zfits, zfitdat = ud.sig_fit(xvals, zdat)
-                        else:
+                        fit_series = {"exp": ud.exp_fit, "lin": ud.lin_fit, "sig": ud.sig_fit}.get(fit)
+                        if fit_series is None:
                             print("ERROR: Unsupported fit type")
                             break
+                        fit_axis = xvals - xvals[0] if fit == "exp" else xvals
+                        fits, fitdat = fit_series(fit_axis, avg)
+                        zfits, zfitdat = fit_series(fit_axis, zdat)
 
                         print("Fits:", fits)
                         print("Charge Fits:", zfits)
@@ -733,39 +661,8 @@ class DataCollector(wx.Frame):
                         bargraphlabels.append(u)
                         bargraphcolors.append(color)
 
-                        errors = [[], [], [], []]
-                        sums = [0, 0, 0, 0]
-                        for x in extracts:
-                            if fit == "exp":
-                                tmpfits, tmpfitdat = ud.exp_fit(xvals, x)
-                                errors[0].append(tmpfits[0])
-                                errors[1].append(tmpfits[1])
-                            elif fit == "lin":
-                                tmpfits, tmpfitdat = ud.lin_fit(xvals, x)
-                                errors[0].append(tmpfits[0])
-                                errors[1].append(tmpfits[1])
-                            elif fit == "sig":
-                                tmpfits, tmpfitdat = ud.sig_fit(xvals, x)
-                                errors[0].append(tmpfits[0])
-                                errors[1].append(tmpfits[1])
-                                errors[2].append(tmpfits[2])
-                                errors[3].append(tmpfits[3])
-                        if fit == "sig":
-                            tmp = []
-                            for x in range(0, 4):
-                                tmp.append(np.std(errors[x]))
-                            bargrapherrors.append(tmp)
-                        elif fit == "exp" or fit == "lin":
-                            tmp = []
-                            for x in range(0, 2):
-                                tmp.append(np.std(errors[x]))
-                            bargrapherrors.append(tmp)
-
-                        try:
-                            print("Standard Deviations of Fist:", bargrapherrors)
-                            print("Average Fits:", bargraphfits)
-                        except:
-                            pass
+                        replicate_fits = [fit_series(fit_axis, extract)[0] for extract in extracts]
+                        bargrapherrors.append(np.std(replicate_fits, axis=0))
 
                         if not self.plot1.flag:
                             self.plot1.plotrefreshtop(xvals, fitdat, "Mass Extracts", self.ylabel, self.ylabel2,
@@ -802,7 +699,7 @@ class DataCollector(wx.Frame):
 
                     self.plot2.errorbars(xvals, zdat, yerr=zstd, color=color, linestyle=" ",
                                          marker=marker, newlabel=elab)
-                    out = [[lab], xvals, avg, std, zdat, zstd, fits, zfits]
+                    out = [[series_name], xvals, avg, std, zdat, zstd, fits, zfits]
                     output.append(out)
 
             if fit is not None:
@@ -812,36 +709,27 @@ class DataCollector(wx.Frame):
         #output = np.array(output)
         self.data = output
         try:
-            hdf = h5py.File(os.path.join(self.directory, "Extracts.hdf5"), 'a')
-            for n, l in enumerate(output):
-                name = l[0][0]
-                try:
-                    name = str(name)
-                except:
-                    name = str(n)
-                dataset = hdf.require_group("/" + name)
-                data = np.array([l[i] for i in range(1, 6)])
-                fits = l[6]
-                zfits = l[7]
-                replace_dataset(dataset, "ultraextracts", data)
-                if not ud.isempty(fits):
-                    replace_dataset(dataset, "fits", fits)
-                if not ud.isempty(zfits):
-                    replace_dataset(dataset, "zfits", zfits)
-            hdf.close()
-            # outfile = open(os.path.join(self.directory, "Extracts.pkl"), "wb")
-            # pickle.dump(output, outfile)
-            # outfile.close()
+            with h5py.File(os.path.join(self.directory, "Extracts.hdf5"), 'a') as hdf:
+                for row in output:
+                    dataset = hdf.require_group("/" + row[0][0])
+                    replace_dataset(dataset, "ultraextracts", np.array(row[1:6]))
+                    if not ud.isempty(row[6]):
+                        replace_dataset(dataset, "fits", row[6])
+                    if not ud.isempty(row[7]):
+                        replace_dataset(dataset, "zfits", row[7])
         except Exception as ex:
             print("Failed to Export Output:", ex)
         print("Exports Done")
-        self.plot1.add_legend(anchor=(1.35, 1))
-        self.plot2.add_legend(anchor=(1.35, 1))
+        if output:
+            self.plot1.add_legend(anchor=(1.35, 1))
+            self.plot2.add_legend(anchor=(1.35, 1))
         self.plot2.repaint()
         self.plot1.repaint()
 
     def on_save_fig(self, e):
-        """Finished"""
+        """
+        Save both plots as Figure1.png and Figure2.png in the selected directory.
+        """
         self.update_get(e)
         name1 = os.path.join(self.directory, "Figure1.png")
         if self.plot1.flag:
@@ -853,7 +741,9 @@ class DataCollector(wx.Frame):
             print(name2)
 
     def on_save_figPDF(self, e):
-        """Finished"""
+        """
+        Save both plots as Figure1.pdf and Figure2.pdf in the selected directory.
+        """
         self.update_get(e)
         name1 = os.path.join(self.directory, "Figure1.pdf")
         if self.plot1.flag:
@@ -865,19 +755,20 @@ class DataCollector(wx.Frame):
             print(name2)
 
     def on_local_path(self, e):
-        """Finished"""
+        """
+        Show the file paths relative to the selected directory.
+        """
         self.update_get(0)
-        paths = [l[0] for l in self.yvals]
-        for i, l in enumerate(self.yvals):
-            filename = l[0]
-            toppath = ud.commonprefix(paths)
-            localpath = os.path.relpath(filename, toppath)  # self.directory)
-            l[0] = localpath
+        if self.directory and self.localpath != 1:
+            for row in self.yvals:
+                row[0] = os.path.relpath(row[0], self.directory)
         self.update_set(0)
         self.localpath = 1
 
     def on_absolute_path(self, e):
-        """Finished"""
+        """
+        Show the file paths as absolute paths.
+        """
         self.update_get(0)
         for i, l in enumerate(self.yvals):
             filename = l[0]
@@ -887,7 +778,9 @@ class DataCollector(wx.Frame):
         self.localpath = 0
 
     def on_ylabel(self, e):
-        """Finished"""
+        """
+        Ask for a new axis label for variable 1 and replot.
+        """
         dlg = miscwindows.SingleInputDialog(self)
         dlg.initialize_interface(title="Set Variable 1 Label", message="Variable 1 axis label:", defaultvalue="")
         dlg.ShowModal()
@@ -900,7 +793,6 @@ class DataCollector(wx.Frame):
         pass
 
     def on_choose_dir(self, e):
-        """Finished"""
         dlg = wx.DirDialog(None, "Choose Top Directory", "", wx.DD_DEFAULT_STYLE | wx.DD_DIR_MUST_EXIST)
         if dlg.ShowModal() == wx.ID_OK:
             self.directory = dlg.GetPath()
@@ -947,11 +839,9 @@ class DataCollector(wx.Frame):
     def update_gui(self):
         self.ctlnorm.SetSelection(self.config.exnorm)
         self.ctlnormz.SetSelection(self.config.exnormz)
-        if self.config.exchoice > len(extractchoices):
+        if self.config.exchoice not in extractchoices:
             print("Error: Extract Choice out of range")
-            if self.config.exchoice == 5:
-                self.config.exchoice = 3
-                self.config.exthresh = 50
+            self.config.exchoice = 0
         self.ctlextract.SetSelection(self.config.exchoice)
         self.ctlextractz.SetSelection(self.config.exchoicez)
         self.ctlextractwindow.SetValue(str(self.config.exwindow))
@@ -961,6 +851,8 @@ class DataCollector(wx.Frame):
     def on_plot_all(self, e=None, type="dist"):
         tstart = time.perf_counter()
         self.update_get(e)
+        if not self.yvals:
+            return
         print("Running Plot All")
         # print self.yvals
         self.yvals = np.array(self.yvals)
@@ -1053,8 +945,8 @@ class DataCollector(wx.Frame):
                 xpos = np.where(uniquelinestyles == linestyle)[0][0]
 
                 if type == "massdefect":
-                    data1d, data2d, m1grid, m2grid, igrid = ud.kendrick_analysis(edat, molig)
                     if molig != 0:
+                        _, data2d, _, _, _ = ud.kendrick_analysis(edat, molig)
                         # noinspection PyUnresolvedReferences
                         plotwindow.plots[xpos][ypos].contourplot(data2d, self.config, xlab="Mass", ylab="Mass Defect",
                                                                  normflag=1, title=u, test_kda=True, repaint=False)
@@ -1264,7 +1156,7 @@ class BarGraphWindow(wx.Frame):
     def setup_window(self, numplots=2):
         # self.panel = wx.Panel(self)
         # noinspection PyUnresolvedReferences
-        self.panel = wx.lib.scrolledpanel.ScrolledPanel(self)
+        self.panel = ScrolledPanel(self)
         self.panel.SetupScrolling()
         plotsizer = wx.GridBagSizer()
         figsize = (6, 5)
@@ -1308,12 +1200,12 @@ class BarGraphWindow(wx.Frame):
 
     def save_all_figures(self, extension, e=0, header=None, **kwargs):
         """
-        Save All of the Figures. Will name as header+extension2+_FigureX.+exetension
+        Save all of the figures. Each is named header + self.plotname + _index.extension.
+
         :param extension: Figure type (pdf, eps, png). Anything accepted by matplotlib
-        :param extension2: Additional text to include in the figure header.
         :param e: Dummy wx Event
-        :param header: Option to add different header. Default of none yields self.outfname as the path header
-        :param kwargs: Any keywards to pass to the matplotlib savefig command such as Transparent or DPI
+        :param header: Text to put before self.plotname. Default is None, which adds nothing.
+        :param kwargs: Any keywords to pass to the matplotlib savefig command such as Transparent or DPI
         :return: figureflags, files (the figures that were successfully saved and the files that they were saved to)
         """
         figureflags = []

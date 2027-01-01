@@ -1,7 +1,7 @@
 import os
 import wx
 from unidec import tools as ud
-import unidec.modules.isolated_packages.spreadsheet as ss
+from unidec.modules.gui_elements.modal_dialog import ModalDialog
 
 __author__ = 'Michael.Marty'
 
@@ -18,7 +18,7 @@ def setup_tab_box(tab, plot):
     tab.SetSizerAndFit(box1)
 
 
-class SingleInputDialog(wx.Dialog):
+class SingleInputDialog(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Simple dialog for a single textctrl input.
@@ -31,7 +31,7 @@ class SingleInputDialog(wx.Dialog):
             del kwargs["width"]
         else:
             self.width = 400
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((self.width, 200))
         self.value = None
         self.inputbox = None
@@ -65,9 +65,6 @@ class SingleInputDialog(wx.Dialog):
         self.Bind(wx.EVT_CLOSE, self.on_close_cancel)
 
     def on_close_cancel(self, e):
-        """
-        """
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)
 
     def on_close(self, e):
@@ -77,12 +74,11 @@ class SingleInputDialog(wx.Dialog):
         :return: self.value
         """
         self.value = self.inputbox.GetValue()
-        self.Destroy()
         self.EndModal(wx.ID_OK)
         return self.value
 
 
-class DoubleInputDialog(wx.Dialog):
+class DoubleInputDialog(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Simple dialog for a two textctrl inputs.
@@ -90,13 +86,22 @@ class DoubleInputDialog(wx.Dialog):
         :param kwargs: Passed to wx.Dialog.
         :return: None
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((500, 200))
         self.value = None
+        self.value2 = None
         self.inputbox = None
 
     def initialize_interface(self, title="", message="", defaultvalue="", message2="", default2=""):
         """
+        Create a dialog with two text boxes.
+
+        :param title: Title for the frame
+        :param message: Label of the first box
+        :param defaultvalue: Starting value of the first box
+        :param message2: Label of the second box
+        :param default2: Starting value of the second box
+        :return: None
         """
         self.SetTitle(title)
         pnl = wx.Panel(self)
@@ -122,17 +127,14 @@ class DoubleInputDialog(wx.Dialog):
         self.Bind(wx.EVT_CLOSE, self.on_close_cancel)
 
     def on_close_cancel(self, e):
-        """
-        """
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)
 
     def on_close(self, e):
         """
+        Close the dialog and store the two entries as strings in self.value and self.value2.
         """
         self.value = self.inputbox.GetValue()
         self.value2 = self.inputbox2.GetValue()
-        self.Destroy()
         self.EndModal(wx.ID_OK)
         return self.value, self.value2
 
@@ -140,7 +142,7 @@ class DoubleInputDialog(wx.Dialog):
 
 
 
-class MultiInputDialog(wx.Dialog):
+class MultiInputDialog(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Simple dialog for a multiple textctrl inputs.
@@ -148,13 +150,19 @@ class MultiInputDialog(wx.Dialog):
         :param kwargs: Passed to wx.Dialog.
         :return: None
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((500, 200))
         self.value = None
         self.inputbox = None
 
     def initialize_interface(self, messages, title="", defaultvalues=None):
         """
+        Create a dialog with one text box for each message.
+
+        :param messages: List of labels for the boxes
+        :param title: Title for the frame
+        :param defaultvalues: List of starting values. Default is None, which leaves the boxes blank.
+        :return: None
         """
         self.SetTitle(title)
         pnl = wx.Panel(self)
@@ -188,24 +196,21 @@ class MultiInputDialog(wx.Dialog):
         self.Bind(wx.EVT_CLOSE, self.on_close_cancel)
 
     def on_close_cancel(self, e):
-        """
-        """
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)
 
     def on_close(self, e):
         """
+        Close the dialog and store the entries as a list of strings in self.values.
         """
         self.values = []
         for inputbox in self.inputboxes:
             value = inputbox.GetValue()
             self.values.append(value)
-        self.Destroy()
         self.EndModal(wx.ID_OK)
         return self.values
 
 
-class AdditionalParameters(wx.Dialog):
+class AdditionalParameters(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Create a dialog for setting some obscure additional parameters.
@@ -213,7 +218,7 @@ class AdditionalParameters(wx.Dialog):
         :param kwargs: Passed to wx.Dialog
         :return: None
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((400, 200))
         self.SetTitle("Set Experimental Parameters")
         self.config = None
@@ -296,7 +301,6 @@ class AdditionalParameters(wx.Dialog):
         self.config.filterwidth = ud.string_to_value(self.inputbox7.GetValue())
         self.config.zerolog = ud.string_to_value(self.inputbox8.GetValue())
         # self.config.damp = ud.string_to_value(self.inputbox6.GetValue())
-        self.Destroy()
         self.EndModal(wx.ID_OK)
 
     def on_close_cancel(self, e):
@@ -305,11 +309,10 @@ class AdditionalParameters(wx.Dialog):
         :param e: Unused event
         :return: None
         """
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)
 
 
-class SaveFigureDialog(wx.Dialog):
+class SaveFigureDialog(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Window for setting save figure parameters.
@@ -317,7 +320,7 @@ class SaveFigureDialog(wx.Dialog):
         :param kwargs: Passed to wx.Dialog
         :return: None
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((500, 300))
         self.SetTitle("Save Figures")
         self.config = None
@@ -345,7 +348,6 @@ class SaveFigureDialog(wx.Dialog):
         """
         Initialize the GUI.
         :param config: UniDecConfig
-        :return: 
         """
         self.config = config
         self.directory, self.header = os.path.split(self.config.outfname)
@@ -440,7 +442,6 @@ class SaveFigureDialog(wx.Dialog):
         self.rect = [float(self.b1.GetValue()), float(self.b2.GetValue()), float(self.b3.GetValue()),
                      float(self.b4.GetValue())]
         self.figsize = [float(self.widebox.GetValue()), float(self.tallbox.GetValue())]
-        self.Destroy()
         self.EndModal(wx.ID_OK)
 
     def on_close_cancel(self, e):
@@ -449,7 +450,6 @@ class SaveFigureDialog(wx.Dialog):
         :param e: Unused event
         :return: None
         """
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)
 
     def on_choose_dir(self, e):
@@ -466,7 +466,7 @@ class SaveFigureDialog(wx.Dialog):
         dlg.Destroy()
 
 
-class FileNameDialog(wx.Dialog):
+class FileNameDialog(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Window for renaming default file names.
@@ -474,7 +474,7 @@ class FileNameDialog(wx.Dialog):
         :param kwargs: Passed to wx.Dialog
         :return: None
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((250, 350))
         self.SetTitle("Change File Names")
         self.config = None
@@ -505,55 +505,55 @@ class FileNameDialog(wx.Dialog):
         hbox1 = wx.BoxSizer(wx.HORIZONTAL)
         self.inputbox = wx.TextCtrl(sb, value=self.config.infname)
         hbox1.Add(wx.StaticText(sb, label='Input File Name: '), 0, wx.ALIGN_CENTER_VERTICAL)
-        hbox1.Add(self.inputbox, 1, flag=wx.LEFT | wx.ALIGN_CENTER_VERTICAL | wx.EXPAND, border=5)
+        hbox1.Add(self.inputbox, 1, flag=wx.LEFT | wx.EXPAND, border=5)
         sbs.Add(hbox1, 0, wx.EXPAND)
 
         hbox2 = wx.BoxSizer(wx.HORIZONTAL)
         self.confbox = wx.TextCtrl(sb, value=self.config.confname)
         hbox2.Add(wx.StaticText(sb, label='Configuration File Name: '), 0, wx.ALIGN_CENTER_VERTICAL)
-        hbox2.Add(self.confbox, 1, flag=wx.LEFT | wx.ALIGN_CENTER_VERTICAL | wx.EXPAND, border=5)
+        hbox2.Add(self.confbox, 1, flag=wx.LEFT | wx.EXPAND, border=5)
         sbs.Add(hbox2, 0, wx.EXPAND)
 
         hbox3 = wx.BoxSizer(wx.HORIZONTAL)
         self.outputbox = wx.TextCtrl(sb, value=self.config.outfname)
         hbox3.Add(wx.StaticText(sb, label='Output File Headers: '), 0, wx.ALIGN_CENTER_VERTICAL)
-        hbox3.Add(self.outputbox, 1, flag=wx.LEFT | wx.ALIGN_CENTER_VERTICAL | wx.EXPAND, border=5)
+        hbox3.Add(self.outputbox, 1, flag=wx.LEFT | wx.EXPAND, border=5)
         sbs.Add(hbox3, 0, wx.EXPAND)
 
         hbox4 = wx.BoxSizer(wx.HORIZONTAL)
         self.massbox = wx.TextCtrl(sb, value=self.config.mfile)
         hbox4.Add(wx.StaticText(sb, label='Mass List File Name: '), 0, wx.ALIGN_CENTER_VERTICAL)
-        hbox4.Add(self.massbox, 1, flag=wx.LEFT | wx.ALIGN_CENTER_VERTICAL | wx.EXPAND, border=5)
+        hbox4.Add(self.massbox, 1, flag=wx.LEFT | wx.EXPAND, border=5)
         sbs.Add(hbox4, 0, wx.EXPAND)
 
         hbox5 = wx.BoxSizer(wx.HORIZONTAL)
         self.manualbox = wx.TextCtrl(sb, value=self.config.manualfile)
         hbox5.Add(wx.StaticText(sb, label='Manual File Name: '), 0, wx.ALIGN_CENTER_VERTICAL)
-        hbox5.Add(self.manualbox, 1, flag=wx.LEFT | wx.ALIGN_CENTER_VERTICAL | wx.EXPAND, border=5)
+        hbox5.Add(self.manualbox, 1, flag=wx.LEFT | wx.EXPAND, border=5)
         sbs.Add(hbox5, 0, wx.EXPAND)
 
         hbox6 = wx.BoxSizer(wx.HORIZONTAL)
         self.obox = wx.TextCtrl(sb, value=self.config.ofile)
         hbox6.Add(wx.StaticText(sb, label='Oligomer File Name: '), 0, wx.ALIGN_CENTER_VERTICAL)
-        hbox6.Add(self.obox, 1, flag=wx.LEFT | wx.ALIGN_CENTER_VERTICAL | wx.EXPAND, border=5)
+        hbox6.Add(self.obox, 1, flag=wx.LEFT | wx.EXPAND, border=5)
         sbs.Add(hbox6, 0, wx.EXPAND)
 
         hbox6b = wx.BoxSizer(wx.HORIZONTAL)
         self.matchbox = wx.TextCtrl(sb, value=self.config.matchfile)
         hbox6b.Add(wx.StaticText(sb, label='Match File Name: '), 0, wx.ALIGN_CENTER_VERTICAL)
-        hbox6b.Add(self.matchbox, 1, flag=wx.LEFT | wx.ALIGN_CENTER_VERTICAL | wx.EXPAND, border=5)
+        hbox6b.Add(self.matchbox, 1, flag=wx.LEFT | wx.EXPAND, border=5)
         sbs.Add(hbox6b, 0, wx.EXPAND)
 
         hbox8 = wx.BoxSizer(wx.HORIZONTAL)
         self.peakbox = wx.TextCtrl(sb, value=self.config.peaksfile)
         hbox8.Add(wx.StaticText(sb, label='Peak File Name: '), 0, wx.ALIGN_CENTER_VERTICAL)
-        hbox8.Add(self.peakbox, 1, flag=wx.LEFT | wx.ALIGN_CENTER_VERTICAL | wx.EXPAND, border=5)
+        hbox8.Add(self.peakbox, 1, flag=wx.LEFT | wx.EXPAND, border=5)
         sbs.Add(hbox8, 0, wx.EXPAND)
 
         hbox9 = wx.BoxSizer(wx.HORIZONTAL)
         self.dirbox = wx.TextCtrl(sb, value=self.config.dirname)
         hbox9.Add(wx.StaticText(sb, label='Working Directory: '), 0, wx.ALIGN_CENTER_VERTICAL)
-        hbox9.Add(self.dirbox, 1, flag=wx.LEFT | wx.ALIGN_CENTER_VERTICAL | wx.EXPAND, border=5)
+        hbox9.Add(self.dirbox, 1, flag=wx.LEFT | wx.EXPAND, border=5)
         sbs.Add(hbox9, 0, wx.EXPAND)
 
         pnl.SetSizerAndFit(sbs)
@@ -591,7 +591,7 @@ class FileNameDialog(wx.Dialog):
         ofileval = self.obox.GetValue()
         matchfileval = self.matchbox.GetValue()
         peaksfileval = self.peakbox.GetValue()
-        dirval = self.dirbox.GetValue(0)
+        dirval = self.dirbox.GetValue()
         if inboxval != "":
             self.config.infname = inboxval
             print(inboxval)
@@ -619,7 +619,6 @@ class FileNameDialog(wx.Dialog):
         if dirval != "":
             self.config.dirname = dirval
             print(dirval)
-        self.Destroy()
         self.EndModal(wx.ID_OK)
 
     def on_close_cancel(self, e):
@@ -628,7 +627,6 @@ class FileNameDialog(wx.Dialog):
         :param e: Unused event
         :return: None
         """
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)
 
 

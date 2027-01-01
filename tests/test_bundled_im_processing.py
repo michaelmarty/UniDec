@@ -72,7 +72,7 @@ class TestBundledIMProcessing(unittest.TestCase):
             self.assertLessEqual(processed_dt[-1], engine.config.maxdt)
             intensity = engine.data.data3[:, 2].reshape(len(processed_mz), len(processed_dt))
             expected_projection = np.column_stack((processed_mz, np.sum(intensity, axis=1)))
-            self.assertEqual(expected_projection.shape, (len(processed_mz), 2))
+            np.testing.assert_allclose(engine.data.data2, expected_projection, rtol=1e-6, atol=1e-6)
             self.assertTrue(Path(engine.config.infname).is_file())
 
 

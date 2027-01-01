@@ -53,17 +53,31 @@ class TestChromatographicPeakScores(unittest.TestCase):
             ([0, 1, 2], [0, 1]),
             ([0, 1, 2], [1, .5, 0]),
             ([0, 1, 2], [0, .5, 1]),
+            ([0, np.inf, 2], [0, 1, 0]),
         ]
         for xvalues, intensities in invalid:
             with self.subTest(xvalues=xvalues, intensities=intensities):
                 self.assertEqual(chromatographic_peak_scores(xvalues, intensities), (0., 0.))
+
+    def test_numerically_invalid_width_or_area_scores_zero(self):
+        almost_one = np.nextafter(1., 0.)
+        with np.errstate(over="ignore", under="ignore"):
+            for times, intensities in (([almost_one, 1., 2.], [0., 1., 0.]),
+                                       ([0., 1., 2.], [0., np.nextafter(0., 1.), 0.]),
+                                       ([0., 10., 20.], [0., 1e308, 0.])):
+                with self.subTest(times=times, intensities=intensities):
+                    self.assertEqual(chromatographic_peak_scores(times, intensities), (0., 0.))
+
+    def test_half_height_search_skips_shoulder_on_left(self):
+        scores = chromatographic_peak_scores([0, 1, 2, 3, 4], [0, .75, 1, .5, 0])
+        np.testing.assert_allclose(scores, [.75, 1])
 
 
 class TestUniChromScoreIntegration(unittest.TestCase):
     @staticmethod
     def make_engine(path=None, masses=(100, 200), heights=(2, 1), dscores=(.8, .2)):
         engine = object.__new__(ChromEngine)
-        engine.config = SimpleNamespace(dtsig=0, calc_unichrom_scores=True)
+        engine.config = SimpleNamespace(chromsig=0, calc_unichrom_scores=True)
         engine.data = MetaDataSet(engine)
         engine.data.filename = path
         engine.data.var1 = np.arange(5, dtype=float)
@@ -75,10 +89,10 @@ class TestUniChromScoreIntegration(unittest.TestCase):
         return engine
 
     def test_engine_combines_scores_and_calculates_uniscore_for_both_modes(self):
-        for dtsig in (0, 2.5):
-            with self.subTest(dtsig=dtsig):
+        for chromsig in (0, 2.5):
+            with self.subTest(chromsig=chromsig):
                 engine = self.make_engine()
-                engine.config.dtsig = dtsig
+                engine.config.chromsig = chromsig
                 with patch.object(MetaUniDec, "pick_peaks"):
                     engine.pick_peaks()
 
@@ -95,6 +109,15 @@ class TestUniChromScoreIntegration(unittest.TestCase):
         with patch.object(MetaUniDec, "pick_peaks"):
             engine.pick_peaks()
         self.assertEqual(engine.pks.uniscore, 0)
+
+    def test_missing_score_column_and_invalid_base_score(self):
+        engine = self.make_engine(masses=(100,), heights=(1,), dscores=(np.nan,))
+        engine.data.peaks = engine.data.peaks[:, :2]
+        with patch.object(MetaUniDec, "pick_peaks"):
+            engine.pick_peaks()
+        self.assertEqual(engine.pks.peaks[0].dscore, 0)
+        self.assertEqual(engine.pks.uniscore, 0)
+        np.testing.assert_array_equal(engine.data.peaks, [[100, 1]])
 
     def test_scores_are_disabled_by_default(self):
         engine = self.make_engine(masses=(100,), heights=(1,), dscores=(.8,))
@@ -126,6 +149,43 @@ class TestUniChromScoreIntegration(unittest.TestCase):
             restored.import_peaks()
             np.testing.assert_allclose(restored.unichrom_scores, [[100, .8, 1, 1, .8]])
             self.assertEqual(restored.uniscore, .8)
+
+    def test_empty_score_export_replaces_previous_scores(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "scores.hdf5")
+            data = MetaDataSet(SimpleNamespace())
+            data.filename = str(path)
+            peakdata = np.array([[100, 2, .8]])
+            extracts = np.array([[0], [.5], [1], [.5], [0]])
+            with h5py.File(path, "w") as hdf:
+                peaks = hdf.create_group("peaks")
+                peaks.create_dataset("peakdata", data=peakdata)
+                peaks.create_dataset("extracts", data=extracts)
+            data.import_peaks()
+            data.export_unichrom_scores([[100, .8, 1, 1, .8]], .8)
+            data.export_unichrom_scores([], 0)
+
+            restored = MetaDataSet(SimpleNamespace())
+            restored.filename = str(path)
+            restored.import_peaks()
+            self.assertEqual(restored.unichrom_scores.shape, (0, 5))
+            self.assertEqual(restored.uniscore, 0.)
+            np.testing.assert_array_equal(restored.peaks, peakdata)
+            np.testing.assert_array_equal(restored.exgrid, extracts.T)
+
+    def test_empty_score_export_preserves_peakdata_when_none_is_loaded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "scores.hdf5")
+            with h5py.File(path, "w") as hdf:
+                hdf.create_group("peaks")["peakdata"] = [[100, 2, .8]]
+            data = MetaDataSet(SimpleNamespace())
+            data.filename = path
+            data.export_unichrom_scores([], 0)
+            with h5py.File(path, "r") as hdf:
+                peaks = hdf["peaks"]
+                np.testing.assert_allclose(peaks["peakdata"][:], [[100, 2, .8]])
+                self.assertEqual(peaks["unichrom_scores"].shape, (0, 5))
+                self.assertEqual(peaks.attrs["uniscore"], 0)
 
     def test_refresh_false_is_idempotent(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -270,11 +270,14 @@ void background_subtract(float *dataInt, const int bsub, const int lengthmz)
 		if (start < 0) { start = 0; }
 		if (end > lengthmz) { end = lengthmz; }
 		float val = 0;
+		float weights = 0;
 		for (int j = start; j < end; j++)
 		{
-			val += background[j] * gaussian[j - i + gaussian_radius];
+			const float weight = gaussian[j - i + gaussian_radius];
+			val += background[j] * weight;
+			weights += weight;
 		}
-		dataInt[i] -= val;
+		dataInt[i] -= val / weights;
 	}
 	free(background);
 	free(gaussian);
@@ -283,83 +286,55 @@ void background_subtract(float *dataInt, const int bsub, const int lengthmz)
 // A comparator function used by qsort
 int compare(const void* a, const void* b)
 {
-	return (int) (*(float*)a - *(float*)b);
+	const float left = *(const float *)a;
+	const float right = *(const float *)b;
+	if (isnan(left)) { return !isnan(right); }
+	if (isnan(right)) { return -1; }
+	return (left > right) - (left < right);
 }
 
 // A comparator function used by qsort
 int compare_highest_first(const void* b, const void* a)
 {
-	return (int) (*(float*)a - *(float*)b);
+	return compare(a, b);
 }
 
 //Cut out the lowest x percent of the data
 int data_reduction(float **oldmz, float **oldint, int oldlen, const float redper)
 {
-	int newlen = 0;
+	if (oldlen < 2 || !(redper > 0)) { return oldlen; }
 
-	//Create the sort array and load it with intensities
-	float *sortint = calloc(oldlen, sizeof(float));
-	memcpy(sortint, oldint, sizeof(float) * oldlen);
-	//Sort it
+	float *sortint = malloc((size_t)oldlen * sizeof(float));
+	if (sortint == NULL) {
+		UD_EPRINTF("Error allocating intensities for data reduction.\n");
+		UD_EXIT(1);
+	}
+	memcpy(sortint, *oldint, (size_t)oldlen * sizeof(float));
 	qsort(sortint, oldlen, sizeof(float), compare);
 
-	//Find the index redper percent of the way through the list
-	int index = (int)redper * oldlen / 100;
-	if (index < 0) { index = 0; }
-	if (index >= oldlen) { index = oldlen - 2; }
-
-	// Get the cutoff at that index
+	// Preserve the two-point cutoff for percentages of 100 or more.
+	const int index = redper >= 100 ? oldlen - 2 : (int)((double)redper * oldlen / 100);
 	const float cutoff = sortint[index];
-	//printf("Cutoff: %f\n", cutoff);
-
-	//get new length
-	for (int i = 0; i < oldlen; i++)
-	{
-		if ((*oldint)[i] >= cutoff)
-		{
-			newlen++;
-		}
-	}
-
-	//Some checks
-	if (newlen >= oldlen) {
-		free(sortint);
-		return oldlen;
-	}
-	if (newlen < 3) { printf("Warning: Aggressive Data Reduction!!! Lower the data reduction percentage\n\n"); }
-
-	//declare memory for new arrays
-	float *newmz = calloc(newlen, sizeof(float));
-	float *newint = calloc(newlen, sizeof(float));
-
-	//Fill new arrays
-	newlen = 0;
-	for (int i = 0; i < oldlen; i++)
-	{
-		if ((*oldint)[i] >= cutoff)
-		{
-			newmz[newlen] = (*oldmz)[i];
-			newint[newlen] = (*oldint)[i];
-			newlen++;
-		}
-	}
-
-	//Bookkeeping
-	*oldmz = realloc(*oldmz, newlen * sizeof(float));
-	*oldint = realloc(*oldint, newlen * sizeof(float));
-	if (*oldmz == NULL) { free(newmz); free(newint); free(sortint); return 0; }
-	if (*oldint == NULL) { free(newmz); free(newint); free(sortint); return 0; }
-	memcpy(*oldmz, newmz, sizeof(float) * newlen);
-	memcpy(*oldint, newint, sizeof(float) * newlen);
-
-	free(newmz);
-	free(newint);
 	free(sortint);
+
+	int newlen = 0;
+	for (int i = 0; i < oldlen; i++)
+	{
+		if ((*oldint)[i] >= cutoff)
+		{
+			(*oldmz)[newlen] = (*oldmz)[i];
+			(*oldint)[newlen] = (*oldint)[i];
+			newlen++;
+		}
+	}
+	if (newlen < oldlen && newlen < 3) {
+		UD_PRINTF("Warning: Aggressive Data Reduction!!! Lower the data reduction percentage\n\n");
+	}
 	return newlen;
 }
 
 
-void process_data(int argc, char *argv[], Config config)
+int process_data(int argc, char *argv[], Config config)
 {
 	float *dataMZ = NULL;
 	float *dataInt = NULL;
@@ -369,84 +344,91 @@ void process_data(int argc, char *argv[], Config config)
 
 	//Read In Data
 	strcpy(dataset, "/ms_dataset");
-	sprintf(strval, "/%d", config.metamode);
+	snprintf(strval, sizeof(strval), "/%d", config.active_index);
 	strcat(dataset, strval);
-	if (config.silent == 0) { printf("Processing HDF5 Data Set: %s\n", dataset); }
+	if (config.silent == 0) { UD_PRINTF("Processing HDF5 Data Set: %s\n", dataset); }
 
 	strjoin(dataset, "/raw_data", outdat);
 	int lengthmz = mh5getfilelength(config.file_id, outdat);
 
-	dataMZ = calloc(lengthmz, sizeof(float));
-	dataInt = calloc(lengthmz, sizeof(float));
+	dataMZ = calloc(lengthmz > 0 ? lengthmz : 1, sizeof(float));
+	dataInt = calloc(lengthmz > 0 ? lengthmz : 1, sizeof(float));
+	if (dataMZ == NULL || dataInt == NULL) {
+		free(dataMZ);
+		free(dataInt);
+		UD_EPRINTF("Error allocating data for %s\n", outdat);
+		UD_EXIT(1);
+	}
 	mh5readfile2d(config.file_id, outdat, lengthmz, dataMZ, dataInt);
 	int silent = config.silent;
-	if (silent == 0) { printf("Length of Data: %d \n", lengthmz); }
+	if (silent == 0) { UD_PRINTF("Length of Data: %d \n", lengthmz); }
 
 	//Bin
 	if (config.mzbins > 1)
 	{
-		if (silent == 0) { printf("Binning data every %f data points\n", config.mzbins); }
+		if (silent == 0) { UD_PRINTF("Binning data every %f data points\n", config.mzbins); }
 		lengthmz = pool1d(&dataMZ, &dataInt, lengthmz, config.mzbins);
 	}
 
 	//Chop
-	if (config.minmz >= 0 && config.maxmz > 0)
+	if (lengthmz > 0 && (config.minmz >= 0 || config.maxmz >= 0))
 	{
-		if (silent == 0) { printf("Chopping data to range: %f %f\n", config.minmz, config.maxmz); }
-		lengthmz=chop1d(&dataMZ, &dataInt, lengthmz, config.minmz, config.maxmz);
+		if (silent == 0) { UD_PRINTF("Chopping data to range: %f %f\n", config.minmz, config.maxmz); }
+		const float lower = config.minmz >= 0 ? config.minmz : -INFINITY;
+		const float upper = config.maxmz >= 0 ? config.maxmz : INFINITY;
+		lengthmz = chop1d(&dataMZ, &dataInt, lengthmz, lower, upper);
 	}
 
 	//Remove Zeros
-	if (silent == 0) { printf("Removing zeros %d\n", lengthmz); }
+	if (silent == 0) { UD_PRINTF("Removing zeros %d\n", lengthmz); }
 	lengthmz = remove_middle_zeros(&dataMZ, &dataInt, lengthmz);
 
 	//Remove Duplicates
 	lengthmz = remove_duplicates(&dataMZ, &dataInt, lengthmz);
-	if (silent == 0) { printf("New Length %d\n", lengthmz); }
+	if (silent == 0) { UD_PRINTF("New Length %d\n", lengthmz); }
 
 	//Background subtraction
 	if (config.bsub != 0)
 	{
-		if (silent == 0) { printf("Background Subtraction: %f\n", config.bsub); }
+		if (silent == 0) { UD_PRINTF("Background Subtraction: %f\n", config.bsub); }
 		background_subtract(dataInt, (int) config.bsub, lengthmz);
 	}
 
 	if (config.datareduction != 0)
 	{
-		if (silent == 0) { printf("Data Reduction: %f\n", config.datareduction); }
+		if (silent == 0) { UD_PRINTF("Data Reduction: %f\n", config.datareduction); }
 		lengthmz = data_reduction(&dataMZ, &dataInt, lengthmz, config.datareduction);
 	}
 
 	if (config.intthresh != 0)
 	{
-		if (silent == 0) { printf("Intensity Threshold: %f", config.intthresh); }
+		if (silent == 0) { UD_PRINTF("Intensity Threshold: %f", config.intthresh); }
 		ApplyCutoff(dataInt, config.intthresh, lengthmz);
 		lengthmz = remove_middle_zeros(&dataMZ, &dataInt, lengthmz);
-		if (silent == 0) { printf(" Length %d\n", lengthmz); }
+		if (silent == 0) { UD_PRINTF(" Length %d\n", lengthmz); }
 	}
 
 	//Normalize
 	if (config.datanorm == 1)
 	{
-		if (silent == 0) { printf("Normalizing\n"); }
+		if (silent == 0) { UD_PRINTF("Normalizing\n"); }
 		norm1d(dataInt, lengthmz);
 	}
 
 	//Remove any weird negatives
-	if (silent == 0) { printf("Removing negatives\n"); }
+	if (silent == 0) { UD_PRINTF("Removing negatives\n"); }
 	ApplyCutoff(dataInt, 0, lengthmz);
 
 	config.speedyflag = 0;
 	//Write data to processed_data
 	strjoin(dataset, "/processed_data", outdat);
-	if (silent == 0) { printf("\tWriting to: %s...", outdat); }
-	mh5writefile2d(config.file_id, outdat, lengthmz, dataMZ, dataInt);
-
-	// Set the grids as needed
-	set_needs_grids(config.file_id);
+	if (silent == 0) { UD_PRINTF("\tWriting to: %s...", outdat); }
+	const int success = set_needs_grids(config.file_id) &&
+		mh5writefile2d(config.file_id, outdat, lengthmz, dataMZ, dataInt);
 
 	// Free everything
 	free(dataMZ);
 	free(dataInt);
-	if (silent == 0) { printf("Done\n"); }
+	if (success && silent == 0) { UD_PRINTF("Done\n"); }
+	return success;
 }

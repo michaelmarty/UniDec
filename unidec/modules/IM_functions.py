@@ -53,16 +53,19 @@ def intensitythresh(igrid, thresh):
     return igrid
 
 
-def subtract_complex_2d(igrid, config):
+def subtract_complex_2d(igrid, config, y_width=None):
     """
     Subtract a complex curved baseline.
     Creates a baseline using min_array, smooths it using smooth_2d, and subtracts it.
     :param igrid: 2D numpy array
     :param config: UniDecConfig object specifying width parameters in x and y dimensions
+    :param y_width: Width in the y dimension. Default is None, which uses config.subbufdt.
     :return: igrid with background subtraction applied
     """
-    mins = min_array(igrid, config.subbuff, config.subbufdt)
-    mins = smooth_2d(mins, config.subbuff * 2, config.subbufdt * 2)
+    if y_width is None:
+        y_width = config.subbufdt
+    mins = min_array(igrid, config.subbuff, y_width)
+    mins = smooth_2d(mins, config.subbuff * 2, y_width * 2)
     igrid = intensitythresh(igrid - mins, 0)
     return igrid
 
@@ -96,23 +99,13 @@ def linearize_2d(xvals, yvals, igrid, binsize):
     lastpoint = math.floor(xvals[len(xvals) - 1] / binsize) * binsize
     intx = np.arange(firstpoint, lastpoint, binsize)
     iout = np.zeros((len(intx), len(yvals)))
-    shape = igrid.shape
-    for i in range(0, shape[0]):
-        if intx[0] < xvals[i] < intx[len(intx) - 1]:
-            index = ud.nearest(intx, xvals[i])
-            # iout[index]+=C[i]
-            if intx[index] == xvals[i]:
-                iout[index] += igrid[i]
-            if intx[index] < xvals[i] and index < shape[0] - 1:
-                index2 = index + 1
-                interpos = ud.linear_interpolation(intx[index], intx[index2], xvals[i])
-                iout[index] += (1 - interpos) * igrid[i]
-                iout[index2] += interpos * igrid[i]
-            if intx[index] > xvals[i] and index > 0:
-                index2 = index - 1
-                interpos = ud.linear_interpolation(intx[index], intx[index2], xvals[i])
-                iout[index] += (1 - interpos) * igrid[i]
-                iout[index2] += interpos * igrid[i]
+    for i, intensity in enumerate(igrid):
+        if intx[0] < xvals[i] < intx[-1]:
+            upper = np.searchsorted(intx, xvals[i])
+            lower = upper - 1
+            fraction = ud.linear_interpolation(intx[lower], intx[upper], xvals[i])
+            iout[lower] += (1 - fraction) * intensity
+            iout[upper] += fraction * intensity
 
     xout, yout = np.meshgrid(intx, yvals, indexing='ij')
     return xout, yout, iout
@@ -150,9 +143,12 @@ def process_data_2d(xgrid, ygrid, igrid, config):
     if config.pusher != 0:
         ygrid = np.array(ygrid) * config.pusher * 0.001
 
-    if config.minmz < 0 and config.maxmz < 0:
-        config.minmz = np.amin(xgrid)
-        config.maxmz = np.amax(xgrid)
+    lower, upper = config.minmz, config.maxmz
+    both_negative = lower is not None and upper is not None and lower < 0 and upper < 0
+    if lower is None or both_negative:
+        config.minmz = float(np.amin(xgrid))
+    if upper is None or both_negative:
+        config.maxmz = float(np.amax(xgrid))
     if config.mindt < 0 and config.maxdt < 0:
         config.mindt = np.amin(ygrid)
         config.maxdt = np.amax(ygrid)
@@ -259,7 +255,7 @@ def calc_linear_dt(mass, z, ccs, config):
     ac = 1.6605389E-27
     rmass = ac * (mass * config.gasmass) / (mass + config.gasmass)
     td = ccs / (ccsconst * z * np.sqrt(1 / rmass))
-    dt = (td * 1000) + config.to
+    dt = (td * 1000) + config.tnaught
     return dt
 
 
@@ -268,7 +264,7 @@ def calc_linear_ccs(mass, z, dt, config):
         calc_linear_ccsconst(config)
     ccsconst = config.ccsconstant
     hmass = config.gasmass
-    to = config.to
+    to = config.tnaught
     ac = 1.6605389E-27
     factor = 0.001
     rmass = ac * (mass * hmass) / (mass + hmass)

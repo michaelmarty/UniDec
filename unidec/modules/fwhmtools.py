@@ -170,9 +170,14 @@ def find_fwhm(data, index, wfactor=4, maxppmtol=1000, maxasymmetry=4):
 def fast_fwhm(data, peaks, sort=False, wfactor=4, maxppmtol=1000):
     """
     Fast FWHM calculation for a set of peaks.
-    :param data: Data array with m/z and intensity
-    :param peaks: List of peak m/z values
-    :return: FWHM values for each peak
+
+    :param data: Data array with m/z and intensity (N x 2)
+    :param peaks: Peak array with m/z and intensity (P x 2)
+    :param sort: Whether to sort data and peaks by m/z first. If False, both must already be sorted.
+    :param wfactor: Width factor to adjust the amount of indexes included
+    :param maxppmtol: Maximum distance from the peak to search for the half maximum in ppm
+    :return: P x 9 array with a row for each peak of [fwhm, left width, right width, left index, right index, sigma,
+        centroid, intensity, index width]. Rows are all -1 if the FWHM cannot be calculated.
     """
     if sort:
         data = data[np.argsort(data[:, 0])]

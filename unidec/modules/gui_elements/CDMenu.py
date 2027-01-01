@@ -1,29 +1,15 @@
-
-
 import wx
+
 import unidec.modules.isolated_packages.preset_manager as pm
+from unidec.modules.gui_elements.menu_base import _PresetHandlers, _SpectrumFileMenu
+from unidec.modules.gui_elements.help_menu import append_help_menu
 
-import numpy as np
-import os
 
-
-class CDMenu(wx.Menu):
+class CDMenu(_PresetHandlers, _SpectrumFileMenu):
     chrom_mode = False
 
-    # noinspection PyMissingConstructor
     def __init__(self, parent, config, pres, tabbed):
-        super(wx.Menu, self).__init__()
-        self.pres = pres
-        self.config = config
-        self.parent = parent
-        self.tabbed = tabbed
-
-        self.filemenu = wx.Menu()
-        self.toolsmenu = wx.Menu()
-        self.analysismenu = wx.Menu()
-        self.advancedmenu = wx.Menu()
-        self.experimentalmenu = wx.Menu()
-        self.menuOpenRecent = wx.Menu()
+        super().__init__(parent, config, pres)
 
         # File Menu
         self.menuOpen = self.filemenu.Append(wx.ID_OPEN, "Open File (Text, mzML, or Thermo RAW)\tCtrl+O",
@@ -70,10 +56,7 @@ class CDMenu(wx.Menu):
         '''
         # Custom Presets
         self.defaultmenu, self.masterd = pm.make_preset_menu(self.config.presetdirCD)
-        for i, path, item in self.masterd:
-            # print(i, path, item)
-            self.parent.Bind(wx.EVT_MENU, self.on_custom_defaults, item)
-        # ..............
+        self._bind_custom_defaults()
 
         self.filemenu.AppendSubMenu(self.defaultmenu, "Presets")
         self.filemenu.AppendSeparator()
@@ -94,21 +77,7 @@ class CDMenu(wx.Menu):
         self.filemenu.AppendSeparator()
 
         # Example Data
-
-        self.examplemenu, self.masterd2 = pm.make_preset_menu(self.config.exampledatadirCD, exclude_dir="_unidecfiles",
-                                                              topi=2500, exclude_ext="hdf5")
-
-        keys = []
-        for i, d in enumerate(self.masterd2):
-            if i < 10:
-                keys.append([str(i + 1), self.pres.on_ex, d[2]])
-        self.menukeys = keys
-
-        self.filemenu.AppendSubMenu(self.examplemenu, "Load Example Data")
-        for i, path, item in self.masterd2:
-            # print(i, path, item)
-            self.parent.Bind(wx.EVT_MENU, self.on_example_data, item)
-        # ..............
+        self._append_examples(self.config.exampledatadirCD, shortcuts=True, exclude_ext="hdf5")
         self.filemenu.AppendSeparator()
 
         self.menuAbout = self.filemenu.Append(wx.ID_ABOUT, "&About", " Information about this program")
@@ -296,23 +265,9 @@ class CDMenu(wx.Menu):
         self.advancedmenu.AppendSubMenu(self.scalemenu, 'Intensity Scale')
         self.advancedmenu.AppendSeparator()
 
-        if self.tabbed == 0:
-            self.menufliptabbed = self.advancedmenu.Append(wx.ID_ANY, "Switch to Tabbed Plots Mode",
-                                                           "Put plots in individual tabs.")
-        else:
-            self.menufliptabbed = self.advancedmenu.Append(wx.ID_ANY, "Switch to Single Plot Window",
-                                                           "Put plots in single large window.")
+        label, help_text = self.parent.plot_layout_menu_text(self.parent.tabbed)
+        self.menufliptabbed = self.advancedmenu.Append(wx.ID_ANY, label, help_text)
         self.parent.Bind(wx.EVT_MENU, self.pres.on_flip_tabbed, self.menufliptabbed)
-        self.advancedmenu.AppendSeparator()
-        self.gpumenu = wx.Menu()
-        self.gpumenu.Append(603, "Exe", "Uses Exe", wx.ITEM_RADIO)
-        self.gpumenu.Append(601, "Py", "Uses Python", wx.ITEM_RADIO)
-        # self.gpumenu.Append(602, "CuPy", "Turns on GPU Acceleration with Python", wx.ITEM_RADIO)
-
-        self.parent.Bind(wx.EVT_MENU, self.menu_601_602, id=601)
-        # self.parent.Bind(wx.EVT_MENU, self.menu_601_602, id=602)
-        self.parent.Bind(wx.EVT_MENU, self.menu_601_602, id=603)
-        self.advancedmenu.AppendSubMenu(self.gpumenu, 'EXE Mode')
 
         # Experimental Menu
         self.menuundo = self.experimentalmenu.Append(wx.ID_ANY, "Undo Parameter Change\tCtrl+Z",
@@ -420,6 +375,7 @@ class CDMenu(wx.Menu):
         self.menuBar.Append(self.analysismenu, "Analysis")
         self.menuBar.Append(self.advancedmenu, "Advanced")
         self.menuBar.Append(self.experimentalmenu, "Experimental")
+        append_help_menu(self.parent, self.menuBar)
         # self.Append(self.filemenu, "&File")
         # self.Append(self.toolsmenu, "Tools")
         # self.Append(self.analysismenu, "Analysis")
@@ -427,25 +383,6 @@ class CDMenu(wx.Menu):
         # self.Append(self.experimentalmenu, "Experimental")
 
         pass
-
-    def on_defaults(self, e):
-        """
-        Resets the configuration to a default predefined in the unidecstructure file.
-        :param e: Menu event
-        :return: None
-        """
-        nid = e.GetId() % 100
-        if nid == 0:
-            self.config.default_high_res()
-        elif nid == 1:
-            self.config.default_decon_params()
-        elif nid == 2:
-            self.config.default_isotopic_res()
-        elif nid == 3:
-            self.config.default_nanodisc()
-        elif nid == 99:
-            self.config.default_low_res()
-        self.pres.import_config(None)
 
     def menu_501_503(self, event):
         """
@@ -462,78 +399,6 @@ class CDMenu(wx.Menu):
             self.config.intscale = "Square Root"
         print(self.config.intscale)
         self.pres.on_replot()
-
-    def menu_601_602(self, event):
-        """
-        Menu function to adjust the intensity scale.
-        :param event: wx Event
-        :return: None
-        """
-        event_id = event.GetId()
-        exemode = True
-        if event_id == 601:
-            # gpumode = False
-            exemode = False
-        # if event_id == 602:
-        #    gpumode = True
-        #    exemode = False
-        if event_id == 603:
-            # gpumode = False
-            exemode = True
-        print("Exe Mode:", exemode)
-        self.pres.on_exe_mode(exemode)
-
-    def on_custom_defaults(self, e):
-        # print("Clicked", e)
-        try:
-            nid = e.GetId()
-            ids = self.masterd[:, 0].astype(float)
-            pos = np.argmin(np.abs(ids - nid))
-            path = self.masterd[pos, 1]
-            print("Opening Config:", path)
-            # self.pres.eng.load_config(path)
-            self.pres.import_config(path)
-        except Exception as e:
-            print(e)
-
-    def on_example_data(self, e):
-        # print("Clicked", e)
-        try:
-            nid = e.GetId()
-            ids = self.masterd2[:, 0].astype(float)
-            pos = np.argmin(np.abs(ids - nid))
-            self.load_example_data(pos)
-        except Exception as e:
-            print(e)
-
-    def load_example_data(self, pos):
-        path = self.masterd2[pos, 1]
-        dirname = os.path.dirname(path)
-        file = os.path.split(path)[1]
-        print("Opening Path:", path, file, dirname)
-        self.pres.on_open_file(file, dirname)
-
-    def update_recent(self):
-        menu_list = self.menuOpenRecent.GetMenuItems()
-        for i in range(len(menu_list) - 1, -1, -1):  # clear menu
-            self.menuOpenRecent.DestroyItem(menu_list[i])
-
-        max_items = 5  # can be changed to whatever
-        added = 0
-        for file_path in self.pres.recent_files:
-            if added >= max_items:
-                break
-            filename = os.path.basename(file_path)
-            if os.path.splitext(filename)[1] != ".hdf5":
-                self.add_to_recent(file_path)
-                added += 1
-
-    def add_to_recent(self, file_path):
-        # This needs to be separate from update_recent() for binding to work
-        filename = os.path.basename(file_path)
-        dirname = os.path.dirname(file_path)
-        new_item = self.menuOpenRecent.Append(wx.ID_ANY, filename)
-        self.parent.Bind(wx.EVT_MENU, lambda e: self.pres.on_open_file(filename, dirname), new_item)
 
     def on_reset(self, event):
         wx.MessageBox("Reset to Factory Default", "Info", wx.OK | wx.ICON_INFORMATION)

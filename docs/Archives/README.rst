@@ -18,3 +18,9 @@ UniDec archive index
   original paths under ``public/UniDec/unidec/src/``.
   Use ``unidec/src/CMakeLists.txt`` and the native build instructions in
   the UniDec README for current builds.
+
+``retired-functions-2026-12-01.zip``
+  Source excerpts from the item 1.4 function review. Each ZIP entry uses
+  the original UniDecDev module path as a directory and the qualified
+  function or method name as the excerpt filename. Extract outside the
+  working tree and restore an excerpt to its original module if needed.

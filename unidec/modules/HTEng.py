@@ -1,15 +1,16 @@
+import os
 import time
+from copy import deepcopy
 
 import numpy as np
 import scipy.ndimage
-from unidec.modules.fitting import *
+from unidec.modules.fitting import ndis
 
-from unidec.modules.CDEng import *
-from unidec.modules.ChromEng import *
+from unidec.modules.CDEng import UniDecCD
 from unidec.modules import IM_functions
 from unidec.modules.IM_functions import calc_linear_ccs, calc_linear_ccsconst
 import unidec.tools as ud
-from unidec.modules.unidecstructure import UniDecConfig
+from unidec.modules.unidecstructure import HTseqDict, UniDecConfig
 
 # import matplotlib.pyplot as plt
 import scipy.fft as fft
@@ -22,16 +23,6 @@ from unidec.modules.unidecstructure import ChromatogramContainer
 
 # import fast_histogram
 # import pyfftw.interfaces.numpy_fft as fft
-
-HTseqDict = {'2': '101', '3': '1110100', '4': '000100110101111', '5': '0000100101100111110001101110101',
-             '6': '000001000011000101001111010001110010010110111011001101010111111',
-             '7': '0000001000001100001010001111001000101100111010100111110100001110001001001101101011011110110001101001011101110011001010101111111',
-             '8': '000000010111000111011110001011001101100001111001110000101011111111001011110100101000011011101101111101011101000001100101010100011010110001100000100101101101010011010011111101110011001111011001000010000001110010010011000100111010101101000100010100100011111',
-             '-2': '010', '-3': '0001011', '-4': '111011001010000', '-5': '1111011010011000001110010001010',
-             '-103': '0010111', '-105': '1010111011000111110011010010000', '5S4': '1001011001111100011011101010000',
-             '5S13': '1111100011011101010000100101100', '5S15': '1110001101110101000010010110011'
-             }
-
 
 class HTEng:
     def __init__(self, *args, **kwargs):
@@ -94,34 +85,19 @@ class HTEng:
         """
         path = os.path.split(path)[1]
         if "cyc" in path:
-            # Find location of cyc and take next character
-            cycindex = path.find("cyc")
-            cyc = int(path[cycindex + 3])
-            self.config.HTcycletime = float(cyc)
-
-        # if "zp" in path:
-        # Find location of zp and take next character
-        #    zpindex = path.find("zp")
-        #    zp = float(path[zpindex + 2])
-        #    self.config.HTtimepad = zp * self.config.HTcycletime
+            start = path.index("cyc") + 3
+            try:
+                self.config.HTcycletime = float(int(path[start:start + 1]))
+            except ValueError:
+                print("Error setting HT cycle time:", path)
 
         if "bit" in path:
-            # Find location of bit and take next character
-            bitindex = path.find("bit")
+            start = path.index("bit") + 3
+            width = 1 + path[start:start + 1].startswith("-")
             try:
-                firstbit = path[bitindex + 3]
-            except Exception as e:
-                print("Error setting HT bit:", e, bitindex, path[bitindex:bitindex + 4])
-                firstbit = ""
-            if firstbit.isdigit():
-                self.config.htbit = int(firstbit)
-            elif firstbit == "-":
-                self.config.htbit = -1 * int(path[bitindex + 4])
-            else:
-                try:
-                    self.config.htbit = int(path[bitindex + 3])
-                except Exception as e:
-                    print("Error setting HT bit:", e, bitindex, path[bitindex:bitindex + 4])
+                self.config.htbit = int(path[start:start + width])
+            except ValueError:
+                print("Error setting HT bit:", path)
             try:
                 self.config.htseq = HTseqDict[str(self.config.htbit)]
             except KeyError as e:
@@ -131,26 +107,17 @@ class HTEng:
                 self.config.htbit = 3
 
         if "frange" in path:
-            # Split the file name by _
             parts = path.split("_")
-            # Find the part that contains frange
-            frangeindex = [i for i, s in enumerate(parts) if "frange" in s]
-            if len(frangeindex) > 0:
-                frangeindex = frangeindex[0]
-                # get the next two fields
-                ftstart = parts[frangeindex + 1]
-                ftend = parts[frangeindex + 2]
-
-                # Convert to float and set to field in config
+            start = next(i for i, part in enumerate(parts) if "frange" in part) + 1
+            fields = parts[start:start + 2]
+            if len(fields) < 2:
+                print("Incomplete FT frequency range:", path)
+            for name, value in zip(("FTstart", "FTend"), fields):
                 try:
-                    self.config.FTstart = float(ftstart)
-                except Exception as e:
-                    print("Error setting FTstart:", e, ftstart)
-                try:
-                    self.config.FTend = float(ftend)
-                except Exception as e:
-                    print("Error setting FTend:", e, ftend)
-                print("FT Start:", self.config.FTstart, "FT End:", self.config.FTend)
+                    setattr(self.config, name, float(value))
+                except ValueError as e:
+                    print(f"Error setting {name}:", e, value)
+            print("FT Start:", self.config.FTstart, "FT End:", self.config.FTend)
 
         print("Cycle Time:", self.config.HTcycletime, "Time Pad:", self.config.HTtimepad,
               "HT Sequence:", self.config.htseq)
@@ -158,16 +125,19 @@ class HTEng:
     def setup_ht(self, cycleindex=None, seq=None):
         """
         Sets up the HT kernel for deconvolution. This is a binary sequence that is convolved with the data to
-        deconvolve the data. The sequence is defined by the htseq variable. The timepad and timeshift variables
+        deconvolve the data. The sequence is defined by the config.htseq variable. The timepad and timeshift variables
         shift the sequence in time. The config.HTksmooth variable smooths the kernel to reduce ringing.
         :param cycleindex: The length of a cycle in number of scans.
-        If not specified, default is the full number of scans divided by the number of cycles.
+            If not specified, default is the full number of scans divided by the number of cycles.
+        :param seq: Binary sequence as a string. Default is None, which uses the sequence for config.htbit.
         :return: None
         """
         if seq is None:
             self.config.htseq = HTseqDict[str(self.config.htbit)]
         else:
             self.config.htseq = seq
+        self.padindex = 0
+        self.shiftindex = 0
         # Finds the number of scans that are padded
         if self.config.HTtimepad > 0:
             self.padindex = self.set_timepad_index(self.config.HTtimepad)
@@ -242,7 +212,7 @@ class HTEng:
                                 self.config.HTksmooth)
             gausskernel /= np.sum(gausskernel)
             fftg = fft.rfft(gausskernel)
-            self.htkernel = fft.irfft(fft.rfft(self.htkernel) * fftg).real
+            self.htkernel = fft.irfft(fft.rfft(self.htkernel) * fftg, n=len(self.htkernel)).real
 
         # Make fft of kernel for later use
         self.fftk = fft.rfft(self.htkernel).conj()
@@ -255,16 +225,30 @@ class HTEng:
         :return: None
         """
         print("Correcting")
-        self.get_cycle_time(data)
+        self.get_cycle_time()
         self.setup_demultiplex(cycleindex=self.cycleindex)
+
+    def _trim_demultiplexed(self, output):
+        """Apply the same time selection to a trace or stack and its axes."""
+        start = 0
+        stop = None
+        if self.config.HToutputlb > 0:
+            start = np.searchsorted(self.decontime, self.config.HToutputlb, side="right")
+        if self.config.HToutputub > 0:
+            stop = np.searchsorted(self.decontime, self.config.HToutputub, side="right")
+        selection = slice(start, stop)
+        self.decontime = self.decontime[selection]
+        self.deconscans = self.deconscans[selection]
+        return output[selection]
 
     def run_demultiplex(self, data, mode=None, chop=True, **kwargs):
         """
         Overarching function to demultiplex data. Calls each demultiplexing type based on config parameter
         :param data: 1D array of data to be deconvolved. Should be same dimension as self.htkernel if HT mode.
-        :param mode: Type of demultiplexing. Default is HT.
-        :param kwargs: Additional keyword arguments.
-        :return: Demultiplexed data. Same length as input.
+        :param mode: Type of demultiplexing. Default is None, which uses config.demultiplexmode.
+        :param kwargs: Additional keywords passed to the demultiplexing function.
+        :param chop: Whether to trim the output
+        :return: Demultiplexed data, input data after processing
         """
         if mode is None:
             mode = self.config.demultiplexmode
@@ -283,18 +267,7 @@ class HTEng:
             print("Demultiplexing mode not recognized. Returning original data.", mode)
 
         if chop:
-            if self.config.HToutputub > 0:
-                # find index of first peak greater than self.config.HToutputub
-                i1 = np.argmax(self.decontime > self.config.HToutputub)
-                output = output[:i1]
-                self.decontime = self.decontime[:i1]
-                self.deconscans = self.deconscans[:i1]
-            if self.config.HToutputlb > 0:
-                # find index of first peak greater than self.config.HToutputlb
-                i2 = np.argmax(self.decontime > self.config.HToutputlb)
-                output = output[i2:]
-                self.decontime = self.decontime[i2:]
-                self.deconscans = self.deconscans[i2:]
+            output = self._trim_demultiplexed(output)
 
         return output, data
 
@@ -308,7 +281,7 @@ class HTEng:
         if mode is None:
             mode = self.config.demultiplexmode
 
-        if mode == "HT":
+        if mode in ("HT", "mHT"):
             self.dtype = float
             self.setup_ht(**kwargs)
         elif mode == "FT" or mode == "aFT":
@@ -333,8 +306,7 @@ class HTEng:
         self.htkernel = np.zeros_like(self.fulltime)
         # Set every cylceindex to 1
         ncycles = math.floor(len(self.htkernel) / self.cycleindex)
-        if self.ppskip >= 0:
-            self.ppstartindex = self.ppskip * self.cycleindex
+        self.ppstartindex = max(self.ppskip, 0) * self.cycleindex
         self.ppmaxindex = ncycles * self.cycleindex
         print("Number of Cycles:", ncycles, "Skip", self.ppskip)
         self.htkernel[self.ppstartindex:self.ppmaxindex:self.cycleindex] = 1
@@ -349,14 +321,13 @@ class HTEng:
         """
         # print("Running Peak Pooling Deconvolution")
         # Perform the convolution
-        output = fft.irfft(fft.rfft(data[self.ppstartindex:self.ppmaxindex]) * self.fftk).real
+        segment = data[self.ppstartindex:self.ppmaxindex]
+        output = fft.irfft(fft.rfft(segment) * self.fftk, n=len(segment)).real
         # Cut the convolution to just the first cyclindex points
         output = output[:self.cycleindex]
         # Normalize if desired
-        if "normalize" in kwargs:
-            if kwargs["normalize"]:
-                output /= np.amax(output)
-                # print("Normalized")
+        if kwargs.get("normalize"):
+            output = ud.safedivide1(output, np.amax(output))
         # Return demultiplexed data
         return output, data
 
@@ -365,8 +336,8 @@ class HTEng:
         Deconvolve the data using the HT kernel. Need to call setup_ht first.
         :param data: 1D array of data to be deconvolved. Should be same dimension as self.htkernel.
         :param kwargs: Keyword arguments. Currently supports "normalize" which normalizes the output to the maximum
-        value. Also supports "gsmooth" which smooths the data with a Gaussian filter before deconvolution.
-        Also supports "sgsmooth" which smooths the data with a Savitzky-Golay filter before deconvolution.
+            value. Also supports "gsmooth" which smooths the data with a Gaussian filter before deconvolution.
+            Also supports "sgsmooth" which smooths the data with a Savitzky-Golay filter before deconvolution.
         :return: Demultiplexed data. Same length as input.
         """
         # Whether to smooth the data before deconvolution
@@ -383,19 +354,16 @@ class HTEng:
         # print("Index Range:", self.indexrange, "Pad Index:", self.padindex, "Shift Index:", self.shiftindex, "Data Length:", len(data))
 
         # Do the convolution
-        output = fft.irfft(fft.rfft(data[self.indexrange[0]:self.indexrange[1]]) * self.fftk).real
-        # If output is odd, add a 0 to the end
-        if len(output) < len(data[self.indexrange[0]:self.indexrange[1]]):
-            output = np.append(output, 0)
+        segment = data[self.indexrange[0]:self.indexrange[1]]
+        output = fft.irfft(fft.rfft(segment) * self.fftk, n=len(segment)).real
         # print(len(output), len(data[self.indexrange[0]:self.indexrange[1]]))
         # Shift the output back to the original time
         if self.padindex > 0:
             # add zeros back on the front and roll to the correct index
             output = np.roll(np.concatenate((np.zeros(self.padindex), output)), self.rollindex)
         # print(np.shape(data), np.shape(output))
-        if "normalize" in kwargs:
-            if kwargs["normalize"]:
-                output /= np.amax(output)
+        if kwargs.get("normalize"):
+            output = ud.safedivide1(output, np.amax(output))
         # Return demultiplexed data
         return output, data
 
@@ -409,6 +377,7 @@ class HTEng:
 
         self.config.htseq = HTseqDict[str(self.config.htbit)]
         htseq = np.array([int(s) for s in self.config.htseq])
+        fulltic = data
         if demult is None:
             self.setup_ht(seq=htseq)
             demult, fulltic = self.htdecon(data, **kwargs)
@@ -447,9 +416,10 @@ class HTEng:
 
     def setup_ft(self, FTstart=None, FTend=None, nzp=None):
         """
-        Set up the Fourier Transform Deconvolution. Sets self.decontime with drift time axis.
-        :param FTstart: Starting frequence (hz)
-        :param FTend: Ending frequence (hz)
+        Set up the Fourier Transform Deconvolution. Sets self.decontime with the drift time axis in ms.
+        :param FTstart: Starting frequency (hz)
+        :param FTend: Ending frequency (hz)
+        :param nzp: Zero padding factor. Default is None, which uses config.HTtimepad.
         :return: None
         """
         if FTstart is None:
@@ -482,6 +452,9 @@ class HTEng:
         sweepRate = (FTend - FTstart) / (sweep_time * 60)
         self.decontime = freq / sweepRate * 1000.
         self.deconscans = self.fullscans[:len(self.decontime)]
+        extra_scans = len(self.decontime) - len(self.deconscans)
+        if extra_scans > 0:
+            self.deconscans = np.r_[self.deconscans, self.fullscans[-1] + np.arange(1, extra_scans + 1)]
 
     def ftdecon(self, data, flatten=None, apodize=None, aFT=False, normalize=False, nzp=None, keepcomplex=False):
         """
@@ -492,13 +465,11 @@ class HTEng:
         :param aFT: Whether to use Absorption FT mode
         :param normalize: Whether to normalize the output to the maximum value
         :param nzp: Zero padding factor
-        :return: 1D array of demultiplexed data. Same length as input.
+        :param keepcomplex: Whether to return the complex result instead of a real one
+        :return: 1D array of demultiplexed data, input data after processing
         """
         if np.amax(data) == 0:
-            if keepcomplex:
-                return np.zeros(len(self.decontime), dtype=self.dtype), data
-            else:
-                return data[:len(self.decontime)], data
+            return np.zeros(len(self.decontime), dtype=complex if keepcomplex else float), data
 
         if flatten is not None:
             self.config.FTflatten = flatten
@@ -630,10 +601,14 @@ class UniChromCDEng(HTEng, UniDecCD):
         """
         super(UniChromCDEng, self).__init__(*args, **kwargs)
         print("HT-CD-MS Engine")
+        self.config.agent_mode = "uccd"
+        self.config.chromsig = 0.0
         self.config.poolflag = 0
 
         self.hstack = None
         self.fullhstack = None
+        self.measuredhstack = None  # Nonzero indexes and values of the full stack before its deconvolution
+        self.stackoutdated = False  # Whether events were processed again after the stack was built
         self.topfarray = None
         self.topzarray = None
         self.topharray = None
@@ -675,6 +650,7 @@ class UniChromCDEng(HTEng, UniDecCD):
         """
         if not massonly:
             self.fullhstack = None
+            self.measuredhstack = None
             self.fullhstack_ht = None
         self.mstack = None
         self.mstack_ht = None
@@ -790,6 +766,10 @@ class UniChromCDEng(HTEng, UniDecCD):
         self.decontime = self.fulltime
         self.deconscans = self.fullscans
 
+    def process_data(self, transform=True):
+        self.stackoutdated = True
+        return super().process_data(transform=transform)
+
     def process_data_scans(self, transform=True):
         """
         Main function for processing CDMS data, includes filtering, converting intensity to charge, histogramming,
@@ -823,15 +803,11 @@ class UniChromCDEng(HTEng, UniDecCD):
             weights=weights
         )[0].transpose(0, 2, 1)
 
-        # histogramLC historically ignored scans containing only one ion.
-        scan_counts = np.bincount(scan_indexes, minlength=len(self.scans))
-        self.hstack[scan_counts <= 1] = 0
-
-        if self.config.smooth > 0 or self.config.smoothdt > 0:
-            print("Histogram Smoothing:", self.config.smooth, self.config.smoothdt)
+        if self.config.smooth > 0 or self.config.smoothz > 0:
+            print("Histogram Smoothing:", self.config.smooth, self.config.smoothz)
             for i in range(len(self.hstack)):
                 self.hstack[i] = IM_functions.smooth_2d(
-                    self.hstack[i], self.config.smoothdt, self.config.smooth
+                    self.hstack[i], self.config.smoothz, self.config.smooth
                 )
 
         if self.config.intthresh > 0 or self.config.reductionpercent > 0:
@@ -846,11 +822,11 @@ class UniChromCDEng(HTEng, UniDecCD):
 
             self.hstack *= summed_harray > 0
 
-        if self.config.subbuff > 0 or self.config.subbufdt > 0:
-            print("Histogram Background Subtraction:", self.config.subbuff, self.config.subbufdt)
+        if self.config.subbuff > 0 or self.config.subbufz > 0:
+            print("Histogram Background Subtraction:", self.config.subbuff, self.config.subbufz)
             for i in range(len(self.hstack)):
                 self.hstack[i] = IM_functions.subtract_complex_2d(
-                    self.hstack[i].transpose(), self.config
+                    self.hstack[i].transpose(), self.config, y_width=self.config.subbufz
                 ).transpose()
 
         self.hstack = self.hist_filter_smash(self.hstack)
@@ -871,6 +847,7 @@ class UniChromCDEng(HTEng, UniDecCD):
         # create full hstack to fill any holes in the data for scans with no ions
         self.fullhstack = np.zeros((len(self.fullscans), self.topharray.shape[0], self.topharray.shape[1]))
         self.fullhstack[self.scans.astype(int) - 1] = self.hstack
+        self.stackoutdated = False
 
         print("Process Time HT:", time.perf_counter() - starttime)
 
@@ -878,7 +855,17 @@ class UniChromCDEng(HTEng, UniDecCD):
     def decon_full_stack(self, sequential=False, hstack=None, chromaxis=None):
         use_raw_stack = hstack is None
         if use_raw_stack:
+            if self.stackoutdated:
+                self.process_data_scans()
             hstack = self._ensure_full_histogram_stack()
+            # Start from the measured data, even if an earlier run replaced the full stack.
+            if self.measuredhstack is None:
+                indexes = np.flatnonzero(hstack)
+                self.measuredhstack = indexes, hstack.reshape(-1)[indexes]
+            else:
+                indexes, values = self.measuredhstack
+                hstack = np.zeros(hstack.shape, dtype=values.dtype)
+                hstack.reshape(-1)[indexes] = values
         else:
             hstack = self._validate_histogram_stack(hstack, name="Demultiplexed histogram stack")
         if chromaxis is None:
@@ -976,8 +963,9 @@ class UniChromCDEng(HTEng, UniDecCD):
     def histogramLC(self, x=None, y=None, w=None):
         """
         Histogram function used for LC-CD-MS data.
-        :param x: x-axis (m/z)
-        :param y: y-axis (charge)
+        :param x: x-axis (m/z). Default is the m/z values in self.farray.
+        :param y: y-axis (charge). Default is self.zarray.
+        :param w: Weights, used only if config.CDiitflag is set. Default is the injection times in self.farray.
         :return: Histogram array
         """
         # X is m/z
@@ -987,7 +975,7 @@ class UniChromCDEng(HTEng, UniDecCD):
         if y is None:
             y = self.zarray
         # Look for empty data and return zero array if so
-        if len(x) <= 1 or len(y) <= 1:
+        if len(x) == 0 or len(y) == 0:
             harray = np.zeros_like(self.topharray)
             return harray
 
@@ -1031,16 +1019,15 @@ class UniChromCDEng(HTEng, UniDecCD):
         fulleic = np.zeros(len(self.fullscans), dtype=float)
         for i, s in enumerate(scans):
             fulleic[int(s) - 1] = counts[i]
-        # Normalize
-        try:
-            if "normalize" in kwargs:
-                if kwargs["normalize"]:
-                    fulleic = fulleic / np.amax(fulleic)
-            else:
-                fulleic /= np.amax(fulleic)
-        except:
-            pass
+        if kwargs.get("normalize", True):
+            fulleic = self._normalize_trace(fulleic)
         return np.transpose([self.fulltime, fulleic])
+
+    @staticmethod
+    def _normalize_trace(trace):
+        if trace.size == 0:
+            return trace
+        return ud.safedivide1(trace, np.amax(trace))
 
     def create_chrom_from_hstack(self, hstack, **kwargs):
         """
@@ -1050,15 +1037,8 @@ class UniChromCDEng(HTEng, UniDecCD):
         :return: TIC/EIC in 2D array (time, intensity)
         """
         fulleic = np.sum(hstack, axis=(1, 2))
-        # Normalize
-        try:
-            if "normalize" in kwargs:
-                if kwargs["normalize"]:
-                    fulleic = fulleic / np.amax(fulleic)
-            else:
-                fulleic /= np.amax(fulleic)
-        except:
-            pass
+        if kwargs.get("normalize", True):
+            fulleic = self._normalize_trace(fulleic)
         return np.transpose([self.fulltime, fulleic])
 
     def create_bpc_from_hstack(self, hstack, chromaxis=None, **kwargs):
@@ -1117,8 +1097,8 @@ class UniChromCDEng(HTEng, UniDecCD):
         # print(np.shape(self.decontime), np.shape(self.fulltic))
         self.htoutput, self.fulltic = self.run_demultiplex(self.fulltic, **kwargs)
         if self.config.datanorm:
-            self.htoutput /= np.amax(self.htoutput)
-            self.fulltic /= np.amax(self.fulltic)
+            self.htoutput = self._normalize_trace(self.htoutput)
+            self.fulltic = self._normalize_trace(self.fulltic)
         # print(np.shape(self.decontime), np.shape(self.htoutput))
         if len(self.htoutput) != len(self.decontime):
             print("ERROR: Length of HT output does not match time domain.", len(self.htoutput), len(self.decontime))
@@ -1197,8 +1177,11 @@ class UniChromCDEng(HTEng, UniDecCD):
     def get_swoop_eic(self, sarray, mode="h", **kwargs):
         """
         Extract an EIC based on the Swoop selection.
+
         :param sarray: Swoop array, m/z mid, z mid, z spread (vertical), z width (horizontal)
         :param kwargs: Keywords to be passed down to create_chrom
+        :param mode: "h" to extract from the histogram stack or "f" to extract from the ion list.
+            "f" is always used if there is no histogram stack.
         :return: Data Object
         """
         if self.fullhstack is None:
@@ -1338,7 +1321,7 @@ class UniChromCDEng(HTEng, UniDecCD):
         flat_stack = self.fullhstack.reshape(len(self.fullhstack), -1)
         flat_output = self.fullhstack_ht.reshape(len(self.decontime), -1)
         active_indexes = np.flatnonzero(
-            np.asarray(self.topharray).reshape(-1) > self.config.intthresh
+            np.asarray(self.topharray).reshape(-1) > 0
         )
         processed_tic = np.zeros_like(self.fulltime)
 
@@ -1357,7 +1340,7 @@ class UniChromCDEng(HTEng, UniDecCD):
             # each modest-sized batch on one worker avoids per-batch thread setup,
             # which costs more than it saves for the short chromatographic traces.
             spectra = fft.rfft(segment, axis=0)
-            output = fft.irfft(spectra * kernel, axis=0).real
+            output = fft.irfft(spectra * kernel, n=len(segment), axis=0).real
             output = output[:self.cycleindex]
             if len(output) != len(self.decontime):
                 raise ValueError(
@@ -1394,7 +1377,8 @@ class UniChromCDEng(HTEng, UniDecCD):
                 for j in range(len(self.ztab)):
                     trace = self.fullhstack[:, j, i]
                     tracesum = self.topharray[j, i]
-                    if tracesum <= self.config.intthresh:
+                    # process_data_scans already applied the threshold, in counts
+                    if tracesum <= 0:
                         htoutput = np.zeros_like(self.decontime)
                     else:
                         htoutput, trace = self.run_demultiplex(trace, chop=False, keepcomplex=True)
@@ -1404,18 +1388,7 @@ class UniChromCDEng(HTEng, UniDecCD):
         # Clip all values below 1e-6 to zero
         # self.fullhstack_ht[np.abs(self.fullhstack_ht) < 1e-6] = 0
 
-        if self.config.HToutputub > 0:
-            # find index of first peak greater than self.config.HToutputub
-            i1 = np.argmax(self.decontime > self.config.HToutputub)
-            self.fullhstack_ht = self.fullhstack_ht[:i1]
-            self.decontime = self.decontime[:i1]
-            self.deconscans = self.deconscans[:i1]
-        if self.config.HToutputlb > 0:
-            # find index of first peak greater than self.config.HToutputlb
-            i2 = np.argmax(self.decontime > self.config.HToutputlb)
-            self.fullhstack_ht = self.fullhstack_ht[i2:]
-            self.decontime = self.decontime[i2:]
-            self.deconscans = self.deconscans[i2:]
+        self.fullhstack_ht = self._trim_demultiplexed(self.fullhstack_ht)
 
         tic = np.sum(self.fullhstack_ht, axis=(1, 2))
         if self.config.demultiplexmode != "FT":
@@ -1424,8 +1397,8 @@ class UniChromCDEng(HTEng, UniDecCD):
             tic = np.abs(tic)
         ticdat = np.transpose(np.vstack((self.decontime, tic)))
         if self.config.datanorm == 1:
-            ticdat[:, 1] /= np.amax(ticdat[:, 1])
-            processed_tic /= np.amax(processed_tic)
+            ticdat[:, 1] = self._normalize_trace(ticdat[:, 1])
+            processed_tic = self._normalize_trace(processed_tic)
 
         print("Full Demultiplexing Done:", time.perf_counter() - starttime, np.sum(self.fullhstack), np.sum(self.fullhstack_ht))
         return ticdat, processed_tic
@@ -1470,7 +1443,8 @@ class UniChromCDEng(HTEng, UniDecCD):
         """
         Transforms a histogram stack from m/z to mass
         :param array: Histogram stack. Shape is time vs. charge vs. m/z.
-        :return: Transformed array
+        :param dtype: Data type of the output
+        :return: Mass array (time vs. mass), mass stack (time vs. mass vs. charge)
         """
         mlen = len(self.massaxis)
         zlen = len(self.ztab)
@@ -1612,15 +1586,16 @@ class UniChromCDEng(HTEng, UniDecCD):
             ccs_eic = scipy.signal.savgol_filter(ccs_eic, int(self.config.FTsmooth), 3)
 
         if normalize:
-            ccs_eic /= np.amax(ccs_eic)
+            ccs_eic = self._normalize_trace(ccs_eic)
 
         return np.transpose([self.ccsaxis, ccs_eic])
 
     def transform_dt_ccs_array(self, array, keepcomplex=True):
         """
-        Transforms a histogram stack from drift time to CCS
+        Transforms a histogram stack from drift time to CCS. Sets self.ccsaxis.
         :param array: Histogram Mass stack. Shape is time vs. mass vs. charge.
-        :return: Transformed array
+        :param keepcomplex: If False, uses the magnitude of complex data
+        :return: Transformed array. Shape is CCS vs. mass vs. charge.
         """
         # Create dt, mass, and z arrays in 3D
         dt3d, mass3d, ztab3d = np.meshgrid(self.decontime, self.massaxis, self.ztab, indexing='ij')
@@ -1631,13 +1606,13 @@ class UniChromCDEng(HTEng, UniDecCD):
         minccs = np.amin(ccs3d)
         maxccs = np.amax(ccs3d)
         if self.config.ccsbins == -1:
-            binsize = (maxccs - minccs) / len(self.decontime)
+            binsize = (maxccs - minccs) / len(self.decontime) or 1.0
         else:
             binsize = self.config.ccsbins
 
-        ccsaxis = np.arange(minccs, maxccs, binsize)
-        # Create bins shifted by half a bin
-        ccsbins = np.arange(minccs - binsize / 2., maxccs + binsize / 2., binsize)
+        ccsaxis = np.arange(minccs, maxccs + binsize / 2., binsize)
+        ccsbins = np.r_[ccsaxis - binsize / 2., ccsaxis[-1] + binsize / 2.]
+        ccsbins[-1] = max(ccsbins[-1], maxccs)
         self.ccsaxis = ccsaxis
 
         mlen = len(self.massaxis)
@@ -1757,68 +1732,3 @@ class UniChromCDEng(HTEng, UniDecCD):
             trace[:, 1] = scipy.signal.savgol_filter(trace[:, 1], int(self.config.FTsmooth), 3)
 
         return np.transpose([ccs_axis, trace[:, 1]]), avgz, avgmz
-
-
-if __name__ == '__main__':
-    eng = UniChromCDEng()
-    #
-    # dir = "C:\\Data\\HT-CD-MS"
-    # dir = "Z:\\Group Share\\Skippy\\Projects\\HT\\Example data for MTM\\2023-10-26"
-    # # dir = "Z:\\Group Share\\Skippy\\Projects\\HT\\Example data for MTM"
-    # os.chdir(dir)
-    # path = "C:\\Data\\HT-CD-MS\\20230906 JDS BSA SEC f22 10x dilute STORI high flow 1_20230906171314_2023-09-07-01-43-26.dmt"
-    # path = "C:\\Data\\HT-CD-MS\\20230906 JDS BSA SEC f22 10x dilute STORI high flow 1_20230906171314.raw"
-    # path = "2023103 JDS BSA inj5s cyc2m bit3 zp3 rep2.raw"
-    # path = "2023103 JDS BSA inj5s cyc2m bit3 zp5 rep1.raw"
-    # path = "20231026 JDS BSA cyc2s inj5s bit3 zp1 rep1.raw"
-    # # path = '20231102_ADH_BSA SEC 15k cyc2m inj3s bit3 zp3 no1.raw'
-    # # path = '20231202 JDS 0o1uMBgal 0o4uMgroEL shortCol 300ul_m 6_1spl bit5 zp7 inj4s cyc1m AICoff IIT100.RAW'
-    # # path = "Z:\\Group Share\\Skippy\Projects\HT\\2023-10-13 BSA ADH\\20231013 BSA STORI inj2s cyc2m 5bit_2023-10-13-05-06-03.dmt"
-    # # path = "20231202 JDS Bgal groEL bit5 zp7 inj4s cyc1m_2023-12-07-03-46-56.dmt"
-    # # path = "20231202 JDS 0o1uMBgal 0o4uMgroEL shortCol 300ul_m 6_1spl bit3 zp4 inj5s cyc1m AICoff IIT200.RAW"
-    # path = "Z:\\Group Share\\Skippy\\Projects\\FT IM CD MS\\GDH\\01302024_GDH_stepsize3_repeat15_5to500_2024-02-06-04-44-16.dmt"
-    # pathft = "Z:\\Group Share\\Skippy\\Projects\\FT IM CD MS\\01302024_GDH_stepsize3_repeat15_5to500.dmt"
-    # eng.open_file(pathft)
-    # eng.process_data()
-    # eng.process_data_scans()
-    # eng.run_all_ht()
-    # eng.transform_stacks()
-    # eng.config.ccsbins = 1
-    # eng.ccs_transform_stacks()
-    #
-    # ccs_tic = np.sum(eng.ccsstack_ht, axis=(1, 2))
-    # plt.plot(eng.ccsaxis, ccs_tic)
-    # plt.show()
-    # # eng.get_mass_eic([8500, 10500], [1, 100])
-    # eng.process_data_scans()
-    # xicdata = eng.get_eic([8500, 10500])
-    # eng.eic_ht([8500, 10500], [1, 100])
-    # eng.tic_ht()
-    # np.savetxt("tic.txt", np.transpose([eng.fulltime, eng.fulltic]))
-    # ac = eng.get_cycle_time(eng.fulltic)
-
-    # import matplotlib.pyplot as plt
-    # plt.plot(ac)
-    # plt.show()
-    # path = r"C:\Data\PeakPooling\20250827_BHT_RPLC_C4_0.1mgmL_carbonicanhydrase_pooling6inj_1.RAW"
-    # eng.open_file(path)
-    # tic = eng.get_tic()
-    os.chdir(r"C:\Data\PeakPooling")
-    eng.config.htbit = 6
-    eng.config.demultiplexmode = "PP"
-    # np.savetxt("tic.txt", tic)
-    data = np.loadtxt("tic.txt")
-    eng.fulltime = data[:, 0]
-    eng.fulltic = data[:, 1]
-    print(len(eng.fulltic))
-    eng.get_cycle_time()
-    eng.setup_demultiplex()
-    output, _ = eng.run_demultiplex(eng.fulltic, normalize=False)
-
-    import matplotlib.pyplot as plt
-
-    plt.plot(data[:, 0], data[:, 1], label="Raw TIC")
-    plt.plot(data[:eng.cycleindex, 0], output, label="Demultiplexed")
-    plt.plot(data[:, 0], eng.htkernel, label="HT Kernel")
-    plt.legend()
-    plt.show()

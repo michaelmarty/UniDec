@@ -8,7 +8,7 @@ import lxml.etree as ET
 from lxml.html.clean import Cleaner
 from io import StringIO, BytesIO
 import io
-import unidec.tools as ud
+from unidec.modules.plotting.color_utils import get_luminance
 import base64
 import webbrowser
 import os
@@ -113,10 +113,7 @@ def df_to_html(df, outfile=None, colors=None, index=True, sortable=True):
             hexcolor = matplotlib.colors.to_hex(color)
             rgbcolor = matplotlib.colors.to_rgb(hexcolor)
             # print(rgbcolor)
-            try:
-                luminance = ud.get_luminance(np.array(rgbcolor) * 255, type=2)
-            except Exception:
-                luminance = 255
+            luminance = get_luminance(np.array(rgbcolor) * 255, type=2)
 
             if luminance < luminance_cutoff:
                 textcolor = 'white'
@@ -275,12 +272,13 @@ def html_title(outtitle, outfile=None):
 def to_html_collapsible(text, title="Click to expand", canopen=True, outfile=None, htmltext=False):
     """
     Create HTML collapsible from text.
+
     :param text: Text to be displayed in collapsible
     :param title: Title of collapsible
-    :param canopen: Whether collapsible can be opened or not
-    :param outfile: File output
-    :param htmltext:
-    :return:
+    :param canopen: Whether to add the script that opens and closes the collapsible
+    :param outfile: File to write the HTML to. Default is None, which writes nothing.
+    :param htmltext: Whether text is already HTML. If False, it is added as a plain paragraph.
+    :return: HTML string
     """
     # CSS styling
     style = ET.Element('style')
@@ -356,7 +354,7 @@ def dict_to_html(indict, outfile=None):
 def png_to_html(png_str, outfile=None):
     png_str = base64.b64encode(png_str)
     png_str = png_str.decode("utf-8")
-    html_str = "<img src=\"data:image/png;base64," + png_str + "\" \"/>\n"
+    html_str = "<img src=\"data:image/png;base64," + png_str + "\"/>\n"
 
     if outfile is not None:
         write_to_html(html_str, outfile)
@@ -407,37 +405,26 @@ def html_cleaner(outfile):
 
 
 if __name__ == "__main__":
-    path = "C:\\Python\\UniDec3\\unidec\\bin\\Example Data\\BSA_unidecfiles"
-    import os
+    from argparse import ArgumentParser
 
-    os.chdir(path)
-
+    parser = ArgumentParser(description="Render a sample UniDec HTML report.")
+    parser.add_argument("output", nargs="?", default="test.html")
+    args = parser.parse_args()
     figure = plt.figure()
-    ax = plt.plot([1, 2, 3, 4, 5], [2, 5, 6, 3, 7])
-    # plt.show()
-    outfile_html = "test.html"
+    plt.plot([1, 2, 3, 4, 5], [2, 5, 6, 3, 7])
+    outfile_html = args.output
     html_open(outfile_html)
     html_title("Test File", outfile_html)
 
     colorslist = ["red", "green", "blue", "yellow", "orange"]
-
-    s2 = array_to_html(np.random.random((5, 5)), outfile_html, cols=["a", "b", "c", "d", "e"], colors=colorslist)
-    # s1 = fig_to_html_plotly(fig, outfile)
-    # s1 = fig_to_html_plotly(fig, outfile)
-    # wrap_to_grid([s2, s1], outfile)
-
+    array_to_html(np.arange(25).reshape(5, 5), outfile_html, cols=["a", "b", "c", "d", "e"], colors=colorslist)
     png = io.BytesIO()
     figure.savefig(png, format="png")
-    png_str2 = png.getvalue()
-    png_to_html(png_str2, outfile_html)
+    plt.close(figure)
+    png_to_html(png.getvalue(), outfile_html)
 
     dict_string = dict_to_html({"a": 1, "b": 2, "c": 3, "d": 4, "e": 5})
     to_html_collapsible(dict_string, title="UniDec Parameters", outfile=outfile_html, htmltext=True)
 
     html_close(outfile_html)
-
-    html_cleaner(outfile_html)
-
-    # opencommand = "start \"\" "
-    # os.system(opencommand + "\"" + outfile_html + "\"")
     webbrowser.open(outfile_html)

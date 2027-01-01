@@ -14,7 +14,7 @@ static int min_int(const int a, const int b) { return a < b ? a : b; }
 
 static int can_parallel_fast_decon(const Config config, const int num) {
 #ifdef _OPENMP
-	return num > 1 && config.rawflag > 1 && config.manualflag == 0 && config.doubledec == 0 &&
+	return num > 1 && config.meta_fast && config.manualflag == 0 && config.doubledec == 0 &&
 		omp_get_max_threads() > 1;
 #else
 	return 0;
@@ -58,12 +58,13 @@ static int run_parallel_fast_decon(Config config, const int num, const int print
 			if (print_spectra) { printf("Spectrum %d/%d\n", spectrum + 1, num); }
 			configs[j] = config;
 			configs[j].silent = 1;
-			configs[j].metamode = spectrum;
+			configs[j].active_index = spectrum;
 			inputs[j] = InitInputs();
 			decons[j] = InitDecon();
 			ReadInputs(&configs[j], &inputs[j]);
 		}
 
+		int write_failed = 0;
 		if (batch_count >= 4) {
 			int* states = calloc(batch_count, sizeof(int));
 			if (states == NULL) {
@@ -85,8 +86,10 @@ static int run_parallel_fast_decon(Config config, const int num, const int print
 						const double start = omp_get_wtime();
 						run_unidec_core(configs[j], inputs[j], &decons[j], 0);
 						elapsed[j] = omp_get_wtime() - start;
-						WriteDecon(configs[j], &decons[j], &inputs[j]);
-						WriteGlobalOutputs(configs[j], decons[j], (float)elapsed[j]);
+						if (!write_failed) {
+							write_failed = !WriteDecon(configs[j], &decons[j], &inputs[j]) ||
+								!WriteGlobalOutputs(configs[j], decons[j], (float)elapsed[j]);
+						}
 						FreeInputs(inputs[j]);
 						FreeDecon(decons[j]);
 					}
@@ -99,11 +102,13 @@ static int run_parallel_fast_decon(Config config, const int num, const int print
 						for (int offset = 0; offset < batch_count; offset++) {
 							const int j = (scan_start + offset) % batch_count;
 							int state = 0;
-							#pragma omp atomic read
+							#pragma omp atomic read acquire
 							state = states[j];
 							if (state == 1) {
-								WriteDecon(configs[j], &decons[j], &inputs[j]);
-								WriteGlobalOutputs(configs[j], decons[j], (float)elapsed[j]);
+								if (!write_failed) {
+									write_failed = !WriteDecon(configs[j], &decons[j], &inputs[j]) ||
+										!WriteGlobalOutputs(configs[j], decons[j], (float)elapsed[j]);
+								}
 								FreeInputs(inputs[j]);
 								FreeDecon(decons[j]);
 								#pragma omp atomic write
@@ -128,7 +133,7 @@ static int run_parallel_fast_decon(Config config, const int num, const int print
 						const double start = omp_get_wtime();
 						run_unidec_core(configs[j], inputs[j], &decons[j], 0);
 						elapsed[j] = omp_get_wtime() - start;
-						#pragma omp atomic write
+						#pragma omp atomic write release
 						states[j] = 1;
 					}
 				}
@@ -144,8 +149,10 @@ static int run_parallel_fast_decon(Config config, const int num, const int print
 				elapsed[j] = omp_get_wtime() - start;
 			}
 			for (int j = 0; j < batch_count; j++) {
-				WriteDecon(configs[j], &decons[j], &inputs[j]);
-				WriteGlobalOutputs(configs[j], decons[j], (float)elapsed[j]);
+				if (!write_failed) {
+					write_failed = !WriteDecon(configs[j], &decons[j], &inputs[j]) ||
+						!WriteGlobalOutputs(configs[j], decons[j], (float)elapsed[j]);
+				}
 				FreeInputs(inputs[j]);
 				FreeDecon(decons[j]);
 			}
@@ -154,17 +161,16 @@ static int run_parallel_fast_decon(Config config, const int num, const int print
 		free(inputs);
 		free(decons);
 		free(elapsed);
+		if (write_failed) {
+			omp_set_max_active_levels(previous_max_active_levels);
+			omp_set_dynamic(previous_dynamic);
+			return -1;
+		}
 	}
 	omp_set_max_active_levels(previous_max_active_levels);
 	omp_set_dynamic(previous_dynamic);
 	return 1;
 #endif
-}
-
-static int full_output_rawflag(const int rawflag) {
-	if (rawflag == 2) { return 0; }
-	if (rawflag == 3) { return 1; }
-	return rawflag;
 }
 
 static int has_full_decon_outputs(const hid_t file_id, const int num) {
@@ -184,13 +190,13 @@ static int ensure_full_decon_outputs(int argc, char* argv[], Config config, cons
 	const char* reason) {
 	if (has_full_decon_outputs(config.file_id, num)) { return 1; }
 
-	config.rawflag = full_output_rawflag(config.rawflag);
+	config.meta_fast = 0;
 	config.silent = 1;
 	printf("Full per-spectrum outputs are required for %s; generating them now.\n", reason);
 	for (int i = 0; i < num; i++) {
 		printf("Spectrum %d/%d\n", i + 1, num);
-		config.metamode = i;
-		run_unidec(argc, argv, config);
+		config.active_index = i;
+		if (run_unidec(argc, argv, config) != 0) { return 0; }
 	}
 
 	if (!has_full_decon_outputs(config.file_id, num)) {
@@ -202,13 +208,22 @@ static int ensure_full_decon_outputs(int argc, char* argv[], Config config, cons
 }
 
 
+static int refresh_merged_grids(int argc, char *argv[], const Config config)
+{
+	return set_needs_grids(config.file_id) &&
+		make_grid(argc, argv, config, "/mass_data", "/mass_grid", "/mass_axis", "/mass_sum") &&
+		make_grid(argc, argv, config, "/processed_data", "/mz_grid", "/mz_axis", "/mz_sum") &&
+		set_got_grids(config.file_id);
+}
+
 int run_metaunidec(int argc, char* argv[], Config config) {
 	clock_t starttime;
 	starttime = clock();
 	//Get Length
 	int num = 0;
 	int result = 0;
-	config.file_id = H5Fopen(argv[1], H5F_ACC_RDWR, H5P_DEFAULT);
+	config.file_id = mh5openfile(argv[1]);
+	if (config.file_id < 0) { return 2; }
 	num = int_attr(config.file_id, "/ms_dataset", "num", num);
 	if (num > 20) { config.silent = 1; }
 	const int meta_output_silent = config.silent;
@@ -228,11 +243,16 @@ int run_metaunidec(int argc, char* argv[], Config config) {
 		else if (strcmp(argv[2], "-scanpeaks") == 0) { mode = 10; }
 	}
 
-	// Charge extraction during -all needs the grids omitted by Fast Profile and
-	// Fast Centroid. Generate them in the first pass instead of deconvolving twice.
-	if (mode == 4 && (config.exchoice == 6 || config.exchoice == 7) && config.rawflag > 1) {
+	if (mode == 0 || mode == 1 || mode == 4) {
+		result = check_1d_smoothing(&config);
+		if (result != 0) { goto cleanup; }
+	}
+
+	// Charge extraction during -all needs the grids omitted by fast output.
+	// Generate them in the first pass instead of deconvolving twice.
+	if (mode == 4 && (config.exchoice == 6 || config.exchoice == 7) && config.meta_fast) {
 		printf("Full per-spectrum outputs are required for charge extraction; generating them now.\n");
-		config.rawflag = full_output_rawflag(config.rawflag);
+		config.meta_fast = 0;
 	}
 
 	if (mode == 1 || mode == 2 || mode == 4 || mode==0)
@@ -243,8 +263,11 @@ int run_metaunidec(int argc, char* argv[], Config config) {
 			for (int i = 0; i < num; i++) {
 				printf("Spectrum %d/%d\n", i + 1, num);
 				config.silent = 1;
-				config.metamode = i;
-				process_data(argc, argv, config);
+				config.active_index = i;
+				if (!process_data(argc, argv, config)) {
+					result = 1;
+					goto cleanup;
+				}
 			}
 			used_parallel_decon = run_parallel_fast_decon(config, num, 0);
 		}
@@ -252,6 +275,10 @@ int run_metaunidec(int argc, char* argv[], Config config) {
 			used_parallel_decon = run_parallel_fast_decon(config, num, 1);
 		}
 
+		if (used_parallel_decon < 0) {
+			result = 1;
+			goto cleanup;
+		}
 		if (!used_parallel_decon) {
 			//Iterate through files
 			for (int i = 0; i < num; i++)
@@ -262,21 +289,14 @@ int run_metaunidec(int argc, char* argv[], Config config) {
 				// generate per-spectrum peak products later when requested.
 				config.silent = 1;
 				// Run either deconvolution or processing
-				config.metamode = i;
-				if (mode == 1)
-				{
-					//printf("Deconvolving\n");
-					run_unidec(argc, argv, config);
+				config.active_index = i;
+				if (mode != 1 && !process_data(argc, argv, config)) {
+					result = 1;
+					goto cleanup;
 				}
-				else if (mode == 2)
-				{
-					//printf("Processing\n");
-					process_data(argc, argv, config);
-				}
-				else
-				{
-					process_data(argc, argv, config);
-					run_unidec(argc, argv, config);
+				if (mode != 2) {
+					result = run_unidec(argc, argv, config);
+					if (result != 0) { goto cleanup; }
 				}
 			}
 		}
@@ -288,10 +308,9 @@ int run_metaunidec(int argc, char* argv[], Config config) {
 	{
 		//printf("Making Merged Grids\n");
 		if (question_grids(config.file_id)) { printf("Grids Already Made\n"); } //Checks to see if grids are already made
-		else {
-			make_grid(argc, argv, config, "/mass_data", "/mass_grid", "/mass_axis", "/mass_sum");
-			make_grid(argc, argv, config, "/processed_data", "/mz_grid", "/mz_axis", "/mz_sum");
-			set_got_grids(config.file_id);
+		else if (!refresh_merged_grids(argc, argv, config)) {
+			result = 1;
+			goto cleanup;
 		}
 
 		get_peaks(argc, argv, config, 0);
@@ -325,9 +344,10 @@ int run_metaunidec(int argc, char* argv[], Config config) {
 	{
 		// Forces new grids to be made. Mostly for testing
 		printf("Making Merged Grids\n");
-		make_grid(argc, argv, config, "/mass_data", "/mass_grid", "/mass_axis", "/mass_sum");
-		make_grid(argc, argv, config, "/processed_data", "/mz_grid", "/mz_axis", "/mz_sum");
-		set_got_grids(config.file_id);
+		if (!refresh_merged_grids(argc, argv, config)) {
+			result = 1;
+			goto cleanup;
+		}
 		get_peaks(argc, argv, config, 0);
 		//get_peak_widths(argc, argv, config);
 	}
@@ -380,7 +400,7 @@ int run_metaunidec(int argc, char* argv[], Config config) {
 
 	cleanup:
 	// Close the file
-	H5Fclose(config.file_id);
+	if (!mh5closefile(config.file_id) && result == 0) { result = 1; }
 
 	clock_t end = clock();
 	float totaltime = (float)(end - starttime) / CLOCKS_PER_SEC;

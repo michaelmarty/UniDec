@@ -2,7 +2,8 @@ import os
 import numpy as np
 
 import unidec.tools as ud
-from unidec.modules import peakstructure, unidec_enginebase
+from unidec.modules import run_binary
+from unidec.modules import dia_ptcr, peakstructure, unidec_enginebase
 from unidec.metaunidec.mudstruct import MetaDataSet
 import unidec.modules.FileParser as automzml
 import time
@@ -31,7 +32,7 @@ def metaunidec_call(config, *args, **kwargs):
             call.append("-" + str(key))
             call.append(kwargs[key])
     tstart = time.perf_counter()
-    out = ud.exe_call(call)
+    out = run_binary.exe_call(call)
     tend = time.perf_counter()
     # print(call, out)
     print("Execution Time:", (tend - tstart))
@@ -40,6 +41,8 @@ def metaunidec_call(config, *args, **kwargs):
 
 class MetaUniDec(unidec_enginebase.UniDecEngine):
     """Process a spectrum collection stored in a writable HDF5 project."""
+
+    dia_ptcr_enabled = True
 
     def __init__(self):
         """
@@ -52,12 +55,11 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         unidec_enginebase.UniDecEngine.__init__(self)
         self.data = MetaDataSet(self)
         self.config.filetype = 1
-        self.config.metamode = -1
+        self.config.agent_mode = "metaunidec"
         self.config.linflag = 2
-        # In HDF5 workflows dtsig is the opt-in switch for coupled UniChrom.
-        self.config.dtsig = 0.0
+        self.config.chromsig = 0.0
         # Merged MetaUniDec outputs do not require per-spectrum charge grids.
-        self.config.rawflag = 2
+        self.config.meta_fast = 1
 
     def open(self, path, speedy=False):
         """Load configuration and spectra from an HDF5 project for in-place analysis."""
@@ -67,7 +69,7 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
             path = self.config.hdf_file
         else:
             self.setup_filenames(path)
-        self.config.read_hdf5(path)
+        self.config.read_hdf5(path, project=True)
         self.data.import_hdf5(path, speedy=speedy)
         self.update_history()
         print("Opening Time:", time.perf_counter()-st)
@@ -129,19 +131,19 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
                                      for s in self.data.spectra):
             return 0
 
-        fast_rawflag = self.config.rawflag
+        meta_fast = self.config.meta_fast
         try:
-            if fast_rawflag > 1:
-                self.config.rawflag = fast_rawflag - 2
+            self.config.meta_fast = 0
             self.config.write_hdf5()
             result = metaunidec_call(self.config, "-decon")
             if result == 0:
                 self.data.import_hdf5()
-                self.update_history()
-            return result
         finally:
-            self.config.rawflag = fast_rawflag
+            self.config.meta_fast = meta_fast
             self.config.write_hdf5()
+        if result == 0:
+            self.update_history()
+        return result
 
     def make_grids(self):
         self.out = metaunidec_call(self.config, "-grids")
@@ -231,6 +233,7 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
 
     def combine_scanpeaks(self):
         allpeaks = np.array([])
+        merged = set()
         window = self.config.massbins * 2
         for s in self.data.spectra:
             for i, p in enumerate(s.peaks):
@@ -239,29 +242,31 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
                     adiff = np.abs(masses - p[0])
                     if np.any(adiff < window):
                         index = np.argmin(adiff)
-                        allpeaks[index, 1] += p[1]
-                        weighted_dscore = (p[1] * p[2] + allpeaks[index, 1] * allpeaks[index, 2]) / (
-                                p[1] + allpeaks[index, 1])
-                        allpeaks[index, 2] = weighted_dscore
-
-                        weighted_mass = (p[1] * p[0] + allpeaks[index, 1] * allpeaks[index, 0]) / (
-                                p[1] + allpeaks[index, 1])
-                        weighted_mass = ud.round_to_nearest(weighted_mass, self.config.massbins * 0.1)
-                        allpeaks[index, 0] = weighted_mass
+                        previous = allpeaks[index]
+                        total_height = previous[1] + p[1]
+                        if total_height > 0:
+                            previous[0] = (previous[1] * previous[0] + p[1] * p[0]) / total_height
+                            previous[2] = (previous[1] * previous[2] + p[1] * p[2]) / total_height
+                        previous[1] = total_height
+                        merged.add(index)
 
                     else:
                         index = len(allpeaks)
                         allpeaks = np.append(allpeaks, [p], axis=0)
                 else:
                     index = 0
-                    allpeaks = np.array([p])
+                    allpeaks = np.array([p], dtype=float)
                 s.pks.peaks[i].index = index
 
-        if self.config.peaknorm == 1:
-            allpeaks[:, 1] /= np.amax(allpeaks[:, 1])
+        for index in merged:
+            allpeaks[index, 0] = ud.round_to_nearest(allpeaks[index, 0], self.config.massbins * 0.1)
 
-        if self.config.peaknorm == 2:
-            allpeaks[:, 1] /= np.sum(allpeaks[:, 1])
+        if len(allpeaks):
+            heights = allpeaks[:, 1]
+            if self.config.peaknorm == 1 and np.max(heights) > 0:
+                heights /= np.max(heights)
+            elif self.config.peaknorm == 2 and np.sum(heights) > 0:
+                heights /= np.sum(heights)
 
         return allpeaks
 
@@ -271,6 +276,8 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
             self.sum_masses()
             self.out = metaunidec_call(self.config, "-scanpeaks")
             self.data.import_hdf5()
+            # Reloading drops the link between each scan peak and its merged peak
+            self.combine_scanpeaks()
 
         self.data.exgrid = np.zeros((len(self.pks.peaks), len(self.data.spectra)))
         for i, p in enumerate(self.pks.peaks):
@@ -418,8 +425,20 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         pass
 
     def export_spectra(self, e=None):
-        for s in self.data.spectra:
-            outfile = self.config.output_file(str(s.var1) + ".txt")
+        names = [str(s.var1) for s in self.data.spectra]
+        # File names that differ only by case are the same file on Windows
+        lowered = [name.lower() for name in names]
+        used = set(lowered)
+        for i, s in enumerate(self.data.spectra):
+            name = names[i]
+            if lowered.count(lowered[i]) > 1:
+                # Spectra that share a value also get a number, starting from their position
+                number = i + 1
+                while f"{names[i]}_{number}".lower() in used:
+                    number += 1
+                name = f"{names[i]}_{number}"
+                used.add(name.lower())
+            outfile = self.config.output_file(name + ".txt")
             np.savetxt(outfile, s.rawdata)
             print("Writing HDF5 spctrum to text file:", outfile)
             self.config.config_export(self.config.confname)
@@ -447,13 +466,20 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
                 print(e)
 
     def batch_run_unidec(self, paths):
+        failed = 0
         for p in paths:
             try:
                 tstart = time.perf_counter()
-                metaunidec_call(self.config, "-all", path=p)
-                print("Run:", p, " Time:  %.3gs" % (time.perf_counter() - tstart))
+                code = metaunidec_call(self.config, "-all", path=p)
+                if code != 0:
+                    failed += 1
+                    print(f"Failed: {p}: UniDec exited with code {code}")
+                else:
+                    print("Run:", p, " Time:  %.3gs" % (time.perf_counter() - tstart))
             except Exception as e:
-                print(e)
+                failed += 1
+                print(f"Failed: {p}: {e}")
+        return failed
 
     def batch_extract(self, paths):
         for p in paths:
@@ -511,10 +537,21 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
     def import_mzml(self, paths, timestep=1.0, scanstep=None, starttp=None, endtp=None, name=None,
                     startscan=None, endscan=None):
         """
-        Tested
-        :param paths:
-        :param timestep:
-        :return:
+        Convert mzML or Thermo Raw files to HDF5 files.
+
+        By default, each file becomes its own HDF5 file with one spectrum per time or scan step, and files that fail are
+        reported and skipped. If starttp or startscan is set, that one window is taken from each file, and all files are
+        combined into a single HDF5 file. The path of the last file written is stored in self.outpath.
+
+        :param paths: List of file paths
+        :param timestep: Time step in minutes
+        :param scanstep: Number of scans to combine. If set, it is used in place of timestep.
+        :param starttp: Start of the time window in minutes
+        :param endtp: End of the time window in minutes
+        :param name: Name of the combined HDF5 file
+        :param startscan: First scan of the scan window
+        :param endscan: End of the scan window
+        :return: None
         """
         errors = []
         self.outpath = None
@@ -535,17 +572,24 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
             if not ud.isempty(errors):
                 print("Errors:", errors)
 
-    def parse_file(self, p, timestep=None, scanstep=None, timepoint=None):
+    def should_import_dia_ptcr(self, path):
+        return self.dia_ptcr_enabled and dia_ptcr.is_dia_ptcr(path)
+
+    def parse_file(self, p, timestep=None, scanstep=None):
         """
-        Tested
-        :param p:
-        :param timestep:
-        :return:
+        Convert one mzML or Thermo Raw file to an HDF5 file. DIA-PTCR files are detected and use their own conversion.
+
+        :param p: Path of the file
+        :param timestep: Time step in minutes, used if scanstep is None
+        :param scanstep: Number of scans to combine
+        :return: Path of the HDF5 file
         """
         dirname = os.path.dirname(p)
         filename = os.path.basename(p)
         print("Parsing File:", p)
-        if scanstep is not None:
+        if self.should_import_dia_ptcr(p):
+            self.outpath = automzml.extract_dia_ptcr(p)
+        elif scanstep is not None:
             self.outpath = automzml.extract_scans(filename, dirname, scanstep, "hdf5")
         else:
             self.outpath = automzml.extract(filename, dirname, timestep, "hdf5")
@@ -553,6 +597,9 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
 
     def parse_multiple_files(self, paths, starttp=None, endtp=None, timestep=1.0, name=None,
                              startscan=None, endscan=None, scanstep=None):
+        if any(self.should_import_dia_ptcr(path) for path in paths):
+            print("Import DIA-PTCR files as individual RAW projects to group scans by isolation setpoint.")
+            return None
         dirs = []
         files = []
         print("Parsing multiple files")
@@ -568,7 +615,8 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
     def csv_reader(self, csvpath):
         # Read the CSV file
         print("Reading CSV: ", csvpath)
-        seq = np.genfromtxt(csvpath, delimiter=",", skip_header=1, dtype=str)
+        # Paths and filenames can grow when resolved below.
+        seq = np.genfromtxt(csvpath, delimiter=",", skip_header=1, dtype=str).astype(object)
         keys = seq[0]
         kdict = {keys[i]: i for i in range(len(keys))}
         seq = seq[1:]
@@ -610,11 +658,12 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         print("Writing to imzml:", outpath)
         with ImzMLWriter(outpath) as w:
             for i, s in enumerate(self.data.spectra):
-                mzs = s.massdat[:, 0]
-                intensities = s.massdat[:, 1]
-                if len(mzs) < 2:
+                if len(s.massdat) < 2:
                     mzs = [self.config.masslb, self.config.massub]
                     intensities = [0, 0]
+                else:
+                    mzs = s.massdat[:, 0]
+                    intensities = s.massdat[:, 1]
                 x = s.attrs['xpos']
                 y = s.attrs['ypos']
                 z = s.attrs['zpos']
@@ -636,17 +685,3 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         y = np.array(self.data.var2)
         dat = np.transpose([x, y, ex])
         return dat
-
-
-if __name__ == '__main__':
-    eng = MetaUniDec()
-    # path = "C:\\Data\\HTS_Sharon\\20220404-5_sequence_Shortlist.csv"
-    # eng.csv_reader(path)
-    file = r"C:\Data\TestSpectra\JAW.hdf5"
-    file = r"C:\Data\UniDecTest\SEC_Native_Bispecific_Special.hdf5"
-
-    eng.open(file)
-    eng.config.dtsig = 4
-    eng.run_unidec()
-    # eng.sum_masses()
-    # eng.export_2D_decon_3column()

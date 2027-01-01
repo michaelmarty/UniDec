@@ -12,6 +12,19 @@ from io import StringIO
 __author__ = 'Michael.Marty'
 
 
+def spectrum_peak_points(peak, threshold):
+    """Return the charge-state m/z and spectrum intensities above the relative threshold."""
+    if peak.mztab is None or peak.mztab2 is None:
+        return None
+    assignments = np.asarray(peak.mztab)
+    spectrum = np.asarray(peak.mztab2)
+    if assignments.size == 0 or spectrum.size == 0:
+        return None
+    intensities = assignments[:, 1]
+    selected = intensities > threshold * np.max(intensities)
+    return spectrum[selected, :2]
+
+
 class Peak:
     """A detected peak with measurements and plotting metadata.
 
@@ -168,8 +181,9 @@ class Peaks:
     def add_peaks(self, parray, massbins=0, scores_included=False):
         """
         Create peak objects from an array
-        :param parray: N x 2 array containing (mass, height) of each peak.
+        :param parray: N x 2 array containing (mass, height) of each peak, or N x 3 with the DScore if scores_included is True.
         :param massbins: Describes the precision of the mass inputs by describing the bin size on the mass axis.
+        :param scores_included: Whether the third column of parray holds the DScores
         :return: None
         """
         for p in parray:
@@ -217,7 +231,9 @@ class Peaks:
 
         self.massbins = 0
         if config is not None:
-            if config.peaknorm == 1:
+            if not self.plen:
+                self.norm = 1
+            elif config.peaknorm == 1:
                 self.norm = np.amax(self.heights)
             elif config.peaknorm > 2:
                 #self.norm = np.sum(self.heights)
@@ -245,18 +261,12 @@ class Peaks:
         :param cmap: Colormap from matplotlib.cm
         :return: None
         """
+        if isinstance(cmap, bytes):
+            cmap = cmap.decode("utf-8")
         if cmap[:2] == "b'":
             cmap = cmap[2:-1]
-        try:
-            cmap = str(cmap, encoding="utf-8")
-        except:
-            pass
 
-        # self.colormap = cm.get_cmap(cmap, len(self.peaks))
         self.colormap = mpl.colormaps[cmap].resampled(len(self.peaks))
-        if self.colormap is None:
-            # self.colormap = cm.get_cmap(u"rainbow", len(self.peaks))
-            self.colormap = mpl.colormaps[u"rainbow"].resampled(len(self.peaks))
         self.peakcolors = self.colormap(np.arange(len(self.peaks)))
         self.markers = ['o', 'v', '^', '>', 's', 'd', '*']
         self.textmarkers = ['\u25CB', '\u25BD', '\u25B3', '\u25B7', '\u25A2', '\u2662', '\u2606']
@@ -303,7 +313,7 @@ class Peaks:
                 boo1.append(True)
             else:
                 boo1.append(False)
-        return np.array(boo1)
+        return np.array(boo1, dtype=bool)
 
     def diffs_from(self, target):
         for p in self.peaks:
@@ -324,47 +334,47 @@ class Peaks:
     def integrate(self, data, lb=None, ub=None):
         self.areas = []
         for p in self.peaks:
-            if lb is None:
+            lower, upper = lb, ub
+            if lower is None:
                 if len(p.intervalFWHM) == 2:
-                    lb = (p.intervalFWHM[0] - p.mass) * 2
+                    lower = (p.intervalFWHM[0] - p.mass) * 2
                 else:
                     print("ERROR IN INTEGRATION. Need to calc FWHM first.")
-                    lb = 0
-            if ub is None:
+                    lower = 0
+            if upper is None:
                 if len(p.intervalFWHM) == 2:
-                    ub = (p.intervalFWHM[1] - p.mass) * 2
+                    upper = (p.intervalFWHM[1] - p.mass) * 2
                 else:
                     print("ERROR IN INTEGRATION. Need to calc FWHM first.")
-                    ub = 0
-            if lb == 0 and ub == 0:
+                    upper = 0
+            if lower == 0 and upper == 0:
                 p.integralrange = []
                 p.integral = p.height
                 self.areas.append(p.integral)
                 continue
-            if lb >= ub:
+            if lower >= upper:
                 raise ValueError("Integration lower bound must be less than upper bound")
-            p.integralrange = [p.mass + lb, p.mass + ub]
+            p.integralrange = [p.mass + lower, p.mass + upper]
             p.integral = ud.integrate(data, p.integralrange[0], p.integralrange[1])[0]
             self.areas.append(p.integral)
         self.areas = np.array(self.areas)
 
     def extract_integrate(self, xvalues=None, n_stds=4):
         for p in self.peaks:
-            if xvalues is None:
-                xvalues = np.arange(len(p.extracts))
             yvalues = p.extracts
-            mean = ud.weighted_avg(xvalues, yvalues)
+            x = np.arange(len(yvalues)) if xvalues is None else xvalues
+            mean = ud.weighted_avg(x, yvalues)
             # print("Extracts:", xvalues, yvalues)
             if n_stds == 0 or n_stds is None:
-                lb = np.amin(xvalues)
-                ub = np.amax(xvalues)
+                lb = np.amin(x)
+                ub = np.amax(x)
             else:
-                std = ud.weighted_std(xvalues, yvalues)
+                std = ud.weighted_std(x, yvalues)
                 lb = mean - n_stds * std
                 ub = mean + n_stds * std
-            p.apexvar1 = xvalues[np.argmax(yvalues)]
+            p.apexvar1 = x[np.argmax(yvalues)]
             p.avgvar1 = mean
-            area = ud.integrate(np.column_stack((xvalues, yvalues)), lb, ub)[0]
+            area = ud.integrate(np.column_stack((x, yvalues)), lb, ub)[0]
             p.area = area
             p.arearange = [lb, ub]
             print(f"Extract Integration for Peak {p.label}: Area={area}, Range=({lb}, {ub})")
@@ -418,6 +428,8 @@ class Peaks:
             outstring = "Symbol\tMass\tCentroid\tHeight\tIntegral\tMatch\tMatcherror\tLabel" \
                         "\tFit Area\tDiff\tAvgcharge\tDscore\tFWHM\tLowValFWHM\tHighValFWHM\tErrorMean\t" \
                         "ErrorReplicate\tNumMatches\tAltMatches\tFileName\tFileNumber\n"
+        else:
+            outstring = "Mass\tHeight\n"
         # print("Columns:", outstring)
 
         for p in self.peaks:

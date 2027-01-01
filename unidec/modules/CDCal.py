@@ -1,9 +1,10 @@
 import wx
-import wx.lib.mixins.listctrl as listmix
 from unidec.modules.plotting import PlottingWindow
 from unidec.modules.CDEng import UniDecCD
 from unidec.modules.isolated_packages import FileDialogs
 import numpy as np
+
+from unidec.modules.gui_elements.list_controls import EditableListCtrl, delete_rows, selected_rows, show_delete_menu
 
 __author__ = 'Michael.Marty'
 
@@ -12,7 +13,7 @@ This file contains a windows for fitting CD-MS data to determine the intensity/c
 """
 
 
-class CDListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMixin):
+class CDListCtrl(EditableListCtrl):
     def __init__(self, parent, id_val, pos=wx.DefaultPosition, size=wx.DefaultSize, style=0):
         """
         Create listctrl with 4 columns.
@@ -23,9 +24,7 @@ class CDListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMi
         :param style: Passed to wx.ListCtrl
         :return: None
         """
-        wx.ListCtrl.__init__(self, parent, id_val, pos, size, style)
-        listmix.ListCtrlAutoWidthMixin.__init__(self)
-        listmix.TextEditMixin.__init__(self)
+        super().__init__(parent, id_val, pos, size, style)
         self.InsertColumn(0, "File Name")
         self.InsertColumn(1, "Mass (Da)")
         self.InsertColumn(2, "Min Charge")
@@ -40,10 +39,6 @@ class CDListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMi
         self.Bind(wx.EVT_LIST_ITEM_RIGHT_CLICK, self.on_right_click, self)
 
     def clear_list(self):
-        """
-        Clear list.
-        :return: None
-        """
         self.DeleteAllItems()
 
     def add_line(self, val="File Name"):
@@ -83,31 +78,10 @@ class CDListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMi
         return list_out
 
     def on_right_click(self, event):
-        """
-        Create a right click menu.
-        :param event: Unused event
-        :return: None
-        """
-        if hasattr(self, "popupID1"):
-            menu = wx.Menu()
-            menu.Append(self.popupID1, "Delete")
-            self.PopupMenu(menu)
-            menu.Destroy()
+        show_delete_menu(self)
 
     def on_delete(self, event):
-        """
-        Delete the selected item.
-        :param event: Unused event.
-        :return: None
-        """
-        item = self.GetFirstSelected()
-        num = self.GetSelectedItemCount()
-        selection = [item]
-        for i in range(1, num):
-            item = self.GetNextSelected(item)
-            selection.append(item)
-        for i in range(0, num):
-            self.DeleteItem(selection[num - i - 1])
+        delete_rows(self, selected_rows(self))
 
 
 class CDListCtrlPanel(wx.Panel):
@@ -123,14 +97,16 @@ class CDListCtrlPanel(wx.Panel):
         sizer = wx.BoxSizer(wx.VERTICAL)
         self.list = CDListCtrl(self, tid, size=size, style=wx.LC_REPORT)
         sizer.Add(self.list, 1, wx.EXPAND)
+        self.SetSizer(sizer)
 
 
 class CDCalDialog(wx.Frame):
     def __init__(self, parent, *args, **kwargs):
         """
         Initialize the dialog window.
-        :param args: Passed to wx.Dialog
-        :param kwargs: Passed to wx.Dialog
+        :param parent: Parent window
+        :param args: Passed to wx.Frame
+        :param kwargs: Passed to wx.Frame
         :return: None
         """
         # super(IMTools, self).__init__(*args, **kwargs)
@@ -257,7 +233,7 @@ class CDCalDialog(wx.Frame):
             self.load_csv(filename)
 
     def load_csv(self, path):
-        caldat = np.genfromtxt(path, delimiter=",", dtype=np.str)[1:]
+        caldat = np.genfromtxt(path, delimiter=",", dtype=str, ndmin=2)[1:]
         self.masspanel.list.populate(caldat)
 
     def on_plot(self, e=None):
@@ -266,11 +242,16 @@ class CDCalDialog(wx.Frame):
         :param e: wx.Event
         :return: None
         """
-        caldat = np.array(self.masspanel.list.get_list())
+        try:
+            caldat = self.masspanel.list.get_list()
+        except ValueError:
+            wx.MessageBox("Enter a mass and charge range for each calibration file.", "CDMS Calibration",
+                          wx.OK | wx.ICON_WARNING, self)
+            return
         try:
             mzwindow = float(self.ctlmzwindow.GetValue())
             print("Using MZ Window: ", mzwindow)
-        except:
+        except ValueError:
             mzwindow = 25
             print("Could Not Convert to Float:", self.ctlmzwindow.GetValue())
             print("Using Default for MZ window:", mzwindow)
@@ -278,7 +259,7 @@ class CDCalDialog(wx.Frame):
         try:
             noisemult = float(self.ctlnoise.GetValue())
             print("Using Noise Threshold: ", noisemult)
-        except:
+        except ValueError:
             noisemult = 0
             print("Could Not Convert to Float:", self.ctlnoise.GetValue())
             print("Using Default for Noise Threshold:", noisemult)
@@ -286,40 +267,39 @@ class CDCalDialog(wx.Frame):
         try:
             sdmult = float(self.ctlsdmult.GetValue())
             print("Using Std Dev Window: ", sdmult)
-        except:
-            sdmult = 0
+        except ValueError:
+            sdmult = 2
             print("Could Not Convert to Float:", self.ctlsdmult.GetValue())
             print("Using Default for Std Dev Window:", sdmult)
 
         eng = UniDecCD()
         extracts = []
         snextracts = []
-        for i, l in enumerate(caldat):
-            f = l[0]
-            eng.open_file(f)
-            m = float(l[1])
-            minz = float(l[2])
-            maxz = float(l[3])
+        for path, m, minz, maxz in caldat:
+            eng.open_file(path)
             ext, snext = eng.extract_intensities(m, minz, maxz, window=mzwindow, noise_mult=noisemult, sdmult=sdmult)
-
-            if i == 0:
-                extracts = ext
-            else:
-                extracts = np.concatenate((extracts, ext), axis=0)
-
-            if i == 0:
-                snextracts = snext
-            else:
-                snextracts = np.concatenate((snextracts, snext), axis=0)
-
             print("Length", len(ext))
+            if len(ext):
+                extracts.append(ext)
+                snextracts.append(snext)
 
+        if not extracts:
+            self.ctlfit.Clear()
+            self.ctlfit2.Clear()
+            self.plot.clear_plot()
+            self.plot2.clear_plot()
+            wx.MessageBox("No calibration ions matched the selected files and ranges.", "CDMS Calibration",
+                          wx.OK | wx.ICON_WARNING, self)
+            return
+
+        extracts = np.concatenate(extracts, axis=0)
+        snextracts = np.concatenate(snextracts, axis=0)
         fits, fitdat = eng.get_fit(extracts)
         self.ctlfit.SetValue(str(fits[0]))
         snfits, snfitdat = eng.get_fit(snextracts)
         self.ctlfit2.SetValue(str(snfits[0]))
         self.plot.clear_plot()
-        bins = [int(np.amax(fitdat[:, 0]) - np.amin(fitdat[:, 0])), 50]
+        bins = [max(1, int(np.ptp(fitdat[:, 0]))), 50]
         self.plot.hist2d(extracts[:, 0], extracts[:, 1], bins=bins, config=self.config, xlab="Known Charge",
                          ylab="Measured Intensity", title="Intensity vs. Charge")
         self.plot.subplot1.plot(fitdat[:, 0], fitdat[:, 1], color="red")
@@ -335,13 +315,15 @@ class CDCalDialog(wx.Frame):
 
 # Main App Execution
 if __name__ == "__main__":
-    #calpath = "Z:\Group Share\Marius Kostelic\CD-MS\Replicates\Calibration.csv"
-    calpath = "C:\\Data\\CDMS\\AqpZ_STORI\\AqpZ_STORI\\caltest.csv"
+    from argparse import ArgumentParser
+    from unidec.modules.unidecstructure import UniDecConfig
+
+    parser = ArgumentParser(description="Fit charge-detection calibration from a CSV file.")
+    parser.add_argument("csv")
+    args = parser.parse_args()
     app = wx.App(False)
     frame = CDCalDialog(None)
-    from unidec.modules.unidecstructure import UniDecConfig
-    config = UniDecConfig()
-    frame.initialize_interface(config)
-    frame.load_csv(calpath)
+    frame.initialize_interface(UniDecConfig())
+    frame.load_csv(args.csv)
     frame.on_plot(None)
     app.MainLoop()

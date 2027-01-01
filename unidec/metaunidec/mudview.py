@@ -7,6 +7,7 @@ from matplotlib import rcParams
 from unidec.modules.plotting import PlottingWindow
 from unidec.modules import miscwindows
 from unidec.modules.gui_elements import peaklistsort, mainwindow_base
+from unidec.modules.gui_elements.file_drop import WindowFileDropTarget
 from unidec.metaunidec.gui_elements.list_ctrls import ListCtrlPanel
 from unidec.metaunidec.gui_elements.ud_cont_meta import main_controls
 from unidec.metaunidec.gui_elements.ud_menu_meta import meta_menu
@@ -31,6 +32,8 @@ class Mainwindow(mainwindow_base.MainwindowBase):
         :param parent: GUniDec Presenter -> self.pres
         :param title: Window title (string)
         :param config: UniDecConfig object ->self.config
+        :param iconfile: Path to the window icon. Default is None, which uses config.iconfile or logo.ico.
+        :param tabbed: 1 to put the plots in tabs, 0 to show them together. Default is None, which decides from the display width.
         :return: None
         """
         mainwindow_base.MainwindowBase.__init__(self, parent, title, config, iconfile, tabbed)
@@ -39,18 +42,12 @@ class Mainwindow(mainwindow_base.MainwindowBase):
         if tabbed is None:
             # If tabbed isn't specified, use the display size to decide what is best
             print("Display Size ", self.displaysize)
-            self.tabbed = 0
-
-            if self.displaysize[0] < 1600:
-                self.tabbed = 1
-            elif 1600 <= self.displaysize[0] < 1800:
-                self.config.figsize = (5, 4)
-            elif 1800 <= self.displaysize[0] < 2100:
-                self.config.figsize = (5, 4)
-            elif 2100 <= self.displaysize[0] < 3600:
-                self.config.figsize = (8, 6)
-            elif self.displaysize[0] >= 3600:
+            width = self.displaysize[0]
+            self.tabbed = int(width < 1600)
+            if width >= 3600:
                 self.config.figsize = (12, 6)
+            elif width >= 2100:
+                self.config.figsize = (8, 6)
 
         else:
             self.tabbed = tabbed
@@ -101,10 +98,31 @@ class Mainwindow(mainwindow_base.MainwindowBase):
         self.ypanel = ListCtrlPanel(panel, self.pres, size=(300, 300))
         sizer.Add(self.ypanel, 0, wx.EXPAND)
 
+        self.plotpanel = self._create_plot_panel(panel)
+        sizer.Add(self.plotpanel, 1, wx.EXPAND)
+
+        self.peakpanel = peaklistsort.PeakListCtrlPanel(panel, meta=True)
+        self.bind_peakpanel(meta=True)
+        self.Bind(self.peakpanel.EVT_IMAGE, self.pres.make_image_plot, self.peakpanel)
+        sizer.Add(self.peakpanel, 0, wx.EXPAND)
+
+        self.controls = main_controls(self, self.config, self.pres, panel, self.icon_path)
+        sizer.Add(self.controls, 0, wx.EXPAND)
+
+        # Set everything up
+        panel.SetSizer(sizer)
+        sizer.Fit(self)
+
+        self._setup_status_bar((-1, -12, -2, 0, -5, -5, -3))
+
+        self.Layout()
+        self._configure_plot_panel()
+
+    def _create_plot_panel(self, parent):
         # Tabbed view of plots
         if self.tabbed == 1:
             figsize = (6, 5)
-            plotwindow = wx.Notebook(panel)
+            plotwindow = wx.Notebook(parent)
             tab1 = wx.Panel(plotwindow)
             tab2 = wx.Panel(plotwindow)
             tab3 = wx.Panel(plotwindow)
@@ -140,20 +158,18 @@ class Mainwindow(mainwindow_base.MainwindowBase):
             plotwindow.AddPage(tab6, "Bar Chart")
             plotwindow.AddPage(tab3, "m/z Grid")
             plotwindow.AddPage(tab5, "Mass vs. Charge")
-            sizer.Add(plotwindow, 1, wx.EXPAND)
-            self.plotpanel = plotwindow
         else:
-            self.plotpanel = scrolled.ScrolledPanel(panel)
+            plotwindow = scrolled.ScrolledPanel(parent)
             sizerplot = wx.GridBagSizer()
             figsize = self.config.figsize
-            self.plot1 = PlottingWindow.Plot1d(self.plotpanel, smash=1, figsize=figsize)
-            self.plot2 = PlottingWindow.Plot1d(self.plotpanel, integrate=1, figsize=figsize)
-            self.plot3 = PlottingWindow.Plot2d(self.plotpanel, figsize=figsize)
-            self.plot5 = PlottingWindow.Plot2d(self.plotpanel, figsize=figsize)
-            self.plot6 = PlottingWindow.Plot1d(self.plotpanel, figsize=figsize)
-            self.plot7 = PlottingWindow.Plot1d(self.plotpanel, figsize=figsize)
-            self.plot8 = PlottingWindow.Plot2d(self.plotpanel, figsize=figsize)
-            self.plot9 = PlottingWindow.Plot1d(self.plotpanel, figsize=figsize)
+            self.plot1 = PlottingWindow.Plot1d(plotwindow, smash=1, figsize=figsize)
+            self.plot2 = PlottingWindow.Plot1d(plotwindow, integrate=1, figsize=figsize)
+            self.plot3 = PlottingWindow.Plot2d(plotwindow, figsize=figsize)
+            self.plot5 = PlottingWindow.Plot2d(plotwindow, figsize=figsize)
+            self.plot6 = PlottingWindow.Plot1d(plotwindow, figsize=figsize)
+            self.plot7 = PlottingWindow.Plot1d(plotwindow, figsize=figsize)
+            self.plot8 = PlottingWindow.Plot2d(plotwindow, figsize=figsize)
+            self.plot9 = PlottingWindow.Plot1d(plotwindow, figsize=figsize)
             sizerplot.Add(self.plot1, (0, 0), span=(1, 1), flag=wx.EXPAND)
             sizerplot.Add(self.plot9, (0, 1), span=(1, 1), flag=wx.EXPAND)
             sizerplot.Add(self.plot2, (1, 0), span=(1, 2), flag=wx.EXPAND)
@@ -163,59 +179,35 @@ class Mainwindow(mainwindow_base.MainwindowBase):
             sizerplot.Add(self.plot3, (4, 0), span=(1, 1), flag=wx.EXPAND)
             sizerplot.Add(self.plot5, (4, 1), span=(1, 1), flag=wx.EXPAND)
 
-            self.plotpanel.SetSizerAndFit(sizerplot)
-            self.plotpanel.SetupScrolling()
-            sizer.Add(self.plotpanel, 1, wx.EXPAND)
-
-        self.plotpanel.Bind(wx.EVT_SIZE, self.resize_plots)
+            plotwindow.SetSizerAndFit(sizerplot)
+            plotwindow.SetupScrolling()
 
         self.plots = [self.plot1, self.plot2, self.plot6, self.plot7, self.plot8, self.plot9, self.plot3, self.plot5]
+        self.bind_plot_cursor()
+        self.plot1.left_click_callback = self.pres.on_left_click
+        self.plot1.mzlimits_callback = self.pres.on_get_mzlimits
         self.plotnames = ["MetaFigure1", "MetaFigure2", "MetaFigure3", "MetaFigure4", "MetaFigure5", "MetaFigure6",
                           "MeatFigure7", "MetaFigure8"]
 
-        self.peakpanel = peaklistsort.PeakListCtrlPanel(panel, meta=True)
-        self.bind_peakpanel(meta=True)
-        self.Bind(self.peakpanel.EVT_IMAGE, self.pres.make_image_plot, self.peakpanel)
-        sizer.Add(self.peakpanel, 0, wx.EXPAND)
-
-        self.controls = main_controls(self, self.config, self.pres, panel, self.icon_path)
-        sizer.Add(self.controls, 0, wx.EXPAND)
-
-        # Set everything up
-        panel.SetSizer(sizer)
-        sizer.Fit(self)
-
-        statusbar_log_silencer = wx.LogNull()
-        self.CreateStatusBar(7)
-        self.SetStatusWidths([-1, -12, -2, 0, -5, -5, -3])
-        del statusbar_log_silencer
-
-        self.Layout()
-        self.plotpanel.SetMinSize(wx.Size(-1,-1))
+        return plotwindow
 
     def export_gui_to_config(self):
         self.controls.export_gui_to_config()
         self.pres.export_vars()
 
 
-class MyFileDropTarget(wx.FileDropTarget):
-    """"""
-
-    def __init__(self, window):
-        """Constructor"""
-        wx.FileDropTarget.__init__(self)
-        self.window = window
-
+class MyFileDropTarget(WindowFileDropTarget):
     def OnDropFiles(self, x, y, filenames):
         """
         When files are dropped, either open a single file or run in batch.
         """
         path = filenames[0]
-        directory, fname = os.path.split(path)
-        if os.path.splitext(fname)[1] == ".hdf5":
+        fname = os.path.basename(path)
+        extension = os.path.splitext(fname)[1]
+        if extension == ".hdf5":
             print("Opening .hdf5 file:", fname)
             self.window.pres.open_file(path)
-        elif os.path.splitext(fname)[1] == ".csv":
+        elif extension == ".csv":
             self.window.pres.open_csv(path)
         else:
             self.window.pres.add_files(filenames)

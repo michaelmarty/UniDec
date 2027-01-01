@@ -1,4 +1,6 @@
+import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,7 +9,7 @@ import numpy as np
 
 from unidec.engine import UniDec
 from unidec.modules.DoubleDec import DoubleDec, cconv2, make_kernel
-from tests._test_support import copy_unidec_example
+from tests._test_support import copy_unidec_example, require_native
 
 
 class TestDoubleDecReconstruction(unittest.TestCase):
@@ -55,6 +57,28 @@ class TestDoubleDecReconstruction(unittest.TestCase):
 
         self._assert_reconstruction_contract(reconstruction, kernel, source, observed)
 
+    def test_python_keeps_peaks_on_their_true_bins(self):
+        length, places, weights = 400, (100, 180, 300), np.array([1, 0.5, 0.8])
+        axis = np.arange(length)
+        offsets = np.minimum(axis, length - axis) * np.where(axis <= length / 2, 1, -1)
+        source = np.zeros(length)
+        source[list(places)] = weights
+        for width, side in ((0, 0), (0.5, 0), (1, 0), (2, 0), (0.5, 0.4)):
+            with self.subTest(width=width, side=side):
+                kernel = (offsets == 0).astype(float) if width == 0 else np.exp(-0.5 * (offsets / width) ** 2)
+                kernel += side * np.exp(-0.5 * ((offsets - 6 * width) / max(width, 0.5)) ** 2)
+                # Direct sum of shifted kernels, independent of the FFT helper.
+                data = sum(weight * np.roll(kernel, place) for weight, place in zip(weights, places))
+                result = DoubleDec().dd_core(data, kernel)
+                areas = []
+                for place in places:
+                    window = slice(place - 12, place + 13)
+                    areas.append(result[window].sum())
+                    centroid = np.average(axis[window], weights=result[window])
+                    self.assertAlmostEqual(centroid, place, delta=0.05)
+                    self.assertEqual(axis[window][result[window].argmax()], place)
+                np.testing.assert_allclose(np.array(areas) / areas[0], weights, atol=0.01)
+
     def test_native_matches_python_for_equal_sampling_kernel(self):
         with tempfile.TemporaryDirectory(prefix="unidec-doubledec-") as directory:
             root = Path(directory)
@@ -67,10 +91,10 @@ class TestDoubleDecReconstruction(unittest.TestCase):
             shutil.copy2(reviewed_config, config_dir / "BSA_conf.dat")
 
             engine = UniDec(ignore_args=True, silent=True)
-            executable = Path(engine.config.UniDecPath)
-            if not executable.is_file():
-                self.skipTest(f"Packaged UniDec executable is unavailable: {executable}")
+            executable = Path(os.environ.get("UNIDEC_TEST_EXECUTABLE", engine.config.UniDecPath))
+            require_native(executable.is_file(), f"Packaged UniDec executable is unavailable: {executable}")
             engine.open_file(spectrum.name, directory, silent=True)
+            engine.config.UniDecPath = str(executable.resolve())
             engine.process_data(silent=True)
             engine.config.doubledec = False
             self.assertEqual(engine.run_unidec(silent=True), 0)
@@ -97,6 +121,34 @@ class TestDoubleDecReconstruction(unittest.TestCase):
         np.testing.assert_allclose(
             native_result, python_result, rtol=5e-3, atol=5e-4
         )
+
+    def test_native_mass_axis_stays_within_mass_limits(self):
+        with tempfile.TemporaryDirectory(prefix="unidec-doubledec-limits-") as directory:
+            root = Path(directory)
+            engine = UniDec(ignore_args=True, silent=True)
+            executable = Path(os.environ.get("UNIDEC_TEST_EXECUTABLE", engine.config.UniDecPath))
+            require_native(executable.is_file(), f"Packaged UniDec executable is unavailable: {executable}")
+            mz = np.arange(400.0, 1101.0)
+            signal = sum(np.exp(-0.5 * ((mz - 1006 / charge) / 3) ** 2) for charge in (1, 2))
+            np.savetxt(root / "input.dat", np.column_stack((mz, signal)))
+            offsets = np.arange(-8.0, 9.0)
+            np.savetxt(root / "kernel.dat", np.column_stack((1000 + offsets, np.exp(-0.5 * offsets ** 2))))
+            axes = []
+            for doubledec in (0, 1):
+                (root / "conf.dat").write_text(
+                    "input input.dat\noutput result\nstartz 1\nendz 3\nadductmass 0\nmzsig 5\n"
+                    "masslb 950\nmassub 1009.8\nmassbins 1\npsig 0\nlinflag 2\n"
+                    f"poolflag 1\nrawflag 0\nnumit 5\nkernel {root / 'kernel.dat'}\ndoubledec {doubledec}\n",
+                    encoding="utf-8",
+                )
+                result = subprocess.run([str(executable), str(root / "conf.dat")], cwd=root,
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                axes.append(np.loadtxt(root / "result_mass.txt")[:, 0])
+
+        full, limited = axes
+        self.assertGreater(full.max(), 1010)
+        np.testing.assert_array_equal(limited, full[(full >= 950) & (full <= 1009.8)])
 
 
 if __name__ == "__main__":

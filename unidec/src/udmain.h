@@ -37,17 +37,18 @@
 #include <string.h>
 #include <time.h>
 
-#include "hdf5.h"
 #include "udcore.h"
 #include "udtools.h"
 #include "udio.h"
 #include "h5io.h"
 #include "UD_score.h"
 #include "udstruct.h"
+#include "unidecnet.h"
 
 UNIDECLIB_EXPORTS Decon ExitToBlank(const Config config, Decon decon);
 UNIDECLIB_EXPORTS Decon MainDeconvolution(const Config config, const Input inp, const int silent);
 UNIDECLIB_EXPORTS void RunAutotune(Config *config, const Input *inp, Decon *decon);
+int check_1d_smoothing(const Config *config);
 UNIDECLIB_EXPORTS int run_unidec_core(Config config, Input inp, Decon *decon, const int verbose);
 UNIDECLIB_EXPORTS int run_unidec(int argc, char *argv[], Config config);
 

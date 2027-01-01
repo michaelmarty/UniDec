@@ -23,14 +23,14 @@ const char *output_suffix(const char *outfile, const char *suffix) {
 //Print a float array
 void floatPrint(const float *array, const int length) {
     for (int i = 0; i < length; i++) {
-        printf("%f\n", array[i]);
+        UD_PRINTF("%f\n", array[i]);
     }
 }
 
 //Print an int array
 void IntPrint(const int *array, const int length) {
     for (int i = 0; i < length; i++) {
-        printf("%d\n", array[i]);
+        UD_PRINTF("%d\n", array[i]);
     }
 }
 
@@ -293,7 +293,7 @@ void NormSum(float *data, const int length) {
 
 void Normalize(const int length, float *data, const float norm)
 {
-    if (norm == 0) { printf("Tried to Normalize by Zero! Aborting!\n"); exit(50); }
+    if (norm == 0) { UD_PRINTF("Tried to Normalize by Zero! Aborting!\n"); UD_EXIT(50); }
     #pragma omp parallel for schedule(auto)
     for (int i = 0; i<length; i++)
     {
@@ -302,38 +302,44 @@ void Normalize(const int length, float *data, const float norm)
 }
 
 
-int GetSize0(const float *array, const int lines)
+int IsAllZero(const float *data, const int length)
 {
-    int cnt = 1;
-    float test = array[0];
-    for (int i = 1; i<lines; i++) //look for the number of times dH decrements
-    {
-        if (array[i] > test)
-        {
-            test = array[i];
-            cnt++;
-        }
+    for (int i = 0; i < length; i++) {
+        if (data[i] != 0) { return 0; }
     }
-    return cnt;
+    return 1;
 }
 
-int GetSize1(const float *array, const int lines)
+int ValidateRectangularGrid(const float *mz, const float *second_axis, const int length, int size[2])
 {
-    int cnt = 1;
-    int flag = 0;
-    const float test = array[0];
-    for (int i = 1; i<lines; i++)
-    {
-        if (array[i] > test && flag == 0)
-        {
-            cnt++;
-        }
-        else
-        {
-            flag = 1;
+    if (length <= 0 || !isfinite(mz[0]) || !isfinite(second_axis[0])) { return 0; }
+
+    // The first m/z block defines the second axis for every block.
+    int width = 1;
+    for (; width < length && mz[width] == mz[0]; width++) {
+        if (!isfinite(second_axis[width]) || second_axis[width] <= second_axis[width - 1]) {
+            return 0;
         }
     }
-    return cnt;
+    if (length % width != 0) { return 0; }
+
+    float previous_mz = mz[0];
+    for (int start = width; start < length; start += width) {
+        const float block_mz = mz[start];
+        if (!isfinite(block_mz) || block_mz <= previous_mz || second_axis[start] != second_axis[0]) {
+            return 0;
+        }
+        for (int column = 1; column < width; column++) {
+            if (mz[start + column] != block_mz || second_axis[start + column] != second_axis[column]) {
+                return 0;
+            }
+        }
+        previous_mz = block_mz;
+    }
+
+    size[0] = length / width;
+    size[1] = width;
+    return 1;
 }
 
 // From two lists of data, extract the unique values for the first dimension (mz) and the second dimension (dt)
@@ -436,10 +442,12 @@ float PeakDist(const float x1, const float x2, const float y1, const float y2, c
 void MakeKernel2D(float *peak, const int *Size, const float *dH, const float *dC, const float sig1,
     const float sig2, const int psfun, const int zpsfun)
 {
-    const float hmax = 2 * dH[Size[0] - 1] - dH[Size[0] - 2];
-    const float cmax = 2 * dC[Size[1] - 1] - dC[Size[1] - 2];
+    const int wrap_h = Size[0] > 1;
+    const int wrap_c = Size[1] > 1;
     const float hmin = dH[0];
     const float cmin = dC[0];
+    const float hmax = wrap_h ? 2 * dH[Size[0] - 1] - dH[Size[0] - 2] : hmin;
+    const float cmax = wrap_c ? 2 * dC[Size[1] - 1] - dC[Size[1] - 2] : cmin;
 
     #pragma omp parallel for schedule(dynamic)
     for (int i = 0; i<Size[0]; i++)
@@ -449,11 +457,11 @@ void MakeKernel2D(float *peak, const int *Size, const float *dH, const float *dC
             const float Hval = dH[i];
             const float Cval = dC[j];
 
-            //put the peakj in the four corners
+            // A singleton axis has no second corner to wrap from.
             const float v1 = PeakDist(hmin, Hval, cmin, Cval, sig1, sig2, psfun, zpsfun);
-            const float v2 = PeakDist(hmax, Hval, cmax, Cval, sig1, sig2, psfun, zpsfun);
-            const float v3 = PeakDist(hmin, Hval, cmax, Cval, sig1, sig2, psfun, zpsfun);
-            const float v4 = PeakDist(hmax, Hval, cmin, Cval, sig1, sig2, psfun, zpsfun);
+            const float v2 = wrap_h && wrap_c ? PeakDist(hmax, Hval, cmax, Cval, sig1, sig2, psfun, zpsfun) : 0;
+            const float v3 = wrap_c ? PeakDist(hmin, Hval, cmax, Cval, sig1, sig2, psfun, zpsfun) : 0;
+            const float v4 = wrap_h ? PeakDist(hmax, Hval, cmin, Cval, sig1, sig2, psfun, zpsfun) : 0;
 
             const float val = v1 + v2 + v3 + v4;
             peak[index2D(Size[1], i, j)] = val; //store peak in complete peak list
@@ -501,8 +509,8 @@ float calcmass(const float mz, const int z, const float adductmass) {
 //Function for defining m/z peak shape. Other peak shape functions could be easily added here.
 float mzpeakshape(const float x, const float y, const float sig, const int psfun) {
     if (sig == 0) {
-        printf("Error: mzpeakshape sigma is 0\n");
-        exit(103);
+        UD_PRINTF("Error: mzpeakshape sigma is 0\n");
+        UD_EXIT(103);
     }
     float result;
     if (psfun == 0) {
@@ -516,8 +524,8 @@ float mzpeakshape(const float x, const float y, const float sig, const int psfun
             result = (sig / 2.f) * (sig / 2.f) / (powf((x - y), 2.f) + powf((sig / 2), 2.f));
         }
     } else {
-        printf("Invalid Peak Function");
-        exit(14);
+        UD_PRINTF("Invalid Peak Function");
+        UD_EXIT(14);
     }
     return result;
 }
@@ -615,7 +623,7 @@ int nearint(const int *array, const int point, const int numdat)
     {
         if (array[i] == point) { temp = i; }
     }
-    if (temp == -1) { printf("Problem finding integer in list\n"); }
+    if (temp == -1) { UD_PRINTF("Problem finding integer in list\n"); }
     return temp;
 }
 
@@ -661,19 +669,15 @@ float LinearInterpolatePosition(const float x1, const float x2, const float x) {
     return (x - x1) / (x2 - x1);
 }
 
-// Perform cubic interpolation
-float CubicInterpolate(const float y0, const float y1, const float y2, const float y3, const float mu) {
-    const float mu2 = mu * mu;
-    const float a0 = y3 - y2 - y0 + y1;
-    const float a1 = y0 - y1 - a0;
-    const float a2 = y2 - y0;
-    const float a3 = y1;
-    return (a0 * mu * mu2 + a1 * mu2 + a2 * mu + a3);
-}
-
-#if defined(_WIN32) && defined(__INTEL_LLVM_COMPILER)
-#pragma float_control(pop)
-#endif
+// Unused. Its slope at each point is twice the slope of the data.
+// float CubicInterpolate(const float y0, const float y1, const float y2, const float y3, const float mu) {
+//     const float mu2 = mu * mu;
+//     const float a0 = y3 - y2 - y0 + y1;
+//     const float a1 = y0 - y1 - a0;
+//     const float a2 = y2 - y0;
+//     const float a3 = y1;
+//     return (a0 * mu * mu2 + a1 * mu2 + a2 * mu + a3);
+// }
 
 // Perform cubic spline interpolation
 float CRSplineInterpolate(const float y0, const float y1, const float y2, const float y3, const float mu) {
@@ -684,3 +688,7 @@ float CRSplineInterpolate(const float y0, const float y1, const float y2, const 
     const float a3 = y1;
     return (a0 * mu * mu2 + a1 * mu2 + a2 * mu + a3);
 }
+
+#if defined(_WIN32) && defined(__INTEL_LLVM_COMPILER)
+#pragma float_control(pop)
+#endif

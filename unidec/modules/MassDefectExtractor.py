@@ -1,7 +1,7 @@
 import os
 import numpy as np
 import wx
-from unidec.modules import unidecstructure
+from unidec.modules import mass_defect_tools, unidecstructure
 from unidec.modules.plotting import PlottingWindow
 import unidec.tools as ud
 import unidec.modules.masstools as masstools
@@ -35,10 +35,7 @@ class MassDefectExtractorWindow(wx.Frame):
             self.config = config
 
         # Setup initial values
-        try:
-            self.directory = parent.directory
-        except:
-            self.directory = os.getcwd()
+        self.directory = getattr(parent, "directory", None) or os.getcwd()
 
         self.outfname = os.path.splitext(self.config.filename)[0]
         if self.outfname != "":
@@ -51,6 +48,7 @@ class MassDefectExtractorWindow(wx.Frame):
         defaultexchoice = "Local Max"
         self.totgrid = []
         self.grid = []
+        self.mdlist = []
         self.fitdats = None
         self.fits = None
 
@@ -143,8 +141,6 @@ class MassDefectExtractorWindow(wx.Frame):
         self.ctlnorm = wx.RadioBox(panel, label="Extract Normalization",
                                    choices=["None", "Max", "Sum", "Peak Max", "Peak Sum"])
         self.ctlnorm.SetSelection(2)
-        # , majorDimension=3,style=wx.RA_SPECIFY_COLS)
-        self.ctlnorm.SetSelection(2)
         controlsizer.Add(self.ctlnorm, 0, wx.ALIGN_CENTER_VERTICAL)
 
         fitbutton = wx.Button(panel, label="Fit")
@@ -182,19 +178,11 @@ class MassDefectExtractorWindow(wx.Frame):
 
     def on_fit(self, e=None):
         self.update()
-        grid = []
-        fitdats = []
-        fits = []
-        for i, d in enumerate(self.data):
-            data = np.transpose([self.xdat, d])
-            fit, fitdat = mf.MD_Fitter(data, mds=self.mdlist, maxshift=self.maxshift,
-                                       widthguess=self.widthguess, shiftguess=self.shiftguess)
-            grid.append(fit[:, -1])
-            fitdats.append(fitdat)
-            fits.append(fit)
-        self.grid = np.transpose(grid)
-        self.fits = np.array(fits)
-        self.fitdats = np.array(fitdats)
+        if not self.mdlist:
+            return
+        self.grid, self.fits, self.fitdats = mass_defect_tools.fit_defects(
+            self.xdat, self.data, self.mdlist, mf.MD_Fitter, maxshift=self.maxshift,
+            widthguess=self.widthguess, shiftguess=self.shiftguess)
 
         self.post_extract()
 
@@ -207,7 +195,7 @@ class MassDefectExtractorWindow(wx.Frame):
         self.widthguess = float(self.ctlwidthguess.GetValue())
         try:
             self.shiftguess = float(self.ctlshiftguess.GetValue())
-        except:
+        except ValueError:
             self.shiftguess = None
         if np.amin(self.xdat) < 0:
             self.centermode = 0
@@ -220,15 +208,10 @@ class MassDefectExtractorWindow(wx.Frame):
     def on_extract(self, e=None):
         print("Extracting...")
         self.update()
-        grid = []
-        for i, x in enumerate(self.mdlist):
-            ext = []
-            for j, dat in enumerate(self.data):
-                val = ud.data_extract(np.transpose([self.xdat, dat]), x, self.extractchoice, self.window,
-                                      zero_edge=False)
-                ext.append(val)
-            grid.append(ext)
-        self.grid = np.array(grid)
+        if not self.mdlist:
+            return
+        self.grid = mass_defect_tools.extract_defects(
+            self.xdat, self.data, self.mdlist, self.extractchoice, self.window)
         self.post_extract()
 
     def post_extract(self):
@@ -245,13 +228,9 @@ class MassDefectExtractorWindow(wx.Frame):
         # self.fill_grid()
 
     def on_total(self, e=None):
-        zeros = self.grid[0]
-        sum = zeros * 0
-        for i in range(1, len(self.grid)):
-            sum += self.grid[i] * i
-        print(zeros)
-        print(sum)
-        self.totgrid = np.array([zeros, sum])
+        if ud.isempty(self.grid):
+            return
+        self.totgrid = mass_defect_tools.free_and_bound(self.grid)
         ud.normalize_extracts(self.totgrid, self.norm)
 
         save_path2d = os.path.join(self.directory, self.outfname + "Mass_Defect_Extracts_Total.txt")
@@ -272,11 +251,8 @@ class MassDefectExtractorWindow(wx.Frame):
         self.ss = spreadsheet.SpreadsheetFrame(len(self.mdlist), len(self.ydat) + 1)
 
     def make_ext_plots(self):
-        # self.colormap = cm.get_cmap(ud.smartdecode(self.config.peakcmap), len(self.mdlist))
-        self.colormap = mpl.colormaps[ud.smartdecode(self.config.peakcmap)].resampled(len(self.mdlist))
-        if self.colormap is None:
-            # self.colormap = cm.get_cmap(u"rainbow", len(self.mdlist))
-            self.colormap = mpl.colormaps[u'rainbow'].resampled(len(self.mdlist))
+        self.colormap = mpl.colormaps.get(ud.smartdecode(self.config.peakcmap), mpl.colormaps["rainbow"])
+        self.colormap = self.colormap.resampled(len(self.mdlist))
         self.peakcolors = self.colormap(np.arange(len(self.mdlist)))
 
         for i, x in enumerate(self.mdlist):
@@ -318,11 +294,8 @@ class MassDefectExtractorWindow(wx.Frame):
         pass
 
     def make_list_plots(self):
-        #self.colormap = cm.get_cmap(ud.smartdecode(self.config.peakcmap), len(self.ydat))
-        self.colormap = mpl.colormaps[ud.smartdecode(self.config.peakcmap)].resampled(len(self.ydat))
-        if self.colormap is None:
-            # self.colormap = cm.get_cmap(u"rainbow", len(self.ydat))
-            self.colormap = mpl.colormaps[u"rainbow"].resampled(len(self.ydat))
+        self.colormap = mpl.colormaps.get(ud.smartdecode(self.config.peakcmap), mpl.colormaps["rainbow"])
+        self.colormap = self.colormap.resampled(len(self.ydat))
         self.peakcolors = self.colormap(np.arange(len(self.ydat)))
 
         for i, dat in enumerate(self.data):
@@ -378,15 +351,9 @@ class MassDefectExtractorWindow(wx.Frame):
         dlg = masstools.MassSelection(self)
         dlg.init_dialog(self.config, None, massdat=None)
         result = dlg.ShowModal()
-        if self.config.masslist != [] and result == 0 and self.config.kendrickmass is not None:
-            print(self.config.masslist)
-            kmass = self.config.masslist / self.config.kendrickmass
-            if np.amin(self.xdat) < 0:
-                centermode = 0
-            else:
-                centermode = 1
-
-            if centermode == 1:
+        if not ud.isempty(self.config.masslist) and result == wx.ID_OK and self.config.kendrickmass is not None:
+            kmass = np.asarray(self.config.masslist) / self.config.kendrickmass
+            if np.amin(self.xdat) >= 0:
                 nominalkmass = np.floor(kmass)
             else:
                 nominalkmass = np.round(kmass)
@@ -407,15 +374,10 @@ class MassDefectExtractorWindow(wx.Frame):
         """
         mfilename = FileDialogs.open_file_dialog("Open Text File with List of Mass Defects", file_types="*.*")
         if mfilename is not None:
-            importmass = np.loadtxt(mfilename)
+            importmass = np.loadtxt(mfilename, ndmin=1)
             self.masslistbox.populate(importmass)
 
     def on_clear_masslist(self, e):
-        """
-        Clears the mass list.
-        :param e: Unused event
-        :return: None
-        """
         self.masslistbox.clear()
 
     def on_add_mass(self, e):
@@ -427,11 +389,6 @@ class MassDefectExtractorWindow(wx.Frame):
         self.masslistbox.add_line()
 
     def on_close(self, e):
-        """
-        Close the window.
-        :param e: Unused event
-        :return: None
-        """
         self.Destroy()
         # self.MakeModal(False)
 

@@ -121,13 +121,15 @@ def ldis_fit(x, s, m, a, b):
 
 def splitdis(x, mid, fwhm, a=1, norm_area=False):
     """
-    Split Gaussain/Lorentzian function normalized to a max of 1.
+    Split Gaussian/Lorentzian function normalized to a max of 1.
 
     Gaussian < mid. Lorentzian > mid.
 
     :param mid: Mid point (point of peak intensity)
     :param x: x value or values
     :param fwhm: Full Width at Half Max
+    :param a: Amplitude
+    :param norm_area: Whether to normalize to the area instead of the maximum
     :return: Split Gaussian/Lorentzian distribution at x value
     """
     sig2 = fwhm / (2 * np.sqrt(2 * np.log(2)))
@@ -143,7 +145,7 @@ def splitdis(x, mid, fwhm, a=1, norm_area=False):
         else:
             return ndis_std(x, mid, sig2, a=a2)
     except ValueError:
-        output = np.zeros_like(x)
+        output = np.zeros_like(x, dtype=float)
         output[x > mid] = ldis(x[x > mid], mid, fwhm, a=a1)
         output[x <= mid] = ndis_std(x[x <= mid], mid, sig2, a=a2)
         return output
@@ -254,8 +256,8 @@ def gaussfit(xvals, yvals, mguess=None, sguess=0.1, aguess=None, cleanup=True):
     :return: Gaussian fit parameters [mid, sig, amp]
     """
     if cleanup:
-        yvals -= np.amin(yvals)
-        yvals /= np.amax(yvals)
+        yvals = yvals - np.amin(yvals)
+        yvals = yvals / np.amax(yvals)
     if mguess is None:
         mguess = xvals[np.argmax(yvals)]
     if aguess is None:
@@ -287,7 +289,16 @@ def psfit(x, s, m, a=1, b=0, psfun=0):
 
 def voigt_fit(xvals, yvals, mguess=0, sguess=0.1, gguess=0, aguess=0, bguess=0):
     """
+    Fit a Voigt peak with a constant background to the data.
 
+    :param xvals: x values
+    :param yvals: y values
+    :param mguess: Guess for the midpoint
+    :param sguess: Guess for the Gaussian width, sigma
+    :param gguess: Guess for the Lorentzian width, gamma
+    :param aguess: Guess for the amplitude
+    :param bguess: Guess for the background
+    :return: Best fit parameters, standard errors of the parameters, fitted y values
     """
     guess = [mguess, sguess, gguess, aguess, bguess]
     # noinspection PyTupleAssignmentBalance
@@ -325,10 +336,7 @@ def fit_peak(xvals, yvals, psfun, midguess, fwhmguess, aguess, bguess):
         print("Failed")
 
     fitdat = psfit(xvals, popt[0], popt[1], popt[2], popt[3], psfun)
-    try:
-        out2 = np.sqrt(np.diag(pcov))
-    except:
-        out2 = 0
+    out2 = np.sqrt(np.diag(pcov))
     return popt, out2, fitdat
 
 
@@ -382,19 +390,6 @@ def poly_fit(datatop, degree=1, weights=None):
     p = np.poly1d(fit)
     fitdat = p(x)
     return fit, fitdat
-
-
-def poisson_mono_di(datatop):
-    bool1 = datatop[:, 0] % 2 == 0
-    odds = datatop[np.logical_not(bool1)]
-    fit, fitdata = poisson_fit(odds[:, 0], odds[:, 1])
-    fitdat = poisson(datatop[:, 0], fit[0], fit[1])
-    evens = datatop[bool1]
-    evens[:, 1] = evens[:, 1] - fitdat[bool1]
-    fit2, fitdata2 = poisson_fit(evens[:, 0], evens[:, 1])
-    fitdatatot = fitdat + poisson(datatop[:, 0], fit2[0], fit2[1]) * bool1
-    print(fit[1], fit2[1])
-    return fit, fit2, fitdatatot
 
 
 def multipoisson(array, datatop, oarray, background=False):

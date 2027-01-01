@@ -2,10 +2,12 @@ import wx
 from unidec.modules.isolated_packages import FileDialogs, biopolymer_calculator
 from unidec.modules import peakwidthtools
 import os
+import time
 import numpy as np
 import unidec.tools as ud
 from unidec.modules import ManualSelectionWindow, peakstructure
 from unidec.modules import SubDiv, miscwindows
+from unidec.modules.dev_startup import run_dev_startup
 import sys
 import getopt
 
@@ -17,7 +19,11 @@ class UniDecPres(object):
     Presenter contains UniDec engine at self.eng and main GUI window at self.view
     """
 
+    # Name of the app in dev_startup.json; None opens nothing.
+    dev_startup_name = None
+
     def __init__(self, ignore_args=False, *args, **kwargs):
+        self.ignore_args = ignore_args
         self.timer = None
         self.wx_app = wx.App(redirect=False)
         self.eng = None
@@ -59,6 +65,7 @@ class UniDecPres(object):
         self.wx_app.SetVendorName("Michael Marty - University of Arizona")
 
         self.view.Show()
+        run_dev_startup(self)
         self.wx_app.MainLoop()
 
     # def on_end_session(self):
@@ -143,6 +150,69 @@ class UniDecPres(object):
     def on_dataprep_button(self, e=None):
         print("Empty Function")
 
+    def on_open(self, e=None):
+        """
+        Open dialog for file opening
+        :param e: unused space for event
+        :return: None
+        """
+        dlg = wx.FileDialog(self.view, "Choose a data file in x y list, mzML, or Thermo Raw format", '', "", "*.*")
+        if dlg.ShowModal() == wx.ID_OK:
+            self.view.SetStatusText("Opening", number=5)
+            filename = dlg.GetFilename()
+            print("Opening: ", filename)
+            if os.path.splitext(filename)[1] == ".zip":
+                print("Can't open zip, try Load State.")
+                return
+            dirname = dlg.GetDirectory()
+            self.on_open_file(filename, dirname)
+        dlg.Destroy()
+
+    def on_paste_spectrum(self, e=None):
+        """
+        Gets spectum from the clipboard, writes it to a new file, and then opens that new file.
+        :param e: unused space for event
+        :return: None
+        """
+        try:
+            wx.TheClipboard.Open()
+            do = wx.TextDataObject()
+            wx.TheClipboard.GetData(do)
+            wx.TheClipboard.Close()
+            text = do.GetText()
+            text = text.splitlines()
+            data = []
+            fname = "PastedSpectrum_" + str(time.strftime("%Y_%b_%d_%H_%M_%S")) + ".txt"
+            for t in text:
+                if ".RAW" in t:
+                    print(t)
+                    fname = os.path.splitext(t)[0] + ".txt"
+                line = t.split()
+                if len(line) == 2:
+                    try:
+                        mz = float(line[0])
+                        i = float(line[1])
+                        data.append([mz, i])
+                    except (ValueError, TypeError):
+                        pass
+            data = np.array(data)
+            if len(data) > 0:
+                if os.getcwd() == self.eng.config.UniDecDir:
+                    topdir = os.path.dirname(os.getcwd())
+                else:
+                    topdir = os.path.dirname(os.path.dirname(os.getcwd()))
+                newdir = os.path.join(topdir, "UniDecPastedSpectra")
+                if not os.path.isdir(newdir):
+                    os.mkdir(newdir)
+                np.savetxt(os.path.join(newdir, fname), data)
+                print("Saved Pasted Spectrum as File:", fname, " in directory:", newdir)
+                self.on_open_file(fname, newdir, refresh=True)
+            else:
+                print("Paste failed, got: ", data)
+        except Exception as e:
+            print(e)
+            wx.MessageBox("Unable to open the clipboard", "Error")
+
     def on_open_file(self, file_name, file_directory, time_range=None, refresh=False):
         print("Empty Function")
 
@@ -154,6 +224,15 @@ class UniDecPres(object):
 
     def on_replot(self, e=None, plotsums=True):
         print("Empty Function")
+
+    def on_flip_tabbed(self, e=None):
+        tabbed = self.view.tabbed if e == 0 else 1 - self.view.tabbed
+        self.view.set_plot_layout(tabbed)
+        try:
+            self.on_replot(e)
+        except Exception as exc:
+            print("Failed to replot when switching plot layouts:", exc)
+        print("Tabbed Mode" if tabbed else "Single Plot Window Mode")
 
     def peak_plots(self, e=None):
         print("Empty Function")
@@ -192,8 +271,8 @@ class UniDecPres(object):
         :param e: unused space for event
         :return: None
         """
-        print("Saved: ", self.eng.config.defaultconfig)
         self.export_config(self.eng.config.defaultconfig)
+        print("Saved: ", self.eng.config.defaultconfig)
         pass
 
     def on_load_default(self, e=None, defaultconfig=None):
@@ -229,7 +308,6 @@ class UniDecPres(object):
         """
         Resets UniDecConfig to default and then loads to self.view.
         :param e: unused space for event
-        :return:
         """
         self.eng.reset_config()
         self.import_config(None)
@@ -281,6 +359,8 @@ class UniDecPres(object):
         If possible, will plot full isolated spectra.
         :param e: unused event
         :param plot: Plot object. Default is None, which will set plot to self.view.plot4
+        :param data: Processed data. Default is self.eng.data.data2.
+        :param pks: Peaks object. Default is self.eng.pks.
         :return: None
         """
         if plot is None:
@@ -302,14 +382,9 @@ class UniDecPres(object):
         pass
 
     def on_filter_peaks(self, e=None):
-        defaultvalue = "40"
-        try:
-            defaultvalue = str(self.eng.fdrs[0, 1] * 100)
-        except:
-            pass
         dialog = miscwindows.SingleInputDialog(self.view)
         dialog.initialize_interface(title="Minimum DScore", message="Set Minimum DScore Value (%): ",
-                                    defaultvalue=defaultvalue)
+                                    defaultvalue="40")
         dialog.ShowModal()
 
         try:
@@ -389,7 +464,7 @@ class UniDecPres(object):
             linewidth = 1.75
 
         # TODO: Take away black background on colored lines
-        for p in self.eng.pks.peaks:
+        for p in pks.peaks:
             if p.mass in peaksel:
                 if not ud.isempty(p.intervalFWHM):
                     # limits = p.integralrange
@@ -418,6 +493,10 @@ class UniDecPres(object):
         Triggered by right click "plot charge states" on self.view.peakpanel.
         Plots a line with text listing the charge states of a specific peak.
         :param e: unused event
+        :param mass: Mass of the peak. Default is None, which uses the first mass selected in the peak panel.
+        :param plot: Plot to label. Default is self.view.plot4.
+        :param peakpanel: Panel with the selected peak. Default is self.view.peakpanel.
+        :param data: Processed data, used for the label heights. Default is self.eng.data.data2.
         :return: None
         """
         if plot is None:
@@ -436,7 +515,9 @@ class UniDecPres(object):
         else:
             peaksel = mass
         peakpos = (peaksel + charges * self.eng.config.adductmass) / charges
-        boo1 = np.all([peakpos < self.eng.config.maxmz, peakpos > self.eng.config.minmz], axis=0)
+        lower = -np.inf if self.eng.config.minmz is None else self.eng.config.minmz
+        upper = np.inf if self.eng.config.maxmz is None else self.eng.config.maxmz
+        boo1 = (peakpos < upper) & (peakpos > lower)
         peakpos = peakpos[boo1]
         charges = charges[boo1]
         index = 0
@@ -451,8 +532,10 @@ class UniDecPres(object):
         """
         Triggered by right click "Display Differences" on self.view.peakpanel.
         Plots a line with text listing the difference between each mass and a specific peak.
-        Updates the peakpanel to show the differences.
         :param e: unused event
+        :param pks: Peaks object. Default is self.eng.pks.
+        :param plot: Plot to label. Default is self.view.plot2.
+        :param massdat: Mass distribution, used for the label heights. Default is self.eng.data.massdat.
         :return: None
         """
 
@@ -482,9 +565,12 @@ class UniDecPres(object):
     def on_label_masses(self, e=None, peakpanel=None, pks=None, plot=None, dataobj=None):
         """
         Triggered by right click "Label Masses" on self.view.peakpanel.
-        Plots a line with text listing the mass of each specific peak.
-        Updates the peakpanel to show the masses.
+        Plots a line with text listing the mass of each selected peak.
         :param e: unused event
+        :param peakpanel: Panel with the selected peaks. Default is self.view.peakpanel.
+        :param pks: Peaks object. Default is self.eng.pks.
+        :param plot: Plot to label. Default is self.view.plot2.
+        :param dataobj: Data object, used for the label heights. Default is self.eng.data.
         :return: None
         """
         if peakpanel is None:
@@ -515,10 +601,13 @@ class UniDecPres(object):
 
     def on_label_integral(self, e=None, peakpanel=None, pks=None, plot=None, dataobj=None):
         """
-        Triggered by right click "Label Masses" on self.view.peakpanel.
-        Plots a line with text listing the mass of each specific peak.
-        Updates the peakpanel to show the masses.
+        Label the selected peaks, or all peaks if none are selected, with their integrals.
+        Uses the peak heights if the integration fails.
         :param e: unused event
+        :param peakpanel: Panel with the selected peaks. Default is self.view.peakpanel.
+        :param pks: Peaks object. Default is self.eng.pks.
+        :param plot: Plot to label. Default is self.view.plot2.
+        :param dataobj: Data object, used for the label heights. Default is self.eng.data.
         :return: None
         """
 
@@ -564,10 +653,12 @@ class UniDecPres(object):
 
     def on_label_names(self, e=None, peakpanel=None, pks=None, plot=None, dataobj=None):
         """
-        Triggered by right click "Label Masses" on self.view.peakpanel.
-        Plots a line with text listing the mass of each specific peak.
-        Updates the peakpanel to show the masses.
+        Label the selected peaks, or all peaks if none are selected, with their names.
         :param e: unused event
+        :param peakpanel: Panel with the selected peaks. Default is self.view.peakpanel.
+        :param pks: Peaks object. Default is self.eng.pks.
+        :param plot: Plot to label. Default is self.view.plot2.
+        :param dataobj: Data object, used for the label heights. Default is self.eng.data.
         :return: None
         """
 
@@ -663,9 +754,6 @@ class UniDecPres(object):
         Opens masstools window but doesn't make it visible.
         Matches results to any combination of oligomers.
         Hits ok and plots results.
-
-        :param e:
-        :return:
         """
         # TODO: Rewrite this so that it doesn't need to fake open the window
         self.on_mass_tools(0, show=False)
@@ -812,28 +900,33 @@ class UniDecPres(object):
     def write_to_recent(self, path=None):
         if path is None:
             path = os.path.join(self.eng.config.dirname, self.eng.config.filename)
+        path = os.fspath(path)
 
-        with open(self.eng.config.recentfile, 'a') as file:
-            file.write(path + "\n")
-
-        self.recent_files = self.read_recent()
+        recent_files = list(self.read_recent()) if os.path.isfile(self.eng.config.recentfile) else []
+        if os.path.isfile(path):
+            recent_files = [path] + [p for p in recent_files if p != path]
+        self.recent_files = recent_files[:10]
         self.cleanup_recent_file(self.recent_files)
 
     def read_recent(self):
         if os.path.isfile(self.eng.config.recentfile):
-            with open(self.eng.config.recentfile, 'r') as file:
-                lines = []
-                for l in file:
-                    p = l.strip("\n")
-                    try:
-                        if os.path.isfile(p):
-                            lines.append(p)
-                    except:
-                        pass
+            try:
+                with open(self.eng.config.recentfile, encoding="utf-8") as file:
+                    paths = list(file)
+            except UnicodeDecodeError:
+                with open(self.eng.config.recentfile, encoding="locale") as file:
+                    paths = list(file)
+            lines = []
+            for line in paths:
+                path = line.rstrip("\n")
+                try:
+                    if os.path.isfile(path):
+                        lines.append(path)
+                except OSError:
+                    pass
         else:
             self.eng.config.recentfile = os.path.join(self.eng.config.UniDecDir, "recent.txt")
-            with open(self.eng.config.recentfile, 'w') as file:
-                pass  # Create empty file
+            self.cleanup_recent_file([])
             return []
 
         if not ud.isempty(lines):
@@ -846,11 +939,9 @@ class UniDecPres(object):
         return lines
 
     def cleanup_recent_file(self, recent_files):
-        with open(self.eng.config.recentfile, "r+") as f:
+        with open(self.eng.config.recentfile, "w", encoding="utf-8") as f:
             for p in recent_files[::-1]:
-                l = p + '\n'
-                f.write(l)
-            f.truncate()
+                f.write(p + '\n')
 
     def open_most_recent(self, e=None):
         recent_files = self.read_recent()
@@ -882,11 +973,17 @@ class UniDecPres(object):
         self.quick_auto()
 
     def on_timer2(self, e=None):
+        from UniDecImporter.ImporterFactory import ImporterFactory
+
         print("Event")
         print("Refreshing: ", self.top_path)
         file_directory = os.path.dirname(self.top_path)
         file_name = os.path.basename(self.top_path)
-        maxtime = ud.get_max_time(self.top_path)
+        importer = ImporterFactory.create_importer(self.top_path)
+        try:
+            maxtime = importer.get_max_time()
+        finally:
+            importer.close()
         print("Latest Time:", maxtime)
 
         mintime = maxtime - 1

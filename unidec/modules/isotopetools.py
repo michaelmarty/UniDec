@@ -80,38 +80,32 @@ isotopes = np.array([[[12., 98.90], [13.0033548, 1.10], [0, 0], [0, 0]],
 
 
 #@njit(fastmath=True)
-def fast_calc_averagine_isotope_dist(mass, charge=1, adductmass=1.007276467, isolen=128, threshold=0.001):
+def fast_calc_averagine_isotope_dist(
+        mass, charge=1, adductmass=1.007276467, isolen=128, threshold=0.001,
+        *, averagine_type="PEPTIDE", return_neutral=False):
+    """Return the filtered isotope envelope for the given averagine type.
+
+    The first column holds m/z for signed integer charges, or neutral mass
+    for charge zero. Set return_neutral to also return the neutral envelope
+    as the second array of a tuple.
+    """
     # IsoGen returns neutral masses and intensities together.
-    dist = isogen.isodist(mass, isolen=isolen, method="FFT")
+    dist = isogen.isodist(mass, type=averagine_type, isolen=isolen, method="FFT")
 
     # Filter Low Intensities
     b1 = dist[:, 1] > np.amax(dist[:, 1]) * threshold
     dist = dist[b1]
+    if return_neutral:
+        neutral_dist = dist.copy()
 
     # Convert to m/z
     charge = int(charge)
     if abs(charge) >=1:
         dist[:, 0] = (dist[:, 0] + float(charge) * adductmass) / float(abs(charge))
 
+    if return_neutral:
+        return dist, neutral_dist
     return dist
-
-
-#@njit(fastmath=True)
-def fast_calc_averagine_isotope_dist_dualoutput(mass, charge=1, adductmass=1.007276467, isotopethresh: float = 0.01, type = "PEPTIDE"):
-    # IsoGen returns neutral masses and intensities together.
-    massdist = isogen.isodist(mass, type=type, method="FFT")
-
-    # Filter Low Intensities
-    b1 = massdist[:, 1] > np.amax(massdist[:, 1]) * isotopethresh
-    massdist = massdist[b1]
-
-    # Convert to m/z
-    dist = massdist.copy()
-
-    if abs(charge) >=1:
-        dist[:, 0] = (dist[:, 0] + float(charge) * adductmass) / float(abs(charge))
-
-    return dist, massdist
 
 
 # @njit(fastmath=True)
@@ -239,8 +233,8 @@ def calc_averagine_isotope_dist(mass, mono=False, charge=None, adductmass=1.0072
     if adductmass is None:
         adductmass = 0.0
 
-    if z is not None and z != 0:
-        dist[:, 0] = (dist[:, 0] + z * adductmass) / z
+    if z != 0:
+        dist[:, 0] = (dist[:, 0] + z * adductmass) / abs(z)
 
     if crop:
         b1 = dist[:, 1] > np.amax(dist[:, 1]) * 0.01

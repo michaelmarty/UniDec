@@ -16,7 +16,6 @@ from unidec.modules.miscwindows import DoubleInputDialog
 from unidec.modules.plotting.PlotBase import PlotBase
 from unidec.modules.plotting.plot1d import Plot1dBase
 from unidec.modules.plotting.plot2d import Plot2dBase
-from pubsub import pub
 
 # import matplotlib.style as mplstyle
 # mplstyle.use('fast')
@@ -67,13 +66,16 @@ class PlottingWindowBase(PlotBase, wx.Panel):
         Initialize plot window parameters.
 
         Optional keywords:
-        figsize: size of figure in inches
-        integrate: 0 or 1 of whether the plot should send the integrate pubsub when a right click is activated.
-        smash: 0 or 1 of whether the plot should send the integrate pubsub when a right click is activated.
 
-        :param args: Arguments
-        :param kwargs: Keywords
-        :return:
+        - figsize: size of figure in inches
+        - axes: position of the axes as fractions [left, bottom, width, height]
+        - integrate: 1 routes right clicks to the integration callback.
+        - smash: 1 enables peak selection and smash actions. 2 emits only the m/z limits event on right click.
+        - swoop: True enables swoop selection.
+        - parent: parent object, stored as self.parent
+
+        :param args: Passed to wx.Window
+        :param kwargs: Keywords listed above
         """
 
         PlotBase.__init__(self, *args, **kwargs)
@@ -81,6 +83,11 @@ class PlottingWindowBase(PlotBase, wx.Panel):
         self.EVT_SCANS_SELECTED = EVT_SCANS_SELECTED
         self.EVT_MZLIMITS = EVT_MZLIMITS
         self.EVT_SWOOP_DRAG = EVT_SWOOP_DRAG
+        self.cursor_callback = None
+        self.left_click_callback = None
+        self.integrate_callback = None
+        self.smash_callback = None
+        self.mzlimits_callback = None
 
         if "integrate" in kwargs:
             self.int = kwargs["integrate"]
@@ -107,6 +114,7 @@ class PlottingWindowBase(PlotBase, wx.Panel):
 
         wx.Window.__init__(self, *args)
         self.Bind(wx.EVT_SIZE, self.size_handler)
+        self.Bind(wx.EVT_WINDOW_DESTROY, self._clear_callbacks_on_destroy)
         # self.Bind(wx.EVT_IDLE, self.on_idle)
         self.canvas = FigureCanvasWxAgg(self, -1, self.figure)
         self.canvas.mpl_connect('button_release_event', self.on_release)
@@ -127,6 +135,15 @@ class PlottingWindowBase(PlotBase, wx.Panel):
         # self.Show()
         # self.Layout()
 
+    def _clear_callbacks_on_destroy(self, event):
+        if event.GetEventObject() is self:
+            self.cursor_callback = None
+            self.left_click_callback = None
+            self.integrate_callback = None
+            self.smash_callback = None
+            self.mzlimits_callback = None
+        event.Skip()
+
     def repaint(self, setupzoom=True, resetzoom=False):
         """
         Redraw and refresh the plot.
@@ -140,6 +157,7 @@ class PlottingWindowBase(PlotBase, wx.Panel):
         if resetzoom:
             self.reset_zoom()
 
+        zoomvals = self.zoomvals
         if setupzoom:
             try:
                 self.setup_zoom([self.subplot1], self.zoomtype)
@@ -150,8 +168,14 @@ class PlottingWindowBase(PlotBase, wx.Panel):
                 self.zoomout()
             except:
                 pass
-        if self.zoomvals is not None:
-            self.set_zoomvals()
+        if zoomvals is not None:
+            if self.zoom is None:
+                self.set_zoomvals(zoomvals)
+            else:
+                xmin, xmax, ymin, ymax = zoomvals
+                # The draw callback records zoom values. Draw after setting both axes.
+                self.zoom.set_xlim(xmin, xmax, draw=False)
+                self.zoom.set_ylim(ymin, ymax, draw=False)
 
         self.canvas.draw()
         self.active_size = self.GetSize()
@@ -261,23 +285,9 @@ class PlottingWindowBase(PlotBase, wx.Panel):
         if path is not None:
             self.save_figure(path)
 
-    def on_save_fig(self, evt, path, **kwargs):
-        """
-        Save figure to path.
-        :param evt: wx.Event (unused)
-        :param path: Path to save figure to
-        :param kwargs: keywords passed to save_figure
-        :return: None
-        """
-        if path is not None:
-            self.save_figure(path, **kwargs)
-
     def size_handler(self, event=None, *args, **kwargs):
         """
-        Resizes the plots
-        :param args:
-        :param kwargs:
-        :return: None
+        Resize the plot to match the window after the current burst of resize events. Small sizes are skipped.
         """
         newsize = self.GetSize()
         if newsize == self.active_size:
@@ -334,39 +344,7 @@ class PlottingWindowBase(PlotBase, wx.Panel):
         :param event: wx.Event
         :return: None
         """
-        if self.resizeflag:
-            # print(self.GetSize())
-            # print(self.GetClientSize())
-            if self.parent is not None:
-                pass
-                '''
-                print("Client Size:", self.parent.GetClientSize())
-                print("Parent Size:", self.parent.GetSize())
-                psize = self.parent.GetClientSize()
-                sizer = self.parent.GetSizer()
-                cellsize = sizer.GetCellSize(0, 0)
-                print("Cell Size:", cellsize)
-
-                halfcolumn = [psize[0] / 2, psize[1] / 2]
-                if cellsize[0] != 0:
-                    newcellsize = (cellsize[0] * halfcolumn[0] / cellsize[0], cellsize[1] * halfcolumn[0] / cellsize[0])
-                    print(newcellsize)
-                    # self.canvas.resize(*newcellsize)
-                    # self.canvas.SetSize(newcellsize)
-                    # self.canvas.SetMinSize(newcellsize)
-                    self.set_resize(newcellsize)'''
-
-            # self.canvas.SetMinSize(self.GetSize())
-            # self.SetMinSize(self.GetSize())
-
-            # self.SetSize(self.GetSize())
-            # self.canvas.SetClientSize(self.GetSize())
-            # self.canvas.SetMinClientSize(self.GetSize())
-            # print(self.GetClientSize())
-            # self.canvas.resize(self.GetSize())
-            # self.canvas.draw()
-            # self.SetClientSize(self.GetSize())
-            self.resizeflag = False
+        self.resizeflag = False
 
     def set_resize(self, newsize):
         self.SetSize(newsize)
@@ -463,25 +441,28 @@ class PlottingWindowBase(PlotBase, wx.Panel):
         self.zoom.lflag = priorlflag
 
     def on_newxy(self, x, y):
-        # print(x, y)
-        pub.sendMessage('newxy', xpos=x, ypos=y)
+        if self.cursor_callback is not None:
+            self.cursor_callback(x, y)
 
     def on_scans_selected(self, smin, smax):
-        # pub.sendMessage('scans_selected', min=smin, max=smax)
         event = ScanSelectedEvent(ScanSelectedEventType, self.GetId(), smin=smin, smax=smax)
         self.GetEventHandler().ProcessEvent(event)
 
     def on_left_click(self, x, y):
-        pub.sendMessage('left_click', xpos=x, ypos=y)
+        if self.left_click_callback is not None:
+            self.left_click_callback(x, y)
 
     def on_right_click(self, event=None):
         if self.int == 1:
-            pub.sendMessage('integrate')
+            if self.integrate_callback is not None:
+                self.integrate_callback()
         elif self.smash == 1:
             if event.dblclick:
-                pub.sendMessage('smash')
+                if self.smash_callback is not None:
+                    self.smash_callback()
             else:
-                pub.sendMessage('mzlimits')
+                if self.mzlimits_callback is not None:
+                    self.mzlimits_callback()
                 event = ScanSelectedEvent(MZLimitsEventType, self.GetId())
                 self.GetEventHandler().ProcessEvent(event)
         elif self.smash == 2:
@@ -501,12 +482,6 @@ class Plot1d(PlottingWindowBase, Plot1dBase):
     """
 
     def __init__(self, *args, **kwargs):
-        """
-        Inherit from PlottingWindow
-        :param args:
-        :param kwargs:
-        :return:
-        """
         Plot1dBase.__init__(self, *args, **kwargs)
         PlottingWindowBase.__init__(self, *args, **kwargs)
 
@@ -540,9 +515,9 @@ class PlotAny(PlottingWindowBase, Plot1dBase, Plot2dBase):
         :param kwargs: Keywords passed to PlottingWindow
         :return: Plot2d object
         """
-        PlottingWindowBase.__init__(self, *args, **kwargs)
         Plot1dBase.__init__(self, *args, **kwargs)
-        Plot2dBase.__init__(self, *args, **kwargs)
+        PlottingWindowBase.__init__(self, *args, **kwargs)
+        self.is2d = True
 
 
 class NetworkFrame(PlottingWindowBase):

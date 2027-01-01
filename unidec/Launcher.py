@@ -13,44 +13,27 @@ import wx
 import wx.html
 import multiprocessing
 import threading
-
-from unidec.modules.unidec_presbase import UniDecPres
-from unidec.modules.unidec_enginebase import UniDecEngine
-
-from unidec.IsoDecGUI import IsoDecPres
-from unidec.UniDecCD import UniDecCDApp
-from unidec.GUniDec import UniDecApp
-from unidec.UniDecIM import UniDecIMApp
-
-import unidec.DataCollector as datacollector
-from unidec import MetaUniDec as mudpres
-from unidec.ImportWizard import ImportWizard
-from unidec.metaunidec.meta_import_wizard.meta_import_wizard import ImportWizard as HDF5Wizard
-from unidec.metaunidec.ultrameta import DataCollector as UMDC
-from unidec.UniChrom import ChromApp
-from unidec.UPP import UPPApp
-from unidec.modules import unidecstructure
-from unidec.UniChromCD import UniChromCDApp
+from contextlib import contextmanager
 import locale
 
+# Import each app in its button method, not here, so the window opens without loading them all.
+import unidec
+from unidec._version import __version__
+from unidec.modules import isodec_paths  # Every app opened from here uses the same IsoDec.
+from unidec.modules.gui_elements.help_menu import append_help_menu
+
+_text_locale = locale.setlocale(locale.LC_CTYPE)
 locale.setlocale(locale.LC_ALL, 'C')
+if sys.platform != "win32":
+    # The C locale would make Python read text files as ASCII, which fails on UTF-8 spectra.
+    locale.setlocale(locale.LC_CTYPE, _text_locale)
 
 
-class UniDecLauncher(UniDecPres):
-    """
-    Main UniDec GUI Application.
-
-    Presenter contains UniDec engine at self.eng and main GUI window at self.view
-    """
+class UniDecLauncher(object):
+    """Show the window that opens each UniDec application."""
 
     def __init__(self, *args, **kwargs):
-        """
-        Initialize App
-        :param args:
-        :param kwargs:
-        :return: UniDecApp object
-        """
-        UniDecPres.__init__(self, *args, **kwargs)
+        self.wx_app = wx.App(redirect=False)
         self.init(*args, **kwargs)
 
     def init(self, *args, **kwargs):
@@ -85,11 +68,18 @@ class UniDecLauncher(UniDecPres):
         if len(sys.argv) > 1:
             self.view.button8()
 
+    def start(self):
+        """Run the event loop until the window closes."""
+        self.wx_app.SetTopWindow(self.view)
+        self.wx_app.SetAppName("GUniDec")
+        self.wx_app.SetVendorName("Michael Marty - University of Arizona")
+        self.wx_app.MainLoop()
+
     def on_close(self, e=None):
         cancel_event = getattr(self.view, "test_cancel_event", None)
         if cancel_event is not None:
             cancel_event.set()
-        self.quit_application()
+        self.wx_app.ExitMainLoop()
         self.view.Destroy()
         sys.exit()
 
@@ -97,8 +87,7 @@ class UniDecLauncher(UniDecPres):
 class Lview(wx.Frame):
     def __init__(self, parent):
         self.presenter = parent
-        self.eng = UniDecEngine()
-        wx.Frame.__init__(self, None, title="UniDec Launcher Version " + str(self.eng.version))
+        wx.Frame.__init__(self, None, title="UniDec Launcher Version " + __version__)
 
         self.test_thread = None
         self.test_cancel_event = None
@@ -114,16 +103,19 @@ class Lview(wx.Frame):
         about_item = file_menu.Append(wx.ID_ABOUT, "About")
         exit_item = file_menu.Append(wx.ID_EXIT, "Exit")
         menu_bar.Append(file_menu, "File")
+        append_help_menu(self, menu_bar)
         self.SetMenuBar(menu_bar)
         self.Bind(wx.EVT_MENU, self.on_run_tests, self.run_tests_item)
         self.Bind(wx.EVT_MENU, self.on_about, about_item)
         self.Bind(wx.EVT_MENU, self.on_exit, exit_item)
 
+        bin_dir = os.path.join(os.path.dirname(os.path.abspath(unidec.__file__)), "bin")
+        iconfile = os.path.join(bin_dir, "logo.ico")
         try:
-            if os.path.isfile(self.eng.config.iconfile):
-                favicon = wx.Icon(self.eng.config.iconfile, wx.BITMAP_TYPE_ANY)
+            if os.path.isfile(iconfile):
+                favicon = wx.Icon(iconfile, wx.BITMAP_TYPE_ANY)
                 wx.Frame.SetIcon(self, favicon)
-                self.icon_path = os.path.abspath(self.eng.config.iconfile)
+                self.icon_path = iconfile
             else:
                 self.icon_path = None
         except Exception as e:
@@ -147,8 +139,7 @@ class Lview(wx.Frame):
                              "UniChromCD\n\nDeconvolution of CD-MS Chromatograms")
         button12 = wx.Button(panel, -1, "IsoDec\n\nDeconvolution of Isotope Patterns")
         html = wx.html.HtmlWindow(panel, -1, size=(390, 310))
-        pathtofile = os.path.dirname(os.path.abspath(__file__))
-        self.imagepath = self.eng.config.toplogofile
+        self.imagepath = os.path.join(bin_dir, "UniDecLogoMR.png")
         # print(self.imagepath)
         html.SetPage(
             "<html><body>"
@@ -193,9 +184,25 @@ class Lview(wx.Frame):
         self.Centre()
         self.Show(True)
 
+    @contextmanager
+    def loading_app(self):
+        """Show a busy cursor while an app's code loads, then discard clicks made during the wait."""
+        def discard(event):
+            pass
+
+        try:
+            with wx.BusyCursor():
+                yield
+        finally:
+            self.Bind(wx.EVT_BUTTON, discard)  # Runs instead of the handler of each button.
+            try:
+                wx.SafeYield()
+            finally:
+                self.Unbind(wx.EVT_BUTTON, handler=discard)
+
     def on_about(self, e=None):
         wx.MessageBox(
-            "UniDec Launcher\nVersion " + str(self.eng.version),
+            "UniDec Launcher\nVersion " + __version__,
             "About UniDec",
             wx.OK | wx.ICON_INFORMATION,
             self,
@@ -282,18 +289,25 @@ class Lview(wx.Frame):
 
     def button1(self, e=None):
         print("Launching UniDec")
+        with self.loading_app():
+            from unidec.GUniDec import UniDecApp
         app = UniDecApp()
         app.start()
 
     def button2(self, e=None):
         print("Launching Data Collector")
+        with self.loading_app():
+            from unidec.DataCollector import DataCollector
         app = wx.App(False)
-        frame = datacollector.DataCollector(None, "Collect Data")
+        frame = DataCollector(None, "Collect Data")
         app.MainLoop()
 
     def button3(self, e=None):
         print("Launching Waters Converter Wizard")
-        config = unidecstructure.UniDecConfig()
+        with self.loading_app():
+            from unidec.ImportWizard import ImportWizard
+            from unidec.modules.unidecstructure import UniDecConfig
+        config = UniDecConfig()
         config.initialize_system_paths()
         print("UniDec Directory: " + config.UniDecDir)
         app = wx.App(False)
@@ -303,48 +317,66 @@ class Lview(wx.Frame):
 
     def button4(self, e=None):
         print("Launching MetaUniDec")
-        app = mudpres.UniDecApp()
+        with self.loading_app():
+            from unidec.MetaUniDec import UniDecApp
+        app = UniDecApp()
         app.start()
 
     def button5(self, e=None):
         print("Launching UniDec IM")
+        with self.loading_app():
+            from unidec.UniDecIM import UniDecIMApp
         app = UniDecIMApp()
         app.start()
 
     def button6(self, e=None):
         print("Launching HDF5 Import Wizard")
+        with self.loading_app():
+            from unidec.metaunidec.meta_import_wizard.meta_import_wizard import ImportWizard
         app = wx.App(False)
-        frame = HDF5Wizard(None)
+        frame = ImportWizard(None)
         frame.Show()
         app.MainLoop()
 
     def button7(self, e=None):
         print("Launching UltraMeta Data Collector")
+        with self.loading_app():
+            from unidec.metaunidec.ultrameta import DataCollector
         app = wx.App(False)
-        frame = UMDC(None, "UltraMeta Data Collector")
+        frame = DataCollector(None, "UltraMeta Data Collector")
         app.MainLoop()
 
     def button8(self, e=None):
         print("Launching UniChrom")
+        with self.loading_app():
+            from unidec.UniChrom import ChromApp
         app = ChromApp()
         app.start()
 
     def button9(self, e=None):
         print("Launching UniDecCD")
+        with self.loading_app():
+            from unidec.UniDecCD import UniDecCDApp
         app = UniDecCDApp()
         app.start()
 
     def button10(self, e=None):
         print("Launching UPP")
+        with self.loading_app():
+            from unidec.UPP import UPPApp
         app = UPPApp()
 
     def button11(self, e=None):
         print("Launching UniChromCD")
+        with self.loading_app():
+            from unidec.UniChromCD import UniChromCDApp
         app = UniChromCDApp()
         app.start()
 
     def button12(self, e=None):
         print("Launching IsoDec")
+        with self.loading_app():
+            from unidec.IsoDecGUI import IsoDecPres
         app = IsoDecPres()
         app.start()
 

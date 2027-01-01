@@ -22,6 +22,19 @@ message(STATUS "UniDec Dir: ${UNIDEC_DIR}")
 
 # Set the installation directory
 set(INSTALL_DIR "${UNIDEC_DIR}/bin")
+
+# The net in netflag 1 is optional. Empty builds the stub; a folder with src/unidecnet.c builds the net and
+# deploys to that folder's bin, so these binaries never replace the ones in unidec/bin.
+set(UNIDEC_NET_DIR "" CACHE PATH "Folder with src/unidecnet.c; empty builds the stub")
+if(UNIDEC_NET_DIR)
+    if(NOT EXISTS "${UNIDEC_NET_DIR}/src/unidecnet.c")
+        message(FATAL_ERROR "UNIDEC_NET_DIR has no src/unidecnet.c: ${UNIDEC_NET_DIR}")
+    endif()
+    set(UNIDEC_NET_SOURCE "${UNIDEC_NET_DIR}/src/unidecnet.c")
+    set(INSTALL_DIR "${UNIDEC_NET_DIR}/bin")
+else()
+    set(UNIDEC_NET_SOURCE unidecnet_stub.c)
+endif()
 message(STATUS "Install Dir: ${INSTALL_DIR}")
 
 # Discover HDF5 through CMake so Homebrew, Linux distributions, and custom
@@ -34,6 +47,8 @@ message(STATUS "HDF5 version: ${HDF5_VERSION}")
 message(STATUS "HDF5 include directories: ${HDF5_INCLUDE_DIRS}")
 
 add_library(unideclib SHARED udmain.c udmain.h
+        udcompat.h
+        udfastmath.h
         udtools.c
         udtools.h
         udstruct.c
@@ -54,13 +69,16 @@ add_library(unideclib SHARED udmain.c udmain.h
         UD_conv.c
         UniDecIM.c
         UniDecIM.h
-        udinterface.cpp
-        udinterface.hpp
+        ${UNIDEC_NET_SOURCE}
+        unidecnet.h
+        unidec_api.h
 )
 #target_include_directories(unideclib INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
 add_executable(unidec
         UniDec.c
         UniDec.h
+        udcompat.h
+        udfastmath.h
         udtools.c
         udtools.h
         udstruct.c
@@ -97,10 +115,12 @@ add_executable(unidec
         UniChrom_Nonlinear.h
         MetaUniDec_Main.c
         MetaUniDec_Main.h
+        ${UNIDEC_NET_SOURCE}
+        unidecnet.h
 )
 
-target_include_directories(unidec PRIVATE ${HDF5_INCLUDE_DIRS})
-target_include_directories(unideclib PRIVATE ${HDF5_INCLUDE_DIRS})
+target_include_directories(unidec PRIVATE ${HDF5_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(unideclib PRIVATE ${HDF5_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR})
 
 # The Python package launches the executable from unidec/bin. Emit the target
 # there directly; the generator expression prevents multi-config generators
@@ -129,8 +149,8 @@ target_link_libraries(unidec PUBLIC ${HDF5_LIBRARIES} ${HDF5_HL_LIBRARIES})
 target_link_libraries(unideclib PUBLIC ${HDF5_LIBRARIES} ${HDF5_HL_LIBRARIES})
 # IF not msvc add this
 if(NOT MSVC)
-    target_link_libraries(unidec PUBLIC m)
-    target_link_libraries(unideclib PUBLIC m)
+    target_link_libraries(unidec PUBLIC m ${CMAKE_DL_LIBS})
+    target_link_libraries(unideclib PUBLIC m ${CMAKE_DL_LIBS})
     # If linux
     if (UNIX AND NOT APPLE)
         set_target_properties(unidec PROPERTIES OUTPUT_NAME "unideclinux")
@@ -141,8 +161,9 @@ endif()
 
 #target_link_libraries(unidec PUBLIC unideclib)
 
-# Set linking for FFTW libraries
-# Find MKL (Math Kernel Library)
+# Set linking for the Fourier transforms. MKL is used where it is found, and the
+# bundled PocketFFT everywhere else. Both provide the same FFTW functions.
+option(UNIDEC_REQUIRE_MKL "Fail configuration unless Intel MKL is found" OFF)
 if(WIN32)
     # Link the Windows MKL implementation into both binaries so they can run
     # from unidec/bin after an MKL upgrade without finding versioned DLLs on PATH.
@@ -151,6 +172,7 @@ if(WIN32)
 endif()
 find_package(MKL QUIET)
 if (MKL_FOUND)
+    message(STATUS "Fourier transforms: Intel MKL")
     target_compile_definitions(unidec PRIVATE UNIDEC_USE_MKL)
     target_include_directories(unidec PRIVATE "${MKL_ROOT}/include")
     if (WIN32)
@@ -164,35 +186,29 @@ if (MKL_FOUND)
     set(FFTW_DIR "${MKL_ROOT}/include/fftw")
     include_directories("${FFTW_DIR}")
     message(STATUS "MKL Include: ${MKL_INCLUDE_DIRS}")
+elseif(UNIDEC_REQUIRE_MKL)
+    message(FATAL_ERROR "UNIDEC_REQUIRE_MKL is enabled, but CMake did not find Intel MKL.")
 else()
-    message("MKL not found. Looking for FFTW elsewhere.")
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(FFTW3F QUIET IMPORTED_TARGET fftw3f)
-    endif()
-
-    if(TARGET PkgConfig::FFTW3F)
-        target_link_libraries(unidec PUBLIC PkgConfig::FFTW3F)
-        target_link_libraries(unideclib PUBLIC PkgConfig::FFTW3F)
-    else()
-        find_path(FFTW3F_INCLUDE_DIR NAMES fftw3.h HINTS "${FFTW_ROOT}" ENV FFTW_ROOT PATH_SUFFIXES include)
-        find_library(FFTW3F_LIBRARY NAMES fftw3f HINTS "${FFTW_ROOT}" ENV FFTW_ROOT PATH_SUFFIXES lib lib64)
-        if(NOT FFTW3F_INCLUDE_DIR OR NOT FFTW3F_LIBRARY)
-            message(FATAL_ERROR "FFTW single-precision library not found. Install fftw3/fftw or set FFTW_ROOT.")
+    message(STATUS "Fourier transforms: PocketFFT")
+    enable_language(CXX)
+    find_package(Threads REQUIRED)
+    foreach(target unidec unideclib)
+        # Visual Studio projects ignore the C++17 setting of a target that links as C.
+        set_property(TARGET ${target} PROPERTY LINKER_LANGUAGE CXX)
+        target_sources(${target} PRIVATE pocketfft/udfft.cpp)
+        target_compile_features(${target} PRIVATE cxx_std_17)
+        target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/pocketfft")
+        target_link_libraries(${target} PUBLIC Threads::Threads)
+        if(MSVC)
+            # Link the C++ runtime statically, because an older msvcp140.dll next to the
+            # program crashes in std::mutex. The C runtime stays shared with HDF5.
+            set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
+            target_link_options(${target} PRIVATE /NODEFAULTLIB:libucrt.lib /DEFAULTLIB:ucrt.lib)
         endif()
-        target_include_directories(unidec PRIVATE "${FFTW3F_INCLUDE_DIR}")
-        target_include_directories(unideclib PRIVATE "${FFTW3F_INCLUDE_DIR}")
-        target_link_libraries(unidec PUBLIC "${FFTW3F_LIBRARY}")
-        target_link_libraries(unideclib PUBLIC "${FFTW3F_LIBRARY}")
-    endif()
-
-    find_library(FFTW3F_THREADS_LIBRARY NAMES fftw3f_threads HINTS "${FFTW_ROOT}" ENV FFTW_ROOT PATH_SUFFIXES lib lib64)
-    if (FFTW3F_THREADS_LIBRARY)
-        target_compile_definitions(unidec PRIVATE UNIDEC_USE_FFTW_THREADS)
-        target_link_libraries(unidec PUBLIC ${FFTW3F_THREADS_LIBRARY})
-    endif()
+    endforeach()
 endif()
-
+# MKL and PocketFFT plan single-threaded transforms unless they are told otherwise.
+target_compile_definitions(unidec PRIVATE UNIDEC_USE_FFTW_THREADS)
 
 option(UNIDEC_ENABLE_OPENMP "Build UniDec with OpenMP parallelism" ON)
 option(UNIDEC_PROFILE_UNICHROM "Emit UniChrom wall-time phase timings" OFF)
@@ -223,10 +239,11 @@ target_compile_options(unideclib PRIVATE
 )
 
 # Keep the arithmetic feeding the iterative deconvolution consistent across compilers.
+# udstruct.c converts the peak width. One rounding difference there grows over the iterations.
 if(WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "IntelLLVM")
-    set_property(SOURCE udcore.c udmain.c APPEND PROPERTY COMPILE_OPTIONS /fp:precise)
+    set_property(SOURCE udcore.c udmain.c udstruct.c APPEND PROPERTY COMPILE_OPTIONS /fp:precise)
 elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-    set_property(SOURCE udcore.c udmain.c udtools.c APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+    set_property(SOURCE udcore.c udmain.c udstruct.c udtools.c APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 endif()
 
 # Install the executable

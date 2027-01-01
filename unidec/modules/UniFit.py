@@ -1,3 +1,6 @@
+# Python 3.15 and later load networkx only when a graph is drawn. Older versions ignore this list.
+__lazy_modules__ = ["networkx"]
+
 import numpy as np
 import matplotlib.pyplot as plt
 import os
@@ -6,13 +9,11 @@ import scipy.optimize as opt
 import matplotlib as mpl
 from scipy.stats import f
 import networkx as nx
-import re
 import warnings
 from copy import deepcopy
 import sys
 import time
 import scipy.special as special
-import multiprocessing
 
 __author__ = 'Michael.Marty'
 
@@ -173,10 +174,8 @@ def GetFree(pO, ptot, ltot, ureact, prottab, ligtab, paths, kds, nfactors):
 def MakeGrid(pfree, lfree, ureact, prottab, ligtab, paths, kds, nfactors):
     intgrid = np.zeros_like(prottab)
     intgrid[1, 0] = pfree
-    try:
+    if intgrid.shape[1] > 1:
         intgrid[0, 1] = lfree
-    except:
-        pass
 
     h = 1
     for i in range(0, len(ureact)):
@@ -209,7 +208,6 @@ def draw_graph_structure(graph1, graph2, kdmap, ax=None):
     G = nx.Graph()
     G2 = nx.Graph()
     p = {}
-    r = re.compile("([a-zA-Z]+)([0-9]+)")
     # add nodes
     for node in nodes:
         if "*" in node:
@@ -255,7 +253,6 @@ def draw_graph_structure(graph1, graph2, kdmap, ax=None):
     # draw graph
     if ax is None:
         plt.figure(figsize=(10, 10))
-    pos = nx.shell_layout(G)
     nx.draw_networkx_nodes(G, p, node_size=1500, ax=ax)
     nx.draw_networkx_edges(G, p, width=15, ax=ax)
     nx.draw_networkx_edges(G2, p, width=10, edge_color="b", ax=ax)
@@ -265,9 +262,6 @@ def draw_graph_structure(graph1, graph2, kdmap, ax=None):
     # show graph
     if ax is None:
         plt.show()
-    else:
-        pass
-        # ax.show()
 
 
 def draw_graph(graph1, graph2, kds, errors, kdmap, header, ax=None, ulabel=""):
@@ -278,7 +272,6 @@ def draw_graph(graph1, graph2, kds, errors, kdmap, header, ax=None, ulabel=""):
     G = nx.Graph()
     G2 = nx.Graph()
     p = {}
-    r = re.compile("([a-zA-Z]+)([0-9]+)")
     # add nodes
     for node in nodes:
         if "*" in node:
@@ -321,15 +314,13 @@ def draw_graph(graph1, graph2, kds, errors, kdmap, header, ax=None, ulabel=""):
         else:
             stringfin = string1
 
-        if stringfin != "":
-            stringfin += " " + ulabel
+        stringfin += " " + ulabel
         e.update({(edge[0], edge[1]): stringfin})
 
     for edge in graph2:
         G2.add_edge(edge[0], edge[1])
     bbox = dict(boxstyle='round', ec=(1.0, 1.0, 1.0), fc=(0.0, 0.0, 0.0), )
     # draw graph
-    pos = nx.shell_layout(G)
     nx.draw_networkx_nodes(G, p, node_size=1500, ax=ax)
     nx.draw_networkx_edges(G, p, width=15, ax=ax)
     nx.draw_networkx_edges(G2, p, width=10, edge_color="b", ax=ax)
@@ -362,17 +353,16 @@ def MinFreeError(kds, data, weights, kdargs):
 
 
 def GetDegenKD(kds, kdargs):
-    if len(kdargs.degen > 0):
+    if len(kdargs.degen):
+        free_concentrations = [
+            MinFree(kdargs.pconc[i], kdargs.lconc[i], kdargs.ureact, kdargs.nprottab, kdargs.nligtab, kdargs.paths,
+                    kds, kdargs.pfrees[i], kdargs.lfrees[i], kdargs.nfactors)
+            for i in range(len(kdargs.lconc))
+        ]
         dktot = []
-        for i in range(0, len(kdargs.lconc)):
-            out = [
-                MinFree(kdargs.pconc[i], kdargs.lconc[i], kdargs.ureact, kdargs.nprottab, kdargs.nligtab, kdargs.paths,
-                        kds, kdargs.pfrees[i], kdargs.lfrees[i], kdargs.nfactors) for i in range(0, len(kdargs.lconc))]
-            out = np.array(out)
-            pfrees = out[:, 0]
-            lfrees = out[:, 1]
+        for pfree, lfree in free_concentrations:
             degenkd = []
-            grid = MakeGrid(pfrees[i], lfrees[i], kdargs.ureact, kdargs.nprottab, kdargs.nligtab, kdargs.paths, kds,
+            grid = MakeGrid(pfree, lfree, kdargs.ureact, kdargs.nprottab, kdargs.nligtab, kdargs.paths, kds,
                             kdargs.nfactors)[0]
             for react in kdargs.degen[:, 1]:
                 if grid[react[2, 0], react[2, 1]] != 0:
@@ -401,20 +391,6 @@ def Minimize(data, kdargs, **kwargs):
 
 def BootMin(data, kdargs, weights):
     return np.concatenate(Minimize(data, kdargs, weights=weights))
-
-
-def BootMinWorker(queue, results_queue):
-    while True:
-        try:
-            out = queue.get(False)
-        except Exception as e:
-            break
-        data = out[0]
-        kdargs = out[1]
-        weights = out[2]
-        results = np.concatenate(Minimize(data, kdargs, weights=weights))
-        results_queue.put(results)
-    return
 
 
 def make_graph_agg(reactions):
@@ -484,14 +460,13 @@ class KDmodel:
             nodelist = np.transpose([nprot, self.nlig]).astype(int)
         self.kdargs.nodelist = np.array(nodelist)
 
-        # Getting in the experimenatl data
-        self.data = np.array(data)
+        # Normalize each experimental column to a sum of 1 when it has signal.
+        self.data = np.array(data, dtype=float)
         self.kdargs.pconc = np.array(pconc)
         self.kdargs.lconc = np.array(lconc)
         self.kdargs.weights = np.ones_like(self.data)
-        # Normalize each line to a sum of 1
-        for i in range(0, len(self.data[0])):
-            self.data[:, i] = self.data[:, i] / np.sum(self.data[:, i])
+        for i in range(self.data.shape[1]):
+            self.data[:, i] = safedivide(self.data[:, i], np.sum(self.data[:, i]))
 
         # initial guess for pfree and lfree
         self.kdargs.pfrees = pconc
@@ -540,11 +515,6 @@ class KDmodel:
 
         if self.ligaggmode:
             print("Ligand Aggregation Mode")
-            if "preview" in kwargs:
-                preview = kwargs["preview"]
-                if preview:
-                    self.SetupModelAgg(**kwargs)
-                    sys.exit()
             self.plotflag = 1
             self.RunKDFit(**kwargs)
 
@@ -616,30 +586,18 @@ class KDmodel:
         # Setup Model
         if self.ligaggmode:
             self.SetupModelAgg(**kwargs)
-            # Initial guess for KD
-            self.kdargs.kds = np.array([np.mean(self.kdargs.lconc) for i in range(0, self.numkd)])
-            if self.hill:
-                self.kdargs.kds[0] = 1
         else:
             self.SetupModel(**kwargs)
-            # Initial guess for KD
-            self.kdargs.kds = np.array([np.mean(self.kdargs.lconc) for i in range(0, self.numkd)])
 
-        if np.mean(self.kdargs.lconc) == 0:
-            self.kdargs.kds = np.array([np.mean(self.kdargs.pconc)/2. for i in range(0, self.numkd)])
-        #print(self.kdargs.kds)
-
-        if np.any(self.kdargs.kds == 0):
-            print("Error in guessing KDs", self.kdargs.kds)
-            self.kdargs.kds = np.array([np.mean(self.kdargs.pconc) for i in range(0, self.numkd)])
-            if np.any(self.kdargs.kds == 0):
-                print("Error in guessing KDs again", self.kdargs.kds)
-                self.kdargs.kds = np.array([1 for i in range(0, self.numkd)])
+        guess = np.mean(self.kdargs.lconc) or np.mean(self.kdargs.pconc) / 2. or 1.
+        self.kdargs.kds = np.full(self.numkd, guess)
+        if self.hill:
+            self.kdargs.kds[0] = 1.
 
         if "model" in kwargs:
             if kwargs["model"] == 1:
                 self.stddevs = None  # np.zeros_like(np.concatenate(self.fit))
-                self.fit = np.array([self.kdargs.kds, GetDegenKD(self.kdargs.kds, self.kdargs)])
+                self.fit = [self.kdargs.kds, GetDegenKD(self.kdargs.kds, self.kdargs)]
                 self.MakeFitGrid()
                 self.GraphPlot(ax=self.plot2)
 
@@ -647,12 +605,8 @@ class KDmodel:
                 ax = plt.subplot(121)
                 self.PlotTrace(topax=ax)
 
-                self.fit = np.array([self.kdargs.kds, GetDegenKD(self.kdargs.kds, self.kdargs)])
-                self.MakeFitGrid()
                 ax = plt.subplot(122)
                 self.PlotTrace(topax=ax)
-                mng = plt.get_current_fig_manager()
-                mng.window.state('zoomed')
                 plt.show()
                 exit()
 
@@ -762,7 +716,7 @@ class KDmodel:
         self.ModPaths()
         self.kdmap, self.kdargs.paths = fixlists(self.kdmap, self.kdargs.paths)
         self.numkd = len(np.unique(np.concatenate(self.kdargs.paths)))
-        if len(self.kdargs.degen > 0):
+        if len(self.kdargs.degen):
             self.reactions = np.concatenate([self.kdargs.ureact, self.kdargs.degen[:, 1]])
             self.kdmap = np.concatenate(
                 [np.array(self.kdmap), np.arange(self.numkd, self.numkd + len(self.kdargs.degen[:, 1]))])
@@ -920,7 +874,7 @@ class KDmodel:
         logmean = np.mean(logarr, axis=0)
         logstd = np.std(logarr, axis=0)
         logdiff = np.abs(logarr - logmean)
-        logbool = logdiff < 2.5 * logstd
+        logbool = logdiff <= 2.5 * logstd
         normbool = np.all(np.transpose(logbool), axis=0)
         removed = self.randfit[np.logical_not(normbool)]
         if len(removed) > 0:
@@ -935,7 +889,7 @@ class KDmodel:
     def Bootstrap(self, std, numpts):
         # Makes an array of random mask arrays that weight the error calculation. Sampling by replacement
         hists = [np.reshape(np.histogram(
-            np.array(np.random.random_integers(0, len(np.ravel(self.data)) - 1, size=len(np.ravel(self.data)))),
+            np.random.randint(0, self.data.size, size=self.data.size),
             bins=list(range(0, len(np.ravel(self.data)) + 1)))[0], np.shape(self.data)) for i in range(0, numpts)]
         print("Bootstrapping number of tests: ", numpts)
         startt = time.perf_counter()
@@ -1089,7 +1043,7 @@ class KDmodel:
         self.ModPathsAgg()
         self.kdmap, self.kdargs.paths = fixlists(self.kdmap, self.kdargs.paths)
         self.numkd = len(np.unique(np.concatenate(self.kdargs.paths)))
-        if len(self.kdargs.degen > 0):
+        if len(self.kdargs.degen):
             self.reactions = np.concatenate([self.kdargs.ureact, self.kdargs.degen[:, 1]])
             self.kdmap = np.concatenate(
                 [np.array(self.kdmap), np.arange(self.numkd, self.numkd + len(self.kdargs.degen[:, 1]))])
@@ -1132,15 +1086,12 @@ class KDmodel:
                         self.kdargs.paths[i][j] = onepath
         # All protein binding reactions have the same KD
         if self.protflag == 2:
-            for i in range(0, len(self.kdargs.paths)):
-                if (len(self.kdargs.paths[i]) == 1 and np.all(
-                        self.kdargs.ureact[self.kdargs.paths[i][0], 1] == [0, 0, 1])):
-                    onepath = self.kdargs.paths[i][0]
+            aggregation = np.flatnonzero(np.all(self.kdargs.ureact[:, 1] == [0, 0, 1], axis=1))
             for i in range(0, len(self.kdargs.paths)):
                 for j in range(0, len(self.kdargs.paths[i])):
                     if np.all(self.kdargs.ureact[self.kdargs.paths[i][j], 1] == [0, 0, 1]):
-                        self.kdmap[self.kdargs.paths[i][j]] = onepath
-                        self.kdargs.paths[i][j] = onepath
+                        self.kdmap[self.kdargs.paths[i][j]] = aggregation[0]
+                        self.kdargs.paths[i][j] = aggregation[0]
         # For a given ligand number, all protein binding reactions have the same KD
         if self.protflag == 1:
             ulig = []
@@ -1213,70 +1164,3 @@ class KDmodel:
                         onepath = ufirst[ulig.index(testlig)]
                         self.kdmap[self.kdargs.paths[i][j]] = onepath
                         self.kdargs.paths[i][j] = onepath
-
-
-if __name__ == "__main__":
-    multiprocessing.freeze_support()
-    switch = 3
-    if switch == 0:
-        path = "C:\\cprog\\Tim\\raw"
-        file_name = "man7.inp"
-        os.chdir(path)
-        data = np.loadtxt(file_name)
-        data = np.transpose(data)
-        pconc = data[0]
-        lconc = data[1]
-        data = data[2:]
-        header = file_name.split(".")[0]
-        nprot = 1
-        nlig = 4
-        maxsites = 4
-        nodelist = [[1, j] for j in range(0, nlig + 1)]
-    elif switch == 1:
-        path = "C:\\cprog\\UniFit"
-        file_name = "trimersim.txt"
-        os.chdir(path)
-        data = np.loadtxt(file_name)
-        data = np.transpose(data)
-        pconc = data[0]
-        lconc = data[1]
-        data = data[2:6]
-        header = file_name.split(".")[0]
-        nprot = 1
-        nlig = 3
-        maxsites = 3
-        nodelist = [[1, j] for j in range(0, nlig + 1)]
-    elif switch == 2:
-        path = "C:\\cprog\\UniFit"
-        file_name = "dimersim.txt"
-        os.chdir(path)
-        data = np.loadtxt(file_name)
-        data = np.transpose(data)
-        pconc = data[0]
-        lconc = data[1]
-        data = data[2:5]
-        header = file_name.split(".")[0]
-        nprot = 1
-        nlig = 2
-        maxsites = 2
-        nodelist = [[1, j] for j in range(0, nlig + 1)]
-    else:
-        path = "C:\\cprog\\PaperData\\Ben_1D_2D"
-        path = "Z:\\mtmarty\\Archive\\PostDoc\\LargeBackup\\Archive-Done\\PaperData\\Ben_1D_2D"
-        file_name = "PeptideBinding1D.txt"
-        os.chdir(path)
-        data = np.loadtxt(file_name)
-        dims = data.shape
-        pconc = [5. for i in range(0, dims[1])]
-        lconc = [4., 8., 16., 32., 64., 128.]
-        header = file_name.split(".")[0]
-        nprot = 2
-        nlig = 2
-        maxsites = 1
-        nodelist = [[1, 0], [1, 1], [2, 0], [2, 1], [2, 2]]
-
-    # KDmodel(None, None, None, None, None, 3, 3, preview=True, prot="free", lig="free")
-
-    fit = KDmodel(data, pconc, lconc, nodelist, header, nprot, nlig, bootnum=0, maxsites=maxsites, prot="free",
-                  lig="parallel")
-    # fit.RunBootstrap()

@@ -91,9 +91,7 @@ static int read_processed_UC(const Config config, UCRaggedData *data)
         if (config.UCtype == 1) {
             char group[1024];
             snprintf(group, sizeof(group), "/ms_dataset/%d", scan);
-            const float legacy_time = float_attr(config.file_id, group, "timemid", NAN);
-            data->chrom_axis[scan] = float_attr(
-                config.file_id, group, "retention_time", legacy_time);
+            data->chrom_axis[scan] = float_attr(config.file_id, group, "retention_time", NAN);
             if (!isfinite(data->chrom_axis[scan]) ||
                 (scan > 0 && data->chrom_axis[scan] <= data->chrom_axis[scan - 1])) {
                 fprintf(stderr, "UniChrom retention times must be finite and strictly increasing (spectrum %d)\n",
@@ -238,7 +236,7 @@ static int build_direct_operator_UC(const UCRaggedData *data,
     memset(op, 0, sizeof(*op));
     op->length = data->point_count;
     const float mz_width = fabsf(config.mzsig);
-    const double padding_value = config.UCtype == 1 ? 0 : ceil(3.0 * config.dtsig);
+    const double padding_value = config.UCtype == 1 ? 0 : ceil(3.0 * config.chromsig);
     if (padding_value > (INT_MAX - data->scan_count) / 2.0) { return 0; }
     const int padding = (int)padding_value;
     const int padded_count = data->scan_count + 2 * padding;
@@ -258,14 +256,14 @@ static int build_direct_operator_UC(const UCRaggedData *data,
             for (int source = 0; source < data->scan_count; source++) {
                 float weight = mzpeakshape(data->chrom_axis[source],
                                            data->chrom_axis[target],
-                                           config.dtsig, config.psfun);
+                                           config.chromsig, config.psfun);
                 if (!zero_padding && data->scan_count > 1) {
                     weight += mzpeakshape(2 * left_edge - data->chrom_axis[source],
                                           data->chrom_axis[target],
-                                          config.dtsig, config.psfun);
+                                          config.chromsig, config.psfun);
                     weight += mzpeakshape(2 * right_edge - data->chrom_axis[source],
                                           data->chrom_axis[target],
-                                          config.dtsig, config.psfun);
+                                          config.chromsig, config.psfun);
                 }
                 time_weights[index2D(data->scan_count, target, source)] = weight;
             }
@@ -280,7 +278,7 @@ static int build_direct_operator_UC(const UCRaggedData *data,
                 int delta = target_extended - extended;
                 if (delta < 0) { delta += padded_count; }
                 time_weights[index2D(data->scan_count, target, source)] +=
-                    periodic_scan_peak_UC(padded_count, delta, config.dtsig, config.psfun);
+                    periodic_scan_peak_UC(padded_count, delta, config.chromsig, config.psfun);
             }
         }
     }
@@ -383,6 +381,19 @@ static void forward_UC(const UCDirectOperator *op, const float *input, float *ou
     }
 }
 
+static void project_charges_UC(float *projection, const float *cube,
+                               const int point_count, const int charge_count)
+{
+    #pragma omp parallel for schedule(static) if(point_count >= UC_DIRECT_OMP_MIN_LENGTH)
+    for (int point = 0; point < point_count; point++) {
+        const float *row = cube + (size_t)point * charge_count;
+        float value = 0;
+        for (int charge = 0; charge < charge_count; charge++) {
+            value += row[charge];
+        }
+        projection[point] = value;
+    }
+}
 
 static void adjoint_UC(const UCDirectOperator *op, const float *input, float *output)
 {
@@ -420,15 +431,20 @@ static void scale_sum_UC(float *sum, const int sum_length,
 
 static int write_outputs_UC(const Config config, const UCRaggedData *data,
                             const UCDirectOperator *op, const float *cube,
-                            const char *allowed)
+                            const char *allowed, const float data_max, const float fit_max)
 {
     const int charge_count = config.numz;
     const int cube_length = data->point_count * charge_count;
+    int result = 1;
+    float *mz_axis = NULL, *mz_grid = NULL, *mz_sum = NULL;
+    float *mass_axis = NULL, *mass_grid = NULL, *mass_sum = NULL;
+    float *merged_cube = NULL, *merged_charge = NULL;
     float *output = malloc((size_t)cube_length * sizeof(float));
     float *plane = calloc((size_t)data->point_count, sizeof(float));
     float *convolved = calloc((size_t)data->point_count, sizeof(float));
     if (output == NULL || plane == NULL || convolved == NULL) {
-        free(output); free(plane); free(convolved); return 0;
+        fprintf(stderr, "Unable to allocate nonlinear UniChrom output workspace\n");
+        goto cleanup;
     }
     memcpy(output, cube, (size_t)cube_length * sizeof(float));
     if (config.rawflag == 0 || config.rawflag == 2) {
@@ -444,11 +460,14 @@ static int write_outputs_UC(const Config config, const UCRaggedData *data,
         }
         clear_cube_UC(output, allowed, cube_length);
     }
-    if (config.datanorm == 1) {
-        const float maximum = Max(output, cube_length);
-        const float data_max = Max(data->observed, data->point_count);
-        if (maximum > 0 && data_max > 0) { Normalize(cube_length, output, maximum / data_max); }
+    for (int scan = 0; scan < data->scan_count; scan++) {
+        const int first = data->scan_offsets[scan];
+        const int count = data->scan_offsets[scan + 1] - first;
+        if (count > 0 && IsAllZero(data->observed + first, count)) {
+            memset(output + (size_t)first * charge_count, 0, (size_t)count * charge_count * sizeof(float));
+        }
     }
+    normalize_output_UniChrom(output, cube_length, data_max, fit_max, config.datanorm);
     ApplyCutoff(output, 0, cube_length);
 
     float mz_min = INFINITY;
@@ -462,25 +481,26 @@ static int write_outputs_UC(const Config config, const UCRaggedData *data,
         if (data->mz[first + count - 1] > mz_max) { mz_max = data->mz[first + count - 1]; }
         if (count > 1) {
             const float step = (data->mz[first + count - 1] - data->mz[first]) /
-                               (float)count;
+                               (float)(count - 1);
             if (step > 0 && step < mz_step) { mz_step = step; }
         }
     }
     if (!isfinite(mz_step)) { mz_step = mz_max > mz_min ? mz_max - mz_min : 1; }
-    const double mz_bins = ((double)mz_max - mz_min) / mz_step;
-    if (!isfinite(mz_bins) || mz_bins > INT_MAX - 1 ||
-        (int64_t)data->scan_count * (1 + (int)mz_bins) > INT_MAX) {
+    /* Match the linear merger's rounding at the last m/z point. */
+    const double mz_bins = nextafterf((mz_max - mz_min) / mz_step, INFINITY);
+    if (!(mz_bins >= 0 && mz_bins < INT_MAX) ||
+        (int64_t)data->scan_count * (1 + (int)mz_bins) > INT_MAX ||
+        (int64_t)charge_count * (1 + (int)mz_bins) > INT_MAX) {
         fprintf(stderr, "Nonlinear UniChrom merged m/z grid is too large\n");
-        free(output); free(plane); free(convolved);
-        return 0;
+        goto cleanup;
     }
     const int mz_count = 1 + (int)mz_bins;
-    float *mz_axis = calloc((size_t)mz_count, sizeof(float));
-    float *mz_grid = calloc((size_t)data->scan_count * mz_count, sizeof(float));
-    float *mz_sum = calloc((size_t)mz_count, sizeof(float));
+    mz_axis = calloc((size_t)mz_count, sizeof(float));
+    mz_grid = calloc((size_t)data->scan_count * mz_count, sizeof(float));
+    mz_sum = calloc((size_t)mz_count, sizeof(float));
     if (mz_axis == NULL || mz_grid == NULL || mz_sum == NULL) {
-        free(output); free(plane); free(convolved);
-        free(mz_axis); free(mz_grid); free(mz_sum); return 0;
+        fprintf(stderr, "Unable to allocate nonlinear UniChrom m/z outputs\n");
+        goto cleanup;
     }
     for (int i = 0; i < mz_count; i++) { mz_axis[i] = mz_min + i * mz_step; }
 
@@ -507,45 +527,31 @@ static int write_outputs_UC(const Config config, const UCRaggedData *data,
         mass_max = ceilf(mass_max / config.massbins) * config.massbins;
     }
     const double mass_bins = ((double)mass_max - mass_min) / config.massbins;
-    if (!isfinite(mass_bins) || mass_bins < 0 || mass_bins > INT_MAX - 1 ||
+    // Per-scan mass_data stores two floats per mass bin.
+    if (!(mass_bins >= 0 && mass_bins < INT_MAX / 2) ||
         (int64_t)data->scan_count * (1 + (int)mass_bins) > INT_MAX) {
         fprintf(stderr, "Nonlinear UniChrom merged mass grid is too large\n");
-        free(output); free(plane); free(convolved);
-        free(mz_axis); free(mz_grid); free(mz_sum);
-        return 0;
+        goto cleanup;
     }
     const int mass_count = 1 + (int)mass_bins;
-    float *mass_axis = calloc((size_t)mass_count, sizeof(float));
-    float *mass_grid = calloc((size_t)data->scan_count * mass_count, sizeof(float));
-    float *mass_sum = calloc((size_t)mass_count, sizeof(float));
-    float *merged_cube = calloc((size_t)mz_count * charge_count, sizeof(float));
-    float *merged_charge = calloc((size_t)mz_count, sizeof(float));
+    mass_axis = calloc((size_t)mass_count, sizeof(float));
+    mass_grid = calloc((size_t)data->scan_count * mass_count, sizeof(float));
+    mass_sum = calloc((size_t)mass_count, sizeof(float));
+    merged_cube = calloc((size_t)mz_count * charge_count, sizeof(float));
+    merged_charge = calloc((size_t)mz_count, sizeof(float));
     if (mass_axis == NULL || mass_grid == NULL || mass_sum == NULL ||
         merged_cube == NULL || merged_charge == NULL) {
-        free(output); free(plane); free(convolved);
-        free(mz_axis); free(mz_grid); free(mz_sum);
-        free(mass_axis); free(mass_grid); free(mass_sum);
-        free(merged_cube); free(merged_charge);
-        return 0;
+        fprintf(stderr, "Unable to allocate nonlinear UniChrom mass outputs\n");
+        goto cleanup;
     }
     for (int i = 0; i < mass_count; i++) { mass_axis[i] = mass_min + i * config.massbins; }
 
     for (int scan = 0; scan < data->scan_count; scan++) {
         const int first = data->scan_offsets[scan];
         const int point_count = data->scan_offsets[scan + 1] - first;
+        if (point_count == 0) { continue; }
         float *mass_values = mass_grid + (size_t)scan * mass_count;
         float *mz_values = mz_grid + (size_t)scan * mz_count;
-        if (point_count == 0) {
-            char group[1024], path[1024];
-            snprintf(group, sizeof(group), "/ms_dataset/%d", scan);
-            snprintf(path, sizeof(path), "/ms_dataset/%d/mass_data", scan);
-            mh5writefile2d(config.file_id, path, mass_count, mass_axis, mass_values);
-            write_attr_int(config.file_id, group, "length_mz", 0);
-            write_attr_int(config.file_id, group, "length_mass", mass_count);
-            write_attr_float(config.file_id, group, "mzsig", config.mzsig);
-            write_attr_float(config.file_id, group, "dtsig", config.dtsig);
-            continue;
-        }
         memset(merged_cube, 0, (size_t)mz_count * charge_count * sizeof(float));
         for (int zi = 0; zi < charge_count; zi++) {
             for (int local = 0; local < point_count; local++) {
@@ -561,19 +567,26 @@ static int write_outputs_UC(const Config config, const UCRaggedData *data,
                 merged_cube[(size_t)mz * charge_count + zi] = value;
             }
         }
-        transform_mass_grid_UniChrom(config, merged_cube, mz_axis, 1, mz_count,
-                                     charge_count, mass_min, mass_max, mass_axis,
-                                     mass_count, mass_values);
+        result = transform_mass_grid_UniChrom(config, merged_cube, mz_axis, 1, mz_count,
+                                              charge_count, mass_min, mass_max, mass_axis,
+                                              mass_count, mass_values);
+        if (result != 0) { goto cleanup; }
+    }
+    result = doubledec_UniChrom(&config, mass_grid, data->scan_count, mass_axis, mass_count);
+    if (result != 0) { goto cleanup; }
+    for (int scan = 0; scan < data->scan_count; scan++) {
+        const int point_count = data->scan_offsets[scan + 1] - data->scan_offsets[scan];
         char group[1024], path[1024];
         snprintf(group, sizeof(group), "/ms_dataset/%d", scan);
         snprintf(path, sizeof(path), "/ms_dataset/%d/mass_data", scan);
-        mh5writefile2d(config.file_id, path, mass_count, mass_axis, mass_values);
-        write_attr_int(config.file_id, group, "length_mz", point_count);
-        write_attr_int(config.file_id, group, "length_mass", mass_count);
-        write_attr_float(config.file_id, group, "mzsig", config.mzsig);
-        write_attr_float(config.file_id, group, "dtsig", config.dtsig);
-    }
-    for (int scan = 0; scan < data->scan_count; scan++) {
+        if (!mh5writefile2d(config.file_id, path, mass_count, mass_axis, mass_grid + (size_t)scan * mass_count) ||
+            ! write_attr_int(config.file_id, group, "length_mz", point_count) ||
+            ! write_attr_int(config.file_id, group, "length_mass", mass_count) ||
+            ! write_attr_float(config.file_id, group, "mzsig", config.mzsig) ||
+            ! write_attr_float(config.file_id, group, "chromsig", config.chromsig)) {
+            result = 1;
+            goto cleanup;
+        }
         for (int mz = 0; mz < mz_count; mz++) {
             mz_sum[mz] += mz_grid[(size_t)scan * mz_count + mz];
         }
@@ -585,20 +598,26 @@ static int write_outputs_UC(const Config config, const UCRaggedData *data,
                  data->scan_count * mz_count, config.datanorm);
     scale_sum_UC(mass_sum, mass_count, mass_grid,
                  data->scan_count * mass_count, config.datanorm);
-    mh5writefile1d(config.file_id, "/ms_dataset/mz_grid",
-                   data->scan_count * mz_count, mz_grid);
-    mh5writefile1d(config.file_id, "/ms_dataset/mz_axis", mz_count, mz_axis);
-    mh5writefile1d(config.file_id, "/ms_dataset/mz_sum", mz_count, mz_sum);
-    mh5writefile1d(config.file_id, "/ms_dataset/mass_grid",
-                   data->scan_count * mass_count, mass_grid);
-    mh5writefile1d(config.file_id, "/ms_dataset/mass_axis", mass_count, mass_axis);
-    mh5writefile1d(config.file_id, "/ms_dataset/mass_sum", mass_count, mass_sum);
-    set_got_grids(config.file_id);
+    if (!mh5writefile1d(config.file_id, "/ms_dataset/mz_grid", data->scan_count * mz_count, mz_grid) ||
+        ! mh5writefile1d(config.file_id, "/ms_dataset/mz_axis", mz_count, mz_axis) ||
+        ! mh5writefile1d(config.file_id, "/ms_dataset/mz_sum", mz_count, mz_sum) ||
+        ! mh5writefile1d(config.file_id, "/ms_dataset/mass_grid", data->scan_count * mass_count, mass_grid) ||
+        ! mh5writefile1d(config.file_id, "/ms_dataset/mass_axis", mass_count, mass_axis) ||
+        ! mh5writefile1d(config.file_id, "/ms_dataset/mass_sum", mass_count, mass_sum)) {
+        result = 1;
+        goto cleanup;
+    }
+    if (!set_got_grids(config.file_id)) {
+        result = 1;
+        goto cleanup;
+    }
+    result = 0;
+cleanup:
     free(output); free(plane); free(convolved);
     free(mz_axis); free(mz_grid); free(mz_sum);
     free(mass_axis); free(mass_grid); free(mass_sum);
     free(merged_cube); free(merged_charge);
-    return 1;
+    return result;
 }
 
 
@@ -614,17 +633,17 @@ int run_chromatogram_nonlinear(int argc, char *argv[], Config config)
     if (config.file_id < 0) { return 2; }
     const int zero_padding = int_attr(config.file_id, "/config", "unichromzeropad", 0);
     const int scan_count = int_attr(config.file_id, "/ms_dataset", "num", 0);
-    if (scan_count < 1 || config.numz < 1 || config.massbins <= 0 ||
+    if (scan_count < 1 || config.numz < 1 || !(config.massbins > 0) || !isfinite(config.massbins) ||
         (int64_t)scan_count * scan_count > INT_MAX ||
-        !(config.dtsig > 0) || !isfinite(config.dtsig)) {
-        fprintf(stderr, "Invalid nonlinear UniChrom dimensions, dtsig, or mass bin size\n");
+        !(config.chromsig > 0) || !isfinite(config.chromsig)) {
+        fprintf(stderr, "Invalid nonlinear UniChrom dimensions, chromsig, or mass bin size\n");
         goto cleanup;
     }
     printf("UniChrom: processing %d nonlinear spectra\n", scan_count);
     for (int scan = 0; scan < scan_count; scan++) {
-        config.metamode = scan;
+        config.active_index = scan;
         config.silent = 1;
-        process_data(argc, argv, config);
+        if (!process_data(argc, argv, config)) { goto cleanup; }
     }
     if (!read_processed_UC(config, &data) ||
         !build_direct_operator_UC(&data, config, zero_padding, &op)) {
@@ -650,13 +669,14 @@ int run_chromatogram_nonlinear(int argc, char *argv[], Config config)
     char *allowed = calloc((size_t)cube_length, sizeof(char));
     IntraDecon *unidec_blurs = (config.zsig != 0 || config.msig != 0) ?
         calloc((size_t)scan_count, sizeof(IntraDecon)) : NULL;
-    int *nztab = config.suppression_harmonic > 0 ?
+    const int need_charges = config.suppression_harmonic > 0 || config.orbimode == 1;
+    int *nztab = need_charges ?
         malloc((size_t)config.numz * sizeof(int)) : NULL;
     if (blur == NULL || scratch == NULL || oldblur == NULL || projection == NULL ||
         response == NULL || ratio == NULL || correction == NULL || allowed == NULL ||
         (config.psig >= 1 && smoothing_sums == NULL) ||
         ((config.zsig != 0 || config.msig != 0) && unidec_blurs == NULL) ||
-        (config.suppression_harmonic > 0 && nztab == NULL)) {
+        (need_charges && nztab == NULL)) {
         fprintf(stderr, "Unable to allocate nonlinear UniChrom iteration arrays\n");
         goto cleanup_iteration;
     }
@@ -734,14 +754,7 @@ int run_chromatogram_nonlinear(int argc, char *argv[], Config config)
             float *swap = blur; blur = scratch; scratch = swap;
         }
         clear_cube_UC(blur, allowed, cube_length);
-        #pragma omp parallel for schedule(static) if(data.point_count >= UC_DIRECT_OMP_MIN_LENGTH)
-        for (int point = 0; point < data.point_count; point++) {
-            float value = 0;
-            for (int zi = 0; zi < config.numz; zi++) {
-                value += blur[(size_t)point * config.numz + zi];
-            }
-            projection[point] = value;
-        }
+        project_charges_UC(projection, blur, data.point_count, config.numz);
         forward_UC(&op, projection, response);
         #pragma omp parallel for schedule(static) if(data.point_count >= UC_DIRECT_OMP_MIN_LENGTH)
         for (int point = 0; point < data.point_count; point++) {
@@ -778,7 +791,16 @@ int run_chromatogram_nonlinear(int argc, char *argv[], Config config)
         }
     }
     printf(" done (metric %.6g)\n", convergence);
-    if (write_outputs_UC(config, &data, &op, blur, allowed)) { result = 0; }
+    float fit_max = 0;
+    if (fit_rescale_enabled_UniChrom(&config)) {
+        project_charges_UC(projection, blur, data.point_count, config.numz);
+        forward_UC(&op, projection, response);
+        fit_max = Max(response, data.point_count);
+    }
+    if (config.orbimode == 1) {
+        charge_scaling(blur, nztab, data.point_count, config.numz);
+    }
+    result = write_outputs_UC(config, &data, &op, blur, allowed, data_max, fit_max);
 cleanup_iteration:
     if (unidec_blurs != NULL) {
         for (int scan = 0; scan < scan_count; scan++) { FreeIntraDecon(unidec_blurs[scan]); }
@@ -791,7 +813,7 @@ cleanup_iteration:
 cleanup:
     free_direct_operator_UC(&op);
     free_ragged_UC(&data);
-    H5Fclose(config.file_id);
+    if (!mh5closefile(config.file_id) && result == 0) { result = 1; }
     printf("Nonlinear UniChrom finished in %.3f s\n",
            (float)(clock() - start) / CLOCKS_PER_SEC);
     return result;

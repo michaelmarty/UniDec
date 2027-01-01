@@ -1,15 +1,15 @@
 # provides file dialog functions
 # uses "module as a singleton" approach to remember the default directory
 
-import wx, os
+import os
+import re
+from pathlib import PureWindowsPath
+
+import wx
 import wx.lib.agw.multidirdialog as MDD
 import unidec.tools as ud
-from pathlib import Path
 
 # setup a default path
-default_dir = os.path.abspath(os.path.join(os.getcwd(), os.path.pardir, 'data/'))
-if not os.path.exists(default_dir):
-    default_dir = os.getcwd()
 default_dir = ""
 
 
@@ -45,16 +45,10 @@ def open_file_dialog(message="Open File", file_types="*.*", default=None):
 
 # opens a dialog to choose multiple files
 def open_multiple_files_dialog(message="Open Files", file_type="*.*"):
-    default_dir = ""
-
-    dlg = wx.FileDialog(None, message, default_dir, "", file_type, wx.FD_OPEN | wx.FD_MULTIPLE | wx.FD_FILE_MUST_EXIST)
+    dlg = wx.FileDialog(None, message, "", "", file_type, wx.FD_OPEN | wx.FD_MULTIPLE | wx.FD_FILE_MUST_EXIST)
     file_names = None
     if dlg.ShowModal() == wx.ID_OK:
         file_names = dlg.GetPaths()
-        default_dir = dlg.GetDirectory()
-        #if path is not None:
-        #    file_names = [ud.smartdecode(os.path.join(os.path.dirname(path.encode('utf-8')), f.encode('utf-8'))) for f
-        #                  in dlg.GetFilenames()]
         print("Files:", file_names)
     dlg.Destroy()
     return file_names
@@ -82,19 +76,14 @@ def open_multiple_dir_dialog(message, default):
     #dlg = wx.DirDialog(None, message, default, wx.DD_MULTIPLE)
     dirs = None
     if dlg.ShowModal() == wx.ID_OK:
-        dirs = ud.smartdecode(dlg.GetPaths())
-        dirs2 = []
-        for d in dirs:
-            p = Path(d)
-            drive = p.parts[0]
-            if ")" in drive:
-                spot = drive.find(":")
-                drive_letter = drive[spot-1]
-                d=drive_letter+":\\"
-                d2 = os.path.join(*p.parts[1:])
-                d = os.path.join(d, d2)
-            dirs2.append(d)
-        dirs = dirs2
+        dirs = []
+        for path in dlg.GetPaths():
+            path = ud.smartdecode(path)
+            parts = PureWindowsPath(path).parts
+            drive = re.fullmatch(r".*\(([a-zA-Z]):\)", parts[0])
+            if drive:
+                path = str(PureWindowsPath(drive[1] + ":\\", *parts[1:]))
+            dirs.append(path)
     dlg.Destroy()
     return dirs
 

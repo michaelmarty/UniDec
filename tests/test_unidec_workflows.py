@@ -1,6 +1,5 @@
 import os
 import platform
-import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,7 +13,7 @@ from unidec.UniDecIM import UniDecIMApp
 from unidec.modules.unidec_presbase import UniDecPres
 from UniDecImporter.ImporterFactory import VendorReaderUnavailableError
 
-from tests._test_support import copy_unidec_example, find_importer_test_data, has_gui_display, importer_fixture
+from tests._test_support import configure_synthetic_triangle, copy_unidec_example, has_gui_display, importer_fixture, synthetic_triangle
 
 
 WINDOWS_X64 = platform.system() == "Windows" and platform.machine().lower() in {
@@ -67,6 +66,34 @@ class TestUniDecWorkflows(unittest.TestCase):
         self.app.import_config()
         self.app.export_config()
         self.assertEqual(self.app.eng.config.suppression_percent, 0.25)
+
+    def test_unidecnet_checkbox_round_trips_and_deconvolves(self):
+        if not self.app.eng.config.net_available():
+            self.skipTest("netflag 1 weights are not beside the UniDec binary")
+        controls = self.app.view.controls
+        config = self.app.eng.config
+        config.netflag = 1
+        self.app.import_config()
+        self.assertTrue(controls.ctlnetflag.GetValue())
+        controls.ctlnetflag.SetValue(False)
+        self.app.export_config()
+        self.assertEqual(config.netflag, 0)
+
+        spectrum = copy_unidec_example(self.tempdir.name, "ADH.txt")
+        self.app.on_open_file(spectrum.name, str(spectrum.parent), clean=True)
+        settings = copy_unidec_example(self.tempdir.name, "ADH_unidecfiles", "ADH_conf.dat")
+        config.config_import(str(settings))
+        config.linflag = 0
+        self.app.import_config()
+        controls.ctlnetflag.SetValue(True)
+        self.app.on_dataprep_button(0)
+        self.app.on_unidec_button(0)
+        self.app.on_pick_peaks(0)
+        self.assertEqual(config.netflag, 1)
+        self.assertGreater(len(self.app.eng.data.massdat), 0)
+        self.assertTrue(np.isfinite(self.app.eng.data.massdat).all())
+        dominant_peak = max(self.app.eng.pks.peaks, key=lambda peak: peak.height)
+        self.assertAlmostEqual(dominant_peak.mass, 148000, delta=250)
 
     def test_ms_process_deconvolve_pick_and_restore_state(self):
         spectrum = copy_unidec_example(self.tempdir.name, "ADH.txt")
@@ -242,31 +269,17 @@ class TestUniDecIMWorkflows(unittest.TestCase):
         self.assertEqual(config.suppression_startit, 7)
 
     def test_imms_process_deconvolve_and_pick(self):
-        importer_data = find_importer_test_data()
-        if importer_data is None:
-            if os.environ.get("UNIDEC_REQUIRE_IMPORTER_TEST_DATA") == "1":
-                self.fail("UNIDEC_IMPORTER_TEST_DATA does not contain the required importer fixtures")
-            self.skipTest("Set UNIDEC_IMPORTER_TEST_DATA to a UniDecImporter TestData checkout")
-
-        source = importer_data / "IMMS" / "test_watersimms_txt.txt"
-        if not source.is_file():
-            if os.environ.get("UNIDEC_REQUIRE_IMPORTER_TEST_DATA") == "1":
-                self.fail(f"Required UniDecImporter IM-MS fixture is missing: {source}")
-            self.skipTest(f"UniDecImporter IM-MS fixture is missing: {source}")
-        self.assertGreater(source.stat().st_size, 0, "IM fixture is empty")
-
-        spectrum = os.path.join(self.tempdir.name, source.name)
-        shutil.copy2(source, spectrum)
-
-        self.app.on_open_file(os.path.basename(spectrum), os.path.dirname(spectrum), clean=True)
+        spectrum = Path(self.tempdir.name, "triangle_im.txt")
+        triangle = synthetic_triangle()
+        mz, dt = np.meshgrid(triangle[:, 0], np.arange(8, 13), indexing="ij")
+        intensity = triangle[:, 1, None] * [0, .5, 1, .5, 0]
+        np.savetxt(spectrum, np.column_stack((mz.ravel(), dt.ravel(), intensity.ravel())))
+        self.app.on_open_file(spectrum.name, str(spectrum.parent), clean=True)
+        configure_synthetic_triangle(self.app.eng)
         config = self.app.eng.config
-        config.startz = 10
-        config.endz = 18
-        config.mzbins = 4
-        config.beta = 1
-        config.psig = 1
-        config.suppression_topn = 3
-        config.suppression_startit = 3
+        config.__dict__.update(poolflag=0, minmz=476, maxmz=525, mindt=8, maxdt=12,
+                               subbufdt=0, smoothdt=0, dtsig=.2, twaveflag=2, tcal1=8,
+                               tcal2=1, edc=0, gasmass=4.002602, ccslb=60, ccsub=100, ccsbins=1)
         self.app.import_config()
 
         self.app.on_dataprep_button(0)
@@ -277,11 +290,13 @@ class TestUniDecIMWorkflows(unittest.TestCase):
         self.assertGreater(len(self.app.eng.data.massdat), 0)
         self.assertGreater(len(self.app.eng.data.ccsdata), 0)
         self.assertGreater(self.app.eng.data.massccs.size, 0)
-        self.assertGreater(len(self.app.eng.pks.peaks), 0)
+        self.assertEqual(self.app.eng.pks.peaks[0].mass, 1000)
+        self.assertAlmostEqual(self.app.eng.data.ccsdata[np.argmax(self.app.eng.data.ccsdata[:, 1]), 0],
+                               81, delta=1.5)
         self.assertTrue(np.isfinite(self.app.eng.config.error))
         with np.load(Path(config.udir, "rawdata.npz"), allow_pickle=False) as cache:
             self.assertEqual(str(cache["mode"]), "imms")
-            self.assertEqual(str(cache["original_file"]), source.name)
+            self.assertEqual(str(cache["original_file"]), spectrum.name)
             self.assertEqual(cache["data"].shape[1], 3)
 
     def test_importer_imms_text_opens_in_gui(self):

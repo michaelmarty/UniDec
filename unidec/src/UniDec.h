@@ -29,6 +29,6 @@
 #include "UniChrom_Main.h"
 #include "UD_conv.h"
 
-Config ImportConfig(int argc, char * argv[], Config config);
+Config ImportConfig(int argc, char * argv[], Config config, int *collection);
 
 #endif

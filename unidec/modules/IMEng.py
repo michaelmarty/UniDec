@@ -8,7 +8,6 @@ IM-MS.
 
 from copy import deepcopy
 import io
-import fnmatch
 import os
 import shutil
 import time
@@ -21,6 +20,7 @@ import unidec.modules.IM_functions as IM_func
 from unidec.modules import peakstructure
 from unidec.modules.plotting import plot2d
 import unidec.tools as ud
+from unidec.modules import run_binary
 
 
 class UniDecIM(UniDecMS):
@@ -111,7 +111,7 @@ class UniDecIM(UniDecMS):
                 "--im_bin", binsize,
                 "--sparse", "1",
             ]
-            result = ud.exe_call(call)
+            result = run_binary.exe_call(call)
             print("Time: %.2gs" % (time.perf_counter() - start))
             if result != 0 or not os.path.isfile(newfilepath):
                 print("Failed conversion to txt file. ", result, newfilepath)
@@ -134,25 +134,21 @@ class UniDecIM(UniDecMS):
             ``1`` if the configuration check fails, or ``None`` on success.
         """
         start = time.perf_counter()
-        self.export_config()
 
+        if self.config.minmz is None:
+            self.config.minmz = float(np.amin(self.data.rawdata[:, 0]))
+        if self.config.maxmz is None:
+            self.config.maxmz = float(np.amax(self.data.rawdata[:, 0]))
         try:
-            float(self.config.minmz)
-        except ValueError:
-            self.config.minmz = np.amin(self.data.rawdata[:, 0])
-        try:
-            float(self.config.maxmz)
-        except ValueError:
-            self.config.maxmz = np.amax(self.data.rawdata[:, 0])
-        try:
-            float(self.config.mindt)
-        except ValueError:
+            self.config.mindt = float(self.config.mindt)
+        except (TypeError, ValueError):
             self.config.mindt = np.amin(self.data.rawdata3[:, 1])
         try:
-            float(self.config.maxdt)
-        except ValueError:
+            self.config.maxdt = float(self.config.maxdt)
+        except (TypeError, ValueError):
             self.config.maxdt = np.amax(self.data.rawdata3[:, 1])
 
+        self.export_config()
         if self.check_badness() == 1:
             print("Badness found, aborting data prep")
             return 1
@@ -166,10 +162,17 @@ class UniDecIM(UniDecMS):
         self.data.data3 = np.transpose(
             [np.ravel(mz), np.ravel(dt), np.ravel(intensity)]
         )
+        self._project_processed_data()
         ud.dataexportbin(self.data.data3, self.config.infname)
         self.config.procflag = 1
         if not kwargs.get("silent"):
             print("Data Prep Time: %.2gs" % (time.perf_counter() - start))
+
+    def _project_processed_data(self):
+        mz = np.unique(self.data.data3[:, 0])
+        intensity = self.data.data3[:, 2].reshape(
+            (len(mz), len(np.unique(self.data.data3[:, 1]))))
+        self.data.data2 = np.column_stack((mz, np.sum(intensity, axis=1)))
 
     def unidec_imports(self, efficiency=False, everything=False):
         """Import the native mass and CCS (Å²) distributions.
@@ -178,13 +181,11 @@ class UniDecIM(UniDecMS):
         mass-by-CCS, charge-by-CCS, and m/z-by-time-by-charge grids.
         """
         if everything:
-            self.data.data3 = np.loadtxt(self.config.infname)
-            intensity = self.data.data3[:, 2].reshape(
-                (len(np.unique(self.data.data3[:, 0])), len(np.unique(self.data.data3[:, 1])))
-            )
-            self.data.data2 = np.transpose(
-                [np.unique(self.data.data3[:, 0]), np.sum(intensity, axis=1)]
-            )
+            try:
+                self.data.data3 = np.loadtxt(self.config.infname, ndmin=2)
+            except (UnicodeError, ValueError):
+                self.data.data3 = np.fromfile(self.config.infname, dtype=np.float32).reshape(-1, 3)
+            self._project_processed_data()
 
         self.pks = peakstructure.Peaks()
         self.data.massdat = np.loadtxt(self.config.massdatfile)
@@ -221,7 +222,7 @@ class UniDecIM(UniDecMS):
 
         runstats = np.genfromtxt(self.config.errorfile, dtype="str")
         self.config.error = float(runstats[1])
-        self.data.ccsdata = np.loadtxt(self.config.output_file("ccs.txt"))
+        self.data.ccsdata = np.loadtxt(self.config.output_file("ccs.txt"), ndmin=2)
         if not efficiency:
             masslen = len(self.data.massdat)
             ccslen = len(self.data.ccsdata)
@@ -253,14 +254,14 @@ class UniDecIM(UniDecMS):
     def load_state(self, load_path):
         """Load an IM-MS state archive containing an ``_imraw`` data file."""
         print("Loading Zip File:", load_path)
-        extension = "_imraw."
+        suffix = "_imraw.txt"
         with zipfile.ZipFile(load_path) as zipf:
             short_cache = next(
                 (name for name in zipf.namelist() if os.path.basename(name) == "rawdata.npz"),
                 None,
             )
             imfile = next(
-                (name for name in zipf.namelist() if fnmatch.fnmatch(name, "*" + extension + "*")),
+                (name for name in zipf.namelist() if name.endswith(suffix)),
                 None,
             )
             cached_data = None
@@ -270,27 +271,25 @@ class UniDecIM(UniDecMS):
                         print("Broken Save File. Raw cache is not IM-MS data")
                         return False
                     cached_data = np.asarray(cache["data"])
-                    header = os.path.splitext(os.path.basename(str(cache["original_file"])))[0]
+                    basename = os.path.splitext(os.path.basename(str(cache["original_file"])))[0]
             elif imfile is None:
                 print("Broken Save File. Unable to find _imraw")
                 return False
             else:
-                header = imfile[:-8]
+                basename = os.path.basename(imfile).removesuffix(suffix)
             self.config.dirname = os.path.split(load_path)[0]
-            basename = header.rsplit(sep="_", maxsplit=1)[0]
             print("Header:", basename, "Directory:", self.config.dirname)
             output_dir = os.path.join(self.config.dirname, basename + "_unidecfiles")
             os.makedirs(output_dir, exist_ok=True)
             zipf.extractall(output_dir)
 
-        source = os.path.join(output_dir, basename + extension + "txt")
         filename = basename + ".txt"
         destination = os.path.join(self.config.dirname, filename)
-        print("Data file:", source, destination)
+        print("Restored data file:", destination)
         if cached_data is not None:
             np.savetxt(destination, cached_data)
         else:
-            shutil.copy(source, destination)
+            shutil.copy(os.path.join(output_dir, imfile), destination)
         self.open_file(filename, self.config.dirname)
 
         if os.path.isfile(self.config.infname):
@@ -299,12 +298,7 @@ class UniDecIM(UniDecMS):
                 print("Broken Save File. Processed IM-MS data are not float32 triplets")
                 return False
             self.data.data3 = processed.reshape((-1, 3)).astype(self.config.dtype, copy=False)
-            intensity = self.data.data3[:, 2].reshape(
-                (len(np.unique(self.data.data3[:, 0])), len(np.unique(self.data.data3[:, 1])))
-            )
-            self.data.data2 = np.transpose(
-                [np.unique(self.data.data3[:, 0]), np.sum(intensity, axis=1)]
-            )
+            self._project_processed_data()
             self.config.procflag = 1
         else:
             self.config.procflag = 0

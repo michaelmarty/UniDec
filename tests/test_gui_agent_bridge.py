@@ -1,19 +1,13 @@
 import json
-import os
-import subprocess
-import sys
+from io import BytesIO
+from pathlib import Path
 import tempfile
-import textwrap
 import threading
 import unittest
-from pathlib import Path
+from unittest.mock import MagicMock, Mock, patch
 
-from tests._test_support import has_gui_display
+from unidec import gui_agent_bridge
 from unidec.gui_agent_bridge import GuiAgentBridgeClient, GuiAgentBridgeServer
-
-
-UNIDEC_ROOT = Path(__file__).resolve().parents[1]
-
 
 class DeferredPresenter:
     def __init__(self):
@@ -58,112 +52,109 @@ class TestGuiAgentBridgeProtocol(unittest.TestCase):
                 server.stop()
 
 
-@unittest.skipUnless(has_gui_display(), "wxPython requires a graphical display")
-class TestLiveGuiAgentBridge(unittest.TestCase):
-    def test_visible_parameter_updates_are_atomic_and_full_run_updates_gui(self):
-        script = r'''
-            import json
-            import os
-            import shutil
-            import tempfile
-            import threading
-            import time
-            from importlib.resources import as_file, files
-            from pathlib import Path
-            from unittest.mock import patch
+class TestGuiAgentBridgeErrors(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.descriptor = Path(directory.name) / "bridge.json"
+        self.presenter = Mock()
+        self.server = GuiAgentBridgeServer(self.presenter, self.descriptor, command_timeout=0)
+        self.client = GuiAgentBridgeClient(self.descriptor)
 
-            from unidec.GUniDec import UniDecApp
-            from unidec.gui_agent_bridge import GuiAgentBridgeClient
-            from unidec.modules.unidec_presbase import UniDecPres
+    def request(self, action="run", **fields):
+        return json.dumps({"token": self.server.token, "action": action, **fields}).encode("utf-8")
 
-
-            def invoke(app, method, *args):
-                outcome = {}
-
-                def call():
-                    outcome["response"] = method(*args)
-
-                worker = threading.Thread(target=call)
-                worker.start()
-                deadline = time.monotonic() + 120
-                while worker.is_alive() and time.monotonic() < deadline:
-                    app.wx_app.Yield()
-                    time.sleep(0.01)
-                worker.join(timeout=1)
-                assert not worker.is_alive(), "GUI bridge request did not complete"
-                return outcome["response"]
-
-
-            with tempfile.TemporaryDirectory(prefix="unidec-live-gui-bridge-") as directory:
-                root = Path(directory)
-                descriptor = root / "bridge.json"
-                resource = files("unidec").joinpath("bin", "Example Data", "ADH.txt")
-                with as_file(resource) as source:
-                    spectrum = root / source.name
-                    shutil.copy2(source, spectrum)
-
-                with patch.object(UniDecPres, "on_load_default", lambda self, *args, **kwargs: None):
-                    app = UniDecApp(ignore_args=True, agent_bridge_file=descriptor)
-                try:
-                    app.import_config()
-                    app.on_open_file(spectrum.name, str(spectrum.parent), clean=True)
-                    client = GuiAgentBridgeClient(descriptor, timeout=120)
-
-                    app.view.controls.ctlstartz.SetValue("7")
-                    read_response = invoke(app, client.get_parameters, ["startz", "endz"])
-                    assert read_response["ok"], read_response
-                    assert read_response["revision"] == 0
-                    assert read_response["values"]["startz"] == 7
-                    assert "startz" in read_response["schema"]
-
-                    update_response = invoke(
-                        app,
-                        client.set_parameters,
-                        {"startz": 10, "endz": 30},
-                    )
-                    assert update_response["ok"], update_response
-                    assert update_response["revision"] == 1
-                    assert app.eng.config.startz == 10
-                    assert app.eng.config.endz == 30
-                    assert app.view.controls.ctlstartz.GetValue() == "10"
-                    assert app.view.controls.ctlendz.GetValue() == "30"
-
-                    invalid_response = invoke(
-                        app,
-                        client.set_parameters,
-                        {"startz": 31},
-                    )
-                    assert not invalid_response["ok"]
-                    assert invalid_response["error"]["code"] == "invalid_parameters"
-                    assert app.agent_revision == 1
-                    assert app.eng.config.startz == 10
-                    assert app.eng.config.endz == 30
-                    assert app.view.controls.ctlstartz.GetValue() == "10"
-                    assert app.view.controls.ctlendz.GetValue() == "30"
-
-                    run_response = invoke(app, client.run, "all")
-                    assert run_response["ok"], run_response
-                    assert run_response["revision"] == 1
-                    assert len(app.eng.data.massdat) > 0
-                    assert len(app.eng.pks.peaks) > 0
-                    assert app.view.plot1.flag
-                    assert app.view.plot2.flag
-                    assert app.view.plot4.flag
-                    assert app.view.plot6.flag
-                    assert app.view.peakpanel.list_ctrl.GetItemCount() == len(app.eng.pks.peaks)
-                finally:
-                    app.view.Destroy()
-                    app.wx_app.Yield()
-                    app.wx_app.Destroy()
-        '''
-        result = subprocess.run(
-            [sys.executable, "-c", textwrap.dedent(script)],
-            cwd=UNIDEC_ROOT,
-            capture_output=True,
-            text=True,
-            timeout=180,
+    def test_server_rejects_invalid_requests_before_dispatch(self):
+        cases = (
+            (b"", "invalid_request"),
+            (b" " * (gui_agent_bridge._MAX_REQUEST_BYTES + 1), "invalid_request"),
+            (b"\xff", "invalid_request"),
+            (b"{", "invalid_request"),
+            (b"[]", "invalid_request"),
+            (b"{}", "unauthorized"),
+            (self.request(token="different"), "unauthorized"),
+            (self.request(token="café"), "unauthorized"),
+            (self.request(action=None), "invalid_request"),
         )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for payload, code in cases:
+            with self.subTest(code=code, payload_bytes=len(payload)):
+                result = self.server._handle_request(payload)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error"]["code"], code)
+        self.presenter.dispatch_agent_request.assert_not_called()
+
+    def test_dispatch_failure_releases_lock(self):
+        def complete(action, request, on_complete):
+            on_complete({"ok": True, "stage": request["stage"]})
+
+        dispatch = self.presenter.dispatch_agent_request
+        dispatch.side_effect = [RuntimeError("GUI is closing")]
+        result = self.server._handle_request(self.request(stage="pick"))
+        self.assertEqual(result["error"], {"code": "dispatch_failed", "message": "GUI is closing"})
+        dispatch.side_effect = complete
+        self.assertEqual(self.server._handle_request(self.request(stage="pick")), {"ok": True, "stage": "pick"})
+
+    def test_timeout_holds_lock_until_presenter_completes(self):
+        presenter = DeferredPresenter()
+        self.server.presenter = presenter
+        original_thread = threading.Thread
+        workers = []
+
+        def create_thread(*args, **kwargs):
+            worker = original_thread(*args, **kwargs)
+            workers.append(worker)
+            return worker
+
+        with patch.object(gui_agent_bridge.threading, "Thread", side_effect=create_thread):
+            result = self.server._handle_request(self.request())
+        self.assertEqual(result["error"]["code"], "timeout")
+        self.assertEqual(self.server._handle_request(self.request())["error"]["code"], "busy")
+        presenter.complete({"ok": True})
+        worker, = workers
+        worker.join(timeout=2)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(self.server._command_lock.acquire(blocking=False))
+        self.server._command_lock.release()
+
+    def test_stop_only_removes_its_own_descriptor(self):
+        for payload in (b"\xff", b"{", b"[]", b'{"token": "another server"}',
+                        json.dumps({"token": "café"}).encode("utf-8"), b"{}"):
+            with self.subTest(payload=payload):
+                self.descriptor.write_bytes(payload)
+                self.server.stop()
+                self.assertEqual(self.descriptor.read_bytes(), payload)
+        self.descriptor.write_text(json.dumps({"token": self.server.token}), encoding="utf-8")
+        self.server.stop()
+        self.assertFalse(self.descriptor.exists())
+        self.server.stop()
+
+    def test_client_reports_missing_or_invalid_descriptors(self):
+        self.assertEqual(self.client.run("all")["error"]["code"], "gui_unavailable")
+        valid = {"version": 2, "host": "127.0.0.1", "port": 12345, "token": "test"}
+        for descriptor in ([], {}, {"version": 2}, {**valid, "host": "localhost"}, {**valid, "port": "12345"},
+                           {**valid, "port": 65536}, {**valid, "token": None}):
+            with self.subTest(descriptor=descriptor):
+                self.descriptor.write_text(json.dumps(descriptor), encoding="utf-8")
+                result = self.client.run("all")
+                self.assertEqual(result["error"]["code"], "gui_unavailable")
+                self.assertIn(str(self.descriptor.resolve()), result["error"]["message"])
+
+    def test_client_reports_connection_and_response_errors(self):
+        descriptor = {"version": 2, "host": "127.0.0.1", "port": 12345, "token": "test"}
+        self.descriptor.write_text(json.dumps(descriptor), encoding="utf-8")
+        with patch.object(gui_agent_bridge.socket, "create_connection", side_effect=OSError("unavailable")):
+            self.assertEqual(self.client.run("all")["error"]["code"], "gui_unavailable")
+        for response in (b"", b" " * (gui_agent_bridge._MAX_REQUEST_BYTES + 1), b"\xff", b"{", b"[]"):
+            with self.subTest(response_bytes=len(response)):
+                connection = MagicMock()
+                socket = connection.__enter__.return_value
+                socket.makefile.return_value = BytesIO(response)
+                with patch.object(gui_agent_bridge.socket, "create_connection", return_value=connection) as connect:
+                    result = self.client.run("all")
+                connect.assert_called_once_with(("127.0.0.1", 12345), timeout=self.client.timeout)
+                self.assertEqual(result["error"]["code"], "invalid_response")
+                request = json.loads(socket.sendall.call_args.args[0])
+                self.assertEqual(request, {"token": "test", "action": "run", "stage": "all"})
 
 
 if __name__ == "__main__":

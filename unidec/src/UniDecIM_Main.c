@@ -4,6 +4,68 @@
 
 #include "UniDecIM_Main.h"
 #include "udcore.h"
+#include <limits.h>
+
+typedef struct {
+    fftwf_complex *work;
+    fftwf_complex *spectrum;
+    fftwf_complex *kernel_spectrum;
+    fftwf_plan forward;
+    fftwf_plan backward;
+    int length;
+} IMFFTContext;
+
+static void destroy_fft_IM(IMFFTContext *fft)
+{
+    if (fft->forward != NULL) { fftwf_destroy_plan(fft->forward); }
+    if (fft->backward != NULL) { fftwf_destroy_plan(fft->backward); }
+    fftwf_free(fft->work);
+    fftwf_free(fft->spectrum);
+    fftwf_free(fft->kernel_spectrum);
+}
+
+static int initialize_fft_IM(IMFFTContext *fft, const int size[2], const float *kernel)
+{
+    fft->length = size[0] * size[1];
+    const size_t bytes = (size_t)fft->length * sizeof(fftwf_complex);
+    fft->work = fftwf_malloc(bytes);
+    fft->spectrum = fftwf_malloc(bytes);
+    fft->kernel_spectrum = fftwf_malloc(bytes);
+    if (fft->work == NULL || fft->spectrum == NULL || fft->kernel_spectrum == NULL) { return 0; }
+
+    fft->forward = fftwf_plan_dft_2d(size[0], size[1], fft->work, fft->spectrum, FFTW_FORWARD, FFTW_ESTIMATE);
+    fft->backward = fftwf_plan_dft_2d(size[0], size[1], fft->work, fft->spectrum, FFTW_BACKWARD, FFTW_ESTIMATE);
+    if (fft->forward == NULL || fft->backward == NULL) { return 0; }
+
+    for (int i = 0; i < fft->length; i++) {
+        fft->work[i][0] = kernel[i];
+        fft->work[i][1] = 0;
+    }
+    fftwf_execute(fft->forward);
+    memcpy(fft->kernel_spectrum, fft->spectrum, bytes);
+    return 1;
+}
+
+/* The same plans serve contiguous images and strided charge slices. */
+static void convolve_IM(IMFFTContext *fft, float *out, const float *in, const int stride)
+{
+    const int length = fft->length;
+    #pragma omp parallel for schedule(static) if(length >= 32768)
+    for (int i = 0; i < length; i++) {
+        fft->work[i][0] = in[(size_t)i * stride];
+        fft->work[i][1] = 0;
+    }
+    fftwf_execute(fft->forward);
+    #pragma omp parallel for schedule(static) if(length >= 32768)
+    for (int i = 0; i < length; i++) {
+        multiply_fft_bin(fft->work[i], fft->spectrum[i], fft->kernel_spectrum[i], 0);
+    }
+    fftwf_execute(fft->backward);
+    #pragma omp parallel for schedule(static) if(length >= 32768)
+    for (int i = 0; i < length; i++) {
+        out[(size_t)i * stride] = fft->spectrum[i][0] / (float)length;
+    }
+}
 
 static void point_smoothing_IM(const int *size, const float *blur, float *scratch,
                                const int *barr, const int width) {
@@ -16,13 +78,15 @@ static void point_smoothing_IM(const int *size, const float *blur, float *scratc
     #pragma omp parallel for collapse(2) schedule(static)
     for (int dt = 0; dt < numdt; dt++) {
         for (int z = 0; z < numz; z++) {
-            float sum = 0;
+            // Roundoff from the rolling sum can change the sign of near-zero
+            // values and send them down different branches of the log blur.
+            double sum = 0;
             for (int mz = 0; mz < initial_high; mz++) {
                 sum += blur[index3D(numdt, numz, mz, dt, z)];
             }
             for (int mz = 0; mz < lengthmz; mz++) {
                 const int index = index3D(numdt, numz, mz, dt, z);
-                scratch[index] = barr[index] == 1 ? sum / denominator : blur[index];
+                scratch[index] = barr[index] == 1 ? (float)(sum / denominator) : blur[index];
 
                 const int remove_index = mz - width;
                 if (remove_index >= 0) {
@@ -38,13 +102,18 @@ static void point_smoothing_IM(const int *size, const float *blur, float *scratc
 }
 
 int run_unidec_IM(int argc, char *argv[], Config config) {
-    time_t starttime, endtime;
-    starttime = time(NULL);
+    const time_t starttime = time(NULL);
+    int result = 1;
+    IMFFTContext fft = {0};
 
     printf("Opening File: %s\n", config.infile);
-    int lines = getfilelengthbin(config.infile, sizeof(float), 3);
+    const int lines = getfilelengthbin(config.infile, sizeof(float), 3);
 
     printf("config.length of data: %d\n", lines);
+    if (lines <= 0 || lines > INT_MAX / 3) {
+        fprintf(stderr, "Invalid IM input size: %d points\n", lines);
+        return 1;
+    }
 
     int *ztab = NULL, *closemind = NULL,
             *closezind = NULL,
@@ -70,17 +139,28 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
             *testmassCCSstd = NULL,
             *testmassZavg = NULL,
             *testmassZstd = NULL;
+    float *massaxis = NULL, *massvals = NULL, *ccsaxis = NULL, *ccsvals = NULL, *newgrid = NULL;
+    float *massccsgrid = NULL, *masszgrid = NULL, *ccszgrid = NULL;
 
     //Mass Limit File
     int tmlen = 0;
     if (config.mflag == 1) {
         tmlen = getfilelength(config.mfile);
+        if (tmlen <= 0) {
+            fprintf(stderr, "IM mass list is empty\n");
+            goto cleanup;
+        }
         testmasses = calloc(tmlen, sizeof(float));
         testmassvals = calloc(tmlen, sizeof(float));
         testmassCCSavg = calloc(tmlen, sizeof(float));
         testmassCCSstd = calloc(tmlen, sizeof(float));
         testmassZavg = calloc(tmlen, sizeof(float));
         testmassZstd = calloc(tmlen, sizeof(float));
+        if (testmasses == NULL || testmassvals == NULL || testmassCCSavg == NULL ||
+            testmassCCSstd == NULL || testmassZavg == NULL || testmassZstd == NULL) {
+            fprintf(stderr, "Error allocating IM mass list arrays\n");
+            goto cleanup;
+        }
         readmfile(config.mfile, tmlen, testmasses);
         printf("Read mass file of length: %d\n", tmlen);
     }
@@ -96,8 +176,8 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
             ccsconst = 1.0f / config.len;
             ccsconsttype = 1;
         } else {
-            printf("Need length parameter to be set to beta");
-            exit(1);
+            fprintf(stderr, "Need length parameter to be set to beta\n");
+            goto cleanup;
         }
     } else {
         double pi = 3.14159265359f;
@@ -116,33 +196,57 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
     }
 
     if (config.twaveflag > 0) { printf("Ridin' the T-Wave!\n"); }
+    if (config.twaveflag < 0 || config.twaveflag > 5) {
+        fprintf(stderr, "Error: Undefined twaveflag. Value was %d. Aborting.\n", config.twaveflag);
+        result = 20;
+        goto cleanup;
+    }
 
     //Reading In Data
     mzdat = calloc(lines, sizeof(float));
     dtdat = calloc(lines, sizeof(float));
     dataInt = calloc(lines, sizeof(float));
+    if (mzdat == NULL || dtdat == NULL || dataInt == NULL) {
+        fprintf(stderr, "Error allocating IM input arrays\n");
+        goto cleanup;
+    }
     readfile3bin(config.infile, lines, mzdat, dtdat, dataInt);
+    if (!ValidateRectangularGrid(mzdat, dtdat, lines, size)) {
+        fprintf(stderr, "Invalid IM grid: expected finite, increasing m/z and drift-time axes with identical drift times in every m/z block\n");
+        goto cleanup;
+    }
     const float data_max = Max(dataInt, lines);
+    const int no_signal = data_max == 0 && IsAllZero(dataInt, lines);
     const float beta_factor = data_max > 1 ? data_max : 1;
 
     //Charge States
-    int numz = config.endz - config.startz + 1;
+    const long long charge_count = (long long)config.endz - config.startz + 1;
+    if (charge_count <= 0 || charge_count > INT_MAX / lines) {
+        fprintf(stderr, "Invalid IM charge range or grid size\n");
+        goto cleanup;
+    }
+    const int numz = (int)charge_count;
     ztab = calloc(numz, sizeof(int));
+    if (ztab == NULL) {
+        fprintf(stderr, "Error allocating IM charge states\n");
+        goto cleanup;
+    }
     for (int i = 0; i < numz; i++) {
         ztab[i] = config.startz + i;
     }
 
-    //Getting Dimension Sizes of Data
-    size[0] = GetSize0(mzdat, lines);
-    size[1] = GetSize1(dtdat, lines);
     size[2] = numz;
-    int totlen = size[0] * size[1] * size[2];
+    const int totlen = lines * numz;
     printf("Dimensions of data: %d mz by %d dt by %d z: %d lines: %d total\n", size[0], size[1], size[2],
-           size[0] * size[1], totlen);
+           lines, totlen);
     if (totlen > 155E6) { printf("Warning: May exceed system memory capacity\n"); }
     //Extracting mz and dt ranges
     mzext = calloc(size[0], sizeof(float));
     dtext = calloc(size[1], sizeof(float));
+    if (mzext == NULL || dtext == NULL) {
+        fprintf(stderr, "Error allocating IM grid axes\n");
+        goto cleanup;
+    }
     PullXY(mzext, dtext, mzdat, dtdat, size);
     float mzranges[4] = {0, 0, 0, 0};
     mzranges[0] = mzext[0];
@@ -152,8 +256,20 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
     printf("MZ Range: %f to %f\n", mzranges[0], mzranges[1]);
     printf("DT Range: %f to %f\n", mzranges[2], mzranges[3]);
 
-    peakshape = calloc(lines, sizeof(float));
-    MakeKernel2D(peakshape, size, mzext, dtext, config.mzsig, config.dtsig, config.psfun, 0);
+    if (!no_signal) {
+        peakshape = calloc(lines, sizeof(float));
+        if (peakshape == NULL) {
+            fprintf(stderr, "Error allocating IM peak shape\n");
+            goto cleanup;
+        }
+        MakeKernel2D(peakshape, size, mzext, dtext, config.mzsig, config.dtsig, config.psfun, 0);
+        if (!initialize_fft_IM(&fft, size, peakshape)) {
+            fprintf(stderr, "Error creating IM FFT workspace or plans\n");
+            goto cleanup;
+        }
+        free(peakshape);
+        peakshape = NULL;
+    }
     printf("Peak Shape Set\n");
 
     //Filling the mass table
@@ -161,6 +277,10 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
     int l = size[0] * size[2];
     masstab = calloc(l, sizeof(float));
     barr = calloc(totlen, sizeof(int));
+    if (ccstab == NULL || masstab == NULL || barr == NULL) {
+        fprintf(stderr, "Error allocating IM mass and CCS tables\n");
+        goto cleanup;
+    }
 #pragma omp parallel for schedule(dynamic)
     for (int i = 0; i < size[0]; i++) {
         for (int j = 0; j < size[2]; j++) {
@@ -178,7 +298,7 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
                 float tempccs = 0;
                 if (config.twaveflag == 0) {
                     tempccs = calcCCS(masstab[index2D(size[2], i, k)], ztab[k], dtext[j], ccsconst, config.hmass,
-                                      config.to, ccsconsttype);
+                                      config.tnaught, ccsconsttype);
                 } else if (config.twaveflag == 1) {
                     tempccs = calcCCSTwaveLog(masstab[index2D(size[2], i, k)], ztab[k], dtext[j], config.tcal1,
                                               config.tcal2, config.hmass, config.edc);
@@ -194,8 +314,6 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
                 } else if (config.twaveflag == 5) {
                     tempccs = calcCCSSLIMpoly3(masstab[index2D(size[2], i, k)], ztab[k], dtext[j], config.tcal1,
                                                config.tcal2, config.tcal3, config.tcal4, config.hmass, config.edc);
-                } else {
-                    TwaveError(config.twaveflag);
                 }
                 ccstab[index3D(size[1], size[2], i, j, k)] = tempccs;
                 float zlimit = nativecharge(tempmass, 0);
@@ -224,17 +342,31 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
 
 
     //Working out the Blur
-    int mlength = 2 * (int) config.msig + 1;
-    int zlength = 2 * (int) config.zsig + 1;
-    int clength = 2 * (int) config.csig + 1;
-    if (config.csig < 0) { clength = 1; }
-    int numclose = mlength * zlength * clength;
+    const double max_width = (INT_MAX - 1) / 2;
+    if (!(config.msig > -1 && config.msig <= max_width &&
+          config.zsig > -1 && config.zsig <= max_width &&
+          config.csig >= (double)INT_MIN && config.csig <= max_width)) {
+        fprintf(stderr, "Invalid IM blur widths\n");
+        goto cleanup;
+    }
+    const int mlength = 2 * (int)config.msig + 1;
+    const int zlength = 2 * (int)config.zsig + 1;
+    const int clength = config.csig < 0 ? 1 : 2 * (int)config.csig + 1;
+    const int max_neighbors = INT_MAX / totlen;
+    if (mlength > max_neighbors / zlength / clength) {
+        fprintf(stderr, "IM blur grid exceeds the supported size\n");
+        goto cleanup;
+    }
+    const int numclose = mlength * zlength * clength;
     size[3] = numclose;
     closemind = calloc(numclose, sizeof(int));
     closezind = calloc(numclose, sizeof(int));
     closecind = calloc(numclose, sizeof(int));
-    int n2 = numclose * totlen;
-    closetab = calloc(n2, sizeof(int));
+    closetab = calloc(numclose * totlen, sizeof(int));
+    if (closemind == NULL || closezind == NULL || closecind == NULL || closetab == NULL) {
+        fprintf(stderr, "Error allocating IM blur neighbors\n");
+        goto cleanup;
+    }
 
 #pragma omp parallel for schedule(dynamic)
     for (int i = 0; i < mlength; i++) {
@@ -273,7 +405,7 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
                             if (config.twaveflag ==
                                 0) {
                                 point2 =
-                                        calcDt(point, ztab[k] + closezind[n], ccspt, ccsconst, config.hmass, config.to,
+                                        calcDt(point, ztab[k] + closezind[n], ccspt, ccsconst, config.hmass, config.tnaught,
                                                ccsconsttype);
                             } else if (config.twaveflag ==
                                        1) {
@@ -297,7 +429,7 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
                                 point2 = calcDtSLIMpoly3(point, ztab[k] + closezind[n], ccspt, config.tcal1,
                                                          config.tcal2, config.tcal3, config.tcal4, config.hmass,
                                                          config.edc);
-                            } else { TwaveError(config.twaveflag); }
+                            }
                             if ((point2 < mzranges[2] || point2 > mzranges[3]) && config.csig >=
                                 0) { badflag = 1; } else {
                                 // printf("Point2: %f\n", point2);
@@ -319,7 +451,12 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
     //Setting Up the Iteration
     blur = calloc(totlen, sizeof(float));
     newblur = calloc(totlen, sizeof(float));
-    //memset(barr,1,totlen);
+    denom = calloc(lines, sizeof(float));
+    deltas = calloc(lines, sizeof(float));
+    if (blur == NULL || newblur == NULL || denom == NULL || deltas == NULL) {
+        fprintf(stderr, "Error allocating IM iteration arrays\n");
+        goto cleanup;
+    }
 #pragma omp parallel for schedule(dynamic)
     for (int i = 0; i < size[0]; i++) {
         for (int j = 0; j < size[1]; j++) {
@@ -331,12 +468,10 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
 
     if (config.intthresh > 0) { KillB_IM(dataInt, barr, size, config.intthresh); }
 
-    denom = calloc(lines, sizeof(float));
-    deltas = calloc(lines, sizeof(float));
     printf("Iterating: \n");
 
     //Iterating
-    for (int m = 0; m < config.numit; m++) {
+    for (int m = 0; !no_signal && m < config.numit; m++) {
         if (config.beta > 0 && m > 0) {
             softargmax(blur, size[0] * size[1], size[2], config.beta / beta_factor);
         }
@@ -357,7 +492,7 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
         blur_it_IM(size, blur, newblur, closetab, barr, config.csig);
 
         sumdeltas(size, deltas, newblur);
-        fftconvolve2D(denom, deltas, peakshape, size);
+        convolve_IM(&fft, denom, deltas, 1);
         bayes(size, denom, blur, newblur, dataInt, barr);
         if (config.numit < 10) { printf("Iteration: %d\n", m); } else {
             if (m % (config.numit / 10) == 0) { printf("Iteration: %d\n", m); }
@@ -367,24 +502,22 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
 
     //Writing outputs
 
-    //Write the Fit config.to the Experimental Data
-    sumdeltas(size, deltas, blur);
-    fftconvolve2D(denom, deltas, peakshape, size);
+    float error = NAN;
+    if (!no_signal) {
+        sumdeltas(size, deltas, blur);
+        convolve_IM(&fft, denom, deltas, 1);
+        const float denommax = Max(denom, lines);
+        if (data_max != 0) { Normalize(lines, dataInt, data_max); }
+        if (denommax != 0) { Normalize(lines, denom, denommax); }
+        ApplyCutoff(denom, 0, lines);
+        error = errfun(lines, dataInt, denom);
 
-    float denommax = Max(denom, lines);
-    float datamax = Max(dataInt, lines);
-    Normalize(lines, dataInt, datamax);
-    Normalize(lines, denom, denommax);
-    ApplyCutoff(denom, 0, lines);
-    //printf("maxes: %f %f\n",denommax,datamax);
-    char *suffixfit = "fitdat";
-    write1D(config.outfile, suffixfit, denom, lines);
-    float error = errfun(lines, dataInt, denom);
-
-    //Convolve the deltas with the peak shape and put that inconfig.to newblur
-    printf("Convolving...");
-    convolve3D(newblur, blur, peakshape, size);
-    printf("Done\n");
+        printf("Convolving...");
+        for (int charge = 0; charge < numz; charge++) {
+            convolve_IM(&fft, newblur + charge, blur + charge, numz);
+        }
+        printf("Done\n");
+    }
 
     //Get Max and Min mass and ccs values
     float ranges[4] = {0, 0, 0, 0};
@@ -392,20 +525,38 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
     ranges[1] = config.massub;
     ranges[2] = config.ccslb;
     ranges[3] = config.ccsub;
-    if (config.fixedmassaxis == 0) { getranges(size, newblur, masstab, ccstab, ranges, barr); }
+    if (config.fixedmassaxis == 0) {
+        if (no_signal) {
+            // An adaptive axis has no measured bounds when there is no signal.
+            ranges[1] = ranges[0];
+            ranges[3] = ranges[2];
+        } else {
+            getranges(size, newblur, masstab, ccstab, ranges, barr);
+        }
+    }
     printf("Mass Range: %f to %f  Mass Bins: %f Da\n", ranges[0], ranges[1], config.massbins);
     printf("CCS Range: %f to %f CCS Bins: %f\n", ranges[2], ranges[3], config.ccsbins);
 
-    int maaxle = 1 + (int) ((ranges[1] - ranges[0]) / config.massbins);
-    int ccaxle = 1 + (int) ((ranges[3] - ranges[2]) / config.ccsbins);
-    int newsize[3] = {0, 0, 0};
-    newsize[0] = maaxle;
-    newsize[1] = ccaxle;
-    newsize[2] = numz;
+    const float mass_steps = (ranges[1] - ranges[0]) / config.massbins;
+    const float ccs_steps = (ranges[3] - ranges[2]) / config.ccsbins;
+    if (!(isfinite(config.massbins) && config.massbins > 0 &&
+          isfinite(config.ccsbins) && config.ccsbins > 0 &&
+          mass_steps >= 0 && (double)mass_steps < INT_MAX &&
+          ccs_steps >= 0 && (double)ccs_steps < INT_MAX)) {
+        fprintf(stderr, "Invalid IM mass or CCS output axis\n");
+        goto cleanup;
+    }
+    const int maaxle = 1 + (int)mass_steps;
+    const int ccaxle = 1 + (int)ccs_steps;
+    if (maaxle > INT_MAX / numz / ccaxle) {
+        fprintf(stderr, "IM output grid exceeds the supported size\n");
+        goto cleanup;
+    }
+    const int newsize[3] = {maaxle, ccaxle, numz};
+    const int lnew = maaxle * ccaxle * numz;
     printf("Dimensions of Output: %d m by %d ccs by %d z: %d total\n", newsize[0], newsize[1], newsize[2],
-           newsize[0] * newsize[1] * newsize[2]);
-    float *massaxis = NULL, *massvals = NULL, *ccsaxis = NULL, *ccsvals = NULL, *newgrid = NULL;
-    if (newsize[0] * newsize[1] * newsize[2] * sizeof(float) > 2000000) {
+           lnew);
+    if ((size_t)lnew > 2000000 / sizeof(float)) {
         printf("Warning: May exceed system memory capacity");
     }
 
@@ -413,14 +564,29 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
     massvals = calloc(maaxle, sizeof(float));
     ccsaxis = calloc(ccaxle, sizeof(float));
     ccsvals = calloc(ccaxle, sizeof(float));
-    int lnew = newsize[0] * newsize[1] * newsize[2];
     newgrid = calloc(lnew, sizeof(float));
-    memset(newgrid, 0, lnew);
+    if (massaxis == NULL || massvals == NULL || ccsaxis == NULL || ccsvals == NULL || newgrid == NULL) {
+        fprintf(stderr, "Error allocating IM output axes and grid\n");
+        goto cleanup;
+    }
+    const int l1 = maaxle * ccaxle;
+    const int l2 = maaxle * numz;
+    const int l3 = ccaxle * numz;
+    massccsgrid = calloc(l1, sizeof(float));
+    masszgrid = calloc(l2, sizeof(float));
+    ccszgrid = calloc(l3, sizeof(float));
+    if (massccsgrid == NULL || masszgrid == NULL || ccszgrid == NULL) {
+        fprintf(stderr, "Error allocating IM output projections\n");
+        goto cleanup;
+    }
+    if (!write1D(config.outfile, "fitdat", denom, lines)) { goto cleanup; }
     makeaxis(massaxis, maaxle, ranges[0], config.massbins);
     makeaxis(ccsaxis, ccaxle, ranges[2], config.ccsbins);
 
     //Transform the Grid config.to Mass CCS space
-    if (config.poolflag == 0) {
+    // There is no interpolation neighborhood along a singleton input axis.
+    const int integrate = config.poolflag == 0 || size[0] == 1 || size[1] == 1;
+    if (!no_signal && integrate) {
         //#pragma omp parallel for private (i,j,k,tempmass,tempccs,indm,indc), schedule(dynamic)
         for (int i = 0; i < size[0]; i++) {
             for (int j = 0; j < size[1]; j++) {
@@ -458,7 +624,7 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
             }
         }
         printf("Tranformed m/z and dt to mass and ccs by Integration\n");
-    } else {
+    } else if (!no_signal) {
         // #pragma omp parallel for private (i,j,k,tempmass,tempccs,indm,indc), schedule(dynamic)
         for (int i = 0; i < newsize[0]; i++) {
             for (int j = 0; j < newsize[1]; j++) {
@@ -466,11 +632,11 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
                     float tempmass = massaxis[i];
                     float tempmz = calcmz(tempmass, ztab[k], config.adductmass);
                     float tempccs = ccsaxis[j];
-                    float tempdt, endval = 0;
+                    float tempdt = 0, endval = 0;
 
                     if (config.twaveflag ==
                         0) {
-                        tempdt = calcDt(tempmass, ztab[k], tempccs, ccsconst, config.hmass, config.to, ccsconsttype);
+                        tempdt = calcDt(tempmass, ztab[k], tempccs, ccsconst, config.hmass, config.tnaught, ccsconsttype);
                     } else if (config.twaveflag ==
                                1) {
                         tempdt =
@@ -491,7 +657,7 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
                     } else if (config.twaveflag == 5) {
                         tempdt = calcDtSLIMpoly3(tempmass, ztab[k], tempccs, config.tcal1, config.tcal2, config.tcal3,
                                                  config.tcal4, config.hmass, config.edc);
-                    } else { TwaveError(config.twaveflag); }
+                    }
 
                     if (tempmz > mzext[1] && tempmz < mzext[size[0] - 2] && tempdt > dtext[1] && tempdt < dtext[
                             size[1] - 2]) {
@@ -513,66 +679,67 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
     Sum1D(newsize, massvals, newgrid, 0);
     Sum1D(newsize, ccsvals, newgrid, 1);
     char *suffixmass = "mass";
-    write2D(config.outfile, suffixmass, massaxis, massvals, maaxle);
+    if (!write2D(config.outfile, suffixmass, massaxis, massvals, maaxle)) { goto cleanup; }
     char *suffixccs = "ccs";
-    write2D(config.outfile, suffixccs, ccsaxis, ccsvals, ccaxle);
+    if (!write2D(config.outfile, suffixccs, ccsaxis, ccsvals, ccaxle)) { goto cleanup; }
 
     //Sum across charge and CCS
-    float *massccsgrid = NULL, *masszgrid = NULL, *ccszgrid = NULL; //,*ccsaxis=NULL,*ccsvals=NULL,*newgrid=NULL;
-    int l1 = maaxle * ccaxle;
-    int l2 = maaxle * numz;
-    int l3 = ccaxle * numz;
-    massccsgrid = calloc(l1, sizeof(float));
-    masszgrid = calloc(l2, sizeof(float));
-    ccszgrid = calloc(l3, sizeof(float));
     Sum2D(newsize, massccsgrid, newgrid, 2);
     Sum2D(newsize, masszgrid, newgrid, 1);
     Sum2D(newsize, ccszgrid, newgrid, 0);
     char *suffix3 = "massccs";
-    write1D(config.outfile, suffix3, massccsgrid, maaxle * ccaxle);
+    if (!write1D(config.outfile, suffix3, massccsgrid, l1)) { goto cleanup; }
     char *suffix4 = "massgrid";
-    write1D(config.outfile, suffix4, masszgrid, maaxle * numz);
+    if (!write1D(config.outfile, suffix4, masszgrid, l2)) { goto cleanup; }
     char *suffix6 = "ccsz";
-    write1D(config.outfile, suffix6, ccszgrid, ccaxle * numz);
+    if (!write1D(config.outfile, suffix6, ccszgrid, l3)) { goto cleanup; }
 
     if (config.mflag == 1) {
-        MFileInt(tmlen, massaxis, massvals, testmasses, testmassvals, maaxle);
-        MFileCCS(tmlen, massaxis, ccsaxis, massccsgrid, testmasses, testmassCCSavg, testmassCCSstd, maaxle, ccaxle);
-        MFileZ(tmlen, massaxis, ztab, masszgrid, testmasses, testmassZavg, testmassZstd, maaxle, numz);
+        if (!no_signal) {
+            MFileInt(tmlen, massaxis, massvals, testmasses, testmassvals, maaxle);
+            MFileCCS(tmlen, massaxis, ccsaxis, massccsgrid, testmasses, testmassCCSavg, testmassCCSstd, maaxle, ccaxle);
+            MFileZ(tmlen, massaxis, ztab, masszgrid, testmasses, testmassZavg, testmassZstd, maaxle, numz);
+        }
         char *suffixmfileint = "mfileresults";
-        writemfileres(config.outfile, suffixmfileint, testmasses, testmassvals, testmassCCSavg, testmassCCSstd,
-                      testmassZavg, testmassZstd, tmlen);
+        if (!writemfileres(config.outfile, suffixmfileint, testmasses, testmassvals, testmassCCSavg, testmassCCSstd,
+                      testmassZavg, testmassZstd, tmlen)) { goto cleanup; }
     }
 
     //Write out specific charge slices
     char *suffix5 = "zout";
     if (config.zout > 0) {
-        writezslice(newsize, config.outfile, suffix5, ztab, newgrid, nearint(ztab, config.zout, numz));
+        if (!writezslice(newsize, config.outfile, suffix5, ztab, newgrid, nearint(ztab, config.zout, numz))) { goto cleanup; }
     }
     if (config.zout < 0) {
         for (int k = 0; k < numz; k++) {
-            writezslice(newsize, config.outfile, suffix5, ztab, newgrid, k);
+            if (!writezslice(newsize, config.outfile, suffix5, ztab, newgrid, k)) { goto cleanup; }
         }
     }
     char *suffixgrid = "mzgrid";
-    writemzgrid(config.outfile, suffixgrid, newblur, size);
+    if (!write1D(config.outfile, suffixgrid, newblur, totlen)) { goto cleanup; }
 
     char outstring[510];
     char *suffixerr = "error";
-    FILE *out_ptrIM = NULL;
     sprintf(outstring, "%s%s%s.txt", config.outfile, output_suffix(config.outfile, "_"), suffixerr);
-    out_ptrIM = fopen(outstring, "w");
-    if (out_ptrIM == 0) {
-        printf("Error Opening %s\n", outstring);
-        exit(1);
+    FILE *out_ptrIM = fopen(outstring, "w");
+    if (out_ptrIM == NULL) {
+        fprintf(stderr, "Error Opening %s\n", outstring);
+        goto cleanup;
     }
-    fprintf(out_ptrIM, "error %f\n", error);
-    fclose(out_ptrIM);
+    const int write_failed = (isnan(error) ? fputs("error nan\n", out_ptrIM) :
+                              fprintf(out_ptrIM, "error %f\n", error)) < 0;
+    if (!finish_output_file(out_ptrIM, outstring, write_failed)) { goto cleanup; }
     printf("File written to: %s\n", outstring);
 
 
     printf("\nR Squared: %f\n", error);
+    result = no_signal ? UNIDEC_EXIT_NO_SIGNAL : 0;
+    if (no_signal) {
+        fprintf(stderr, "Input intensities are all zero. Wrote blank spectrum outputs.\n");
+    }
 
+cleanup:
+    destroy_fft_IM(&fft);
     free(massaxis);
     free(massvals);
     free(ccsaxis);
@@ -605,8 +772,8 @@ int run_unidec_IM(int argc, char *argv[], Config config) {
     free(massccsgrid);
     free(masszgrid);
     free(ccszgrid);
-    endtime = time(NULL);
-
-    printf("\nDone in %ds!\n", (int) difftime(endtime, starttime));
-    return 0;
+    if (result == 0 || result == UNIDEC_EXIT_NO_SIGNAL) {
+        printf("\nDone in %ds!\n", (int) difftime(time(NULL), starttime));
+    }
+    return result;
 }

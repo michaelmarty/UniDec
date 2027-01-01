@@ -1,6 +1,6 @@
 # UniDec MCP agent interface
 
-The optional MCP adapter exposes one headless conventional-MS, IM-MS, CD-MS, MetaUniDec, or UniChrom session through a bounded set of tools. An optional local bridge can also route workflow commands to a separately running conventional UniDec GUI. It does not provide shell access, arbitrary Python or filesystem operations, native command selection, DoubleDec, or SMAS.
+The optional MCP adapter exposes one headless conventional-MS, IM-MS, CD-MS, MetaUniDec, or UniChrom session, or a UniChromCD parameter session, through a bounded set of tools. An optional local bridge can also route workflow commands to a separately running conventional UniDec GUI. It does not provide shell access, arbitrary Python or filesystem operations, native command selection, DoubleDec, or SMAS.
 
 ## Install and start
 
@@ -34,9 +34,11 @@ Conventional MS is the default. Start a separate IM-MS server with `--mode imms`
 python -m unidec.mcp_server --mode imms --input-root C:/Data/UniDec --working-directory C:/Data/UniDecIMAgent
 ```
 
-IM-MS exposes the reviewed common parameters plus arrival-time bounds, arrival-time smoothing/background subtraction, arrival-time peak width, and CCS bounds/bin size. Instrument calibration controls remain outside the public parameter registry. In IM-MS mode, `get_plot` additionally accepts `ccs_distribution`; `processed_spectrum` is the m/z projection of the processed 2D grid.
+IM-MS adds arrival-time settings, CCS bounds and bin size, and instrument calibration to the common parameters. Use `set_parameters` to update `twaveflag` and its calibration settings together. In IM-MS mode, `get_plot` accepts `ccs_distribution`. The `processed_spectrum` plot shows the m/z projection of the processed 2D grid. See the [IM-MS calibration guide](im-ms.md#inputs-and-calibration).
 
-Start CD-MS with `--mode cdms`. CD-MS adds reviewed charge-calibration slope, charge binning/resolution, charge peak width/smoothing, and calibration subtype parameters. Its event cache and all processing/deconvolution outputs remain below the managed working directory. CD-MS checkpoints restore through the versioned `rawdata.npz` event cache and intentionally mark computed results stale until rerun.
+Start CD-MS with `--mode cdms`. CD-MS adds charge calibration (`CDslope` and `CDcalmode`), charge binning and resolution, charge-response FWHM (`zsig`), and signed charge smoothing (`cdzsig`). Its event cache and all processing/deconvolution outputs remain below the managed working directory. CD-MS checkpoints restore through the versioned `rawdata.npz` event cache and mark computed results stale until rerun.
+
+Start UniChromCD with `--mode uccd`. Use `get_parameters` to discover the available CD and demultiplexing settings and `set_parameters` to apply an atomic update. For example, `{"demultiplexmode": "MRS", "HTtimepad": 2}` configures MRS to skip two leading cycles. See the {ref}`Python session reference <unichromcd-parameter-session>` for the meanings of `HTtimepad` in other methods.
 
 Start a separate MetaUniDec collection server with `--mode metaunidec`:
 
@@ -168,8 +170,8 @@ UniChrom checkpoint tools are intentionally absent. The current derived HDF5 pro
 ## Security boundary
 
 - Input paths are resolved against the allowed roots. Single-spectrum and MetaUniDec sessions also accept inputs from their working directory. UniChrom accepts inputs from its configured input roots.
-- The server mode is fixed at startup as `ms`, `imms`, `cdms`, `metaunidec`, or `unichrom`; changing modes is not a tool operation.
+- The server mode is fixed at startup as `ms`, `imms`, `cdms`, `metaunidec`, `unichrom`, or `uccd`.
 - Plots, operation files, and saved checkpoints remain below the working directory.
 - Checkpoint archives with absolute or parent-traversal members are rejected before extraction.
-- The adapter declares twelve single-spectrum tools, eleven MetaUniDec collection tools, or ten UniChrom tools. A single-spectrum server configured with a bridge can also expose three allowlisted tools for a separate conventional GUI.
+- The adapter declares twelve single-spectrum tools, eleven MetaUniDec collection tools, ten UniChrom tools, or two UniChromCD parameter tools. A single-spectrum server configured with a bridge can also expose three allowlisted tools for a separate conventional GUI.
 - Run the server with a dedicated working directory and only the minimum input roots needed for the task.

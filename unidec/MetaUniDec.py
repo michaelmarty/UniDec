@@ -1,13 +1,12 @@
-import atexit
 import wx.html
 import numpy as np
 import time
 import os
 #
-from pubsub import pub
 
 import unidec.tools as ud
 from unidec.modules import miscwindows
+from unidec.modules.hdf5_tools import needs_repacking, repack_hdf5
 from unidec.modules.isolated_packages import FileDialogs
 import multiprocessing
 from unidec.modules.unidec_presbase import UniDecPres
@@ -23,16 +22,35 @@ class MetaUniDecBase(UniDecPres):
     Class for MetaUniDec functions that might want to be shared with UniChrom
     """
 
+    opened_hdf5 = None  # The file to compact when it is closed.
+
     def __init__(self, *args, **kwargs):
         UniDecPres.__init__(self, *args, **kwargs)
         self.chrommode = False
-        atexit.register(self.repack_hdf5)
+
+    def start(self):
+        """Run the event loop, then compact the last file."""
+        super().start()
+        self.track_hdf5(None)
+
+    def track_hdf5(self, path):
+        """Record the open file and compact the one it replaces if much of it is unused."""
+        previous, self.opened_hdf5 = self.opened_hdf5, path
+        if previous is None or not os.path.isfile(previous):
+            return
+        if path is not None and os.path.realpath(path) == os.path.realpath(previous):
+            return
+        try:
+            if needs_repacking(previous):
+                print(f"Removed {repack_hdf5(previous) / 1e6:.1f} MB of unused space from {previous}")
+        except Exception as error:
+            print(f"Could not compact {previous}. {error}")
 
     def makeplot1(self, e=None):
         """
-        Tested
-        :param e:
-        :return:
+        Plot the processed spectra in self.view.plot1, offset vertically by config.separation.
+
+        Plots only a subset when there are more spectra than config.crossover.
         """
         spectra = self.eng.data.get_spectra()
         if self.eng.config.datanorm == 0:
@@ -63,9 +81,10 @@ class MetaUniDecBase(UniDecPres):
 
     def makeplot2_mud(self, e=None):
         """
-        Tested
-        :param e:
-        :return:
+        Plot the zero-charge mass spectra in self.view.plot2, offset vertically by config.separation.
+
+        Plots only a subset when there are more spectra than config.crossover. Outside chromatogram mode, this also
+        updates the charge distributions in plot9.
         """
         if self.eng.config.datanorm == 0:
             sep = self.eng.config.separation * self.eng.data.get_max_data2()
@@ -99,8 +118,13 @@ class MetaUniDecBase(UniDecPres):
 
     def makeplot7(self, fitgrid=None):
         """
-        Tested
-        :return:
+        Plot the extracted intensity of each peak against variable 1 in self.view.plot7.
+
+        The spectrum index is used if variable 1 is not numeric.
+
+        :param fitgrid: Values for the lines, with one row per peak. Default is None, which uses the extracted
+            intensities. The dots always show the extracted intensities.
+        :return: None
         """
         try:
             if fitgrid is None:
@@ -147,9 +171,7 @@ class MetaUniDecBase(UniDecPres):
 
     def on_plot_composite(self, e=None):
         """
-        Tested
-        :param e:
-        :return:
+        Reload the summed results and plot only the summed mass spectrum in self.view.plot2.
         """
         self.export_config()
         self.eng.data.import_grids_and_peaks()
@@ -169,8 +191,7 @@ class MetaUniDecBase(UniDecPres):
 
     def plot_sums(self):
         """
-        Tested
-        :return:
+        Add the summed mass spectrum and the peak markers to the spectra in self.view.plot2.
         """
         try:
             maxsums = np.amax(self.eng.data.massdat[:, 1])
@@ -197,9 +218,7 @@ class MetaUniDecBase(UniDecPres):
 
     def make2dplots(self, e=None):
         """
-        Tested
-        :param e:
-        :return:
+        Plot variable 1 against m/z in self.view.plot3 and against mass in self.view.plot5.
         """
         self.view.SetStatusText("Making 2D Plots...", number=5)
         self.export_config()
@@ -210,8 +229,7 @@ class MetaUniDecBase(UniDecPres):
 
     def makeplot3(self):
         """
-        Tested
-        :return:
+        Plot intensity as a function of m/z and variable 1 in self.view.plot3.
         """
         self.view.plot3.clear_plot()
         if not ud.isempty(self.eng.data.mzgrid):
@@ -229,8 +247,7 @@ class MetaUniDecBase(UniDecPres):
 
     def makeplot5(self):
         """
-        Tested
-        :return:
+        Plot intensity as a function of mass and variable 1 in self.view.plot5.
         """
         self.view.plot5.clear_plot()
         if not ud.isempty(self.eng.data.massgrid):
@@ -258,48 +275,43 @@ class MetaUniDecBase(UniDecPres):
 
     def make_top(self, index=0):
         """
-        Tested
-        :param index:
-        :return:
+        Make one spectrum the current processed data, self.eng.data.data2.
+
+        :param index: Index of the spectrum
+        :return: None
         """
         print("Top index is now:", index)
         self.eng.data.data2 = self.eng.data.spectra[index].data2
 
     def on_ignore(self, indexes):
         """
-        Partly tested - Passed
-        :param indexes:
-        :return:
+        Hide spectra from the plots and analysis.
+
+        :param indexes: Indexes of the spectra to ignore
+        :return: None
         """
         print("Ignoring:", indexes)
-        spectra = self.eng.data.get_spectra()
         for i in indexes:
-            spectra[i].ignore = 1
+            self.eng.data.spectra[i].ignore = 1
         self.on_replot()
 
     def on_isolate(self, indexes):
         """
-        Partly tested - Passed
-        :param indexes:
-        :return:
+        Ignore every spectrum except the selected ones and make the first selected spectrum the current data.
+
+        :param indexes: Indexes of the spectra to keep
+        :return: None
         """
         print("Isolating:", indexes)
-        spectra = self.eng.data.get_spectra()
-        for i, s in enumerate(spectra):
-            if np.any(np.array(indexes) == i):
-                s.ignore = 0
-            else:
-                s.ignore = 1
-        try:
+        for i, spectrum in enumerate(self.eng.data.spectra):
+            spectrum.ignore = int(i not in indexes)
+        if len(indexes):
             self.make_top(indexes[0])
-        except:
-            print("Failed to make top")
         self.on_replot(plotsums=False)
 
     def on_repopulate(self):
         """
-        Partly tested - Passed
-        :return:
+        Restore all ignored spectra and replot.
         """
         for s in self.eng.data.spectra:
             s.ignore = 0
@@ -307,10 +319,11 @@ class MetaUniDecBase(UniDecPres):
 
     def on_color_change(self, item, color):
         """
-        Manual Test - Passed
-        :param item:
-        :param color:
-        :return:
+        Change the color of a spectrum and replot.
+
+        :param item: Index of the spectrum among those that are not ignored
+        :param color: New color
+        :return: None
         """
         spectra = self.eng.data.get_spectra()
         spectra[item].color = color
@@ -318,9 +331,7 @@ class MetaUniDecBase(UniDecPres):
 
     def rename_var1(self, e=None):
         """
-        Manual Test - Passed
-        :param e:
-        :return:
+        Ask for a new name for variable 1, then update the list column and plots.
         """
         dlg = miscwindows.SingleInputDialog(self.view)
         dlg.initialize_interface("Variable 1 Name", "Enter Variable 1 name:", defaultvalue=str(self.eng.data.v1name))
@@ -331,9 +342,7 @@ class MetaUniDecBase(UniDecPres):
 
     def rename_var2(self, e=None):
         """
-        Manual Test - Passed
-        :param e:
-        :return:
+        Ask for a new name for variable 2, then update the list column and plots.
         """
         dlg = miscwindows.SingleInputDialog(self.view)
         dlg.initialize_interface("Variable 2 Name", "Enter Variable 2 name:", defaultvalue=str(self.eng.data.v2name))
@@ -344,8 +353,7 @@ class MetaUniDecBase(UniDecPres):
 
     def export_vars(self):
         """
-        Manual Test - Passed
-        :return:
+        Copy variables 1 and 2 from the spectrum list to the spectra and save them to the HDF5 file.
         """
         listdat = self.view.ypanel.list.get_list()
         for i, l in enumerate(listdat):
@@ -357,9 +365,7 @@ class MetaUniDecBase(UniDecPres):
 
     def on_dataprep_button(self, e=None):
         """
-        Tested
-        :param e:
-        :return:
+        Process the data with the current settings, estimate the peak width, and plot the processed spectra.
         """
         self.view.SetStatusText("Preparing Data..", number=5)
         self.view.clear_plots()
@@ -373,9 +379,10 @@ class MetaUniDecBase(UniDecPres):
 
     def on_unidec_button(self, e=None):
         """
-        Tested
-        :param e:
-        :return:
+        Deconvolve the spectra with the current settings and plot the results.
+
+        :param e: unused event
+        :return: None or 0 on success. Otherwise, the exit code.
         """
         self.view.SetStatusText("Running UniDec...", number=5)
         # self.view.clear_plots()
@@ -396,9 +403,7 @@ class MetaUniDecBase(UniDecPres):
 
     def on_pick_peaks(self, e=None):
         """
-        Tested
-        :param e:
-        :return:
+        Pick peaks, extract their intensities, and update the peak panel and plots.
         """
         self.view.SetStatusText("Picking Peaks...", number=5)
         self.export_config()
@@ -425,21 +430,22 @@ class MetaUniDecBase(UniDecPres):
 
     def on_auto(self, e=None):
         """
-        Tested
-        :param e:
-        :return:
+        Process the data, run the deconvolution, and pick peaks. Stops if the deconvolution fails.
+
+        :param e: unused event
+        :return: None on success. Otherwise, the exit code of the deconvolution.
         """
         self.export_config()
         self.on_dataprep_button()
-        self.on_unidec_button()
+        result = self.on_unidec_button()
+        if result not in (None, 0):
+            return result
         self.on_pick_peaks()
         pass
 
     def import_vars(self, e=None):
         """
-        Manual Test - Passed
-        :param e:
-        :return:
+        Ask for the metadata names of variables 1 and 2, then load their values from the HDF5 file.
         """
         self.import_config()
         dlg = miscwindows.SingleInputDialog(self.view)
@@ -460,9 +466,7 @@ class MetaUniDecBase(UniDecPres):
 
     def export_vars_dialog(self, e=None):
         """
-        Manual Test - Passed
-        :param e:
-        :return:
+        Ask for the metadata names of variables 1 and 2, then save their values to the HDF5 file.
         """
         dlg = miscwindows.SingleInputDialog(self.view)
         dlg.initialize_interface("Variable 1 Metadata Name", "Enter Variable 1 Metadata Name:",
@@ -487,12 +491,12 @@ class MetaUniDecBase(UniDecPres):
 
     def on_mass_tools(self, e=None, show=True):
         """
-        Opens masstools window. Manual Test - Passed
+        Opens masstools window.
 
         If a match was performed, it will update plot 6 and the peak panel.
-        If the user decides to use simulated masses, it will make plot these new peaks.
+        If the user decides to use simulated masses, it will plot these new peaks.
         :param e: unused event
-        :param show: Whether to thow the window (True) or simply match and return (False)
+        :param show: Whether to show the window (True) or just match and return (False)
         :return: None
         """
         from unidec.modules import masstools
@@ -502,11 +506,10 @@ class MetaUniDecBase(UniDecPres):
         if show:
             result = dlg.ShowModal()
         else:
-            result = 0
+            result = wx.ID_OK
             dlg.on_match_all(0)
             dlg.on_close(0)
-        # TODO: Rewrite so p.match isn't overwritten somehow if cancel is selected
-        if not ud.isempty(self.eng.config.matchlist) and result == 0:
+        if not ud.isempty(self.eng.config.matchlist) and result == wx.ID_OK:
             if len(self.eng.config.matchlist[3]) == self.eng.pks.plen:
                 self.view.SetStatusText("Matching", number=5)
                 outdat = np.transpose(self.eng.config.matchlist)
@@ -526,9 +529,10 @@ class MetaUniDecBase(UniDecPres):
 
     def on_autocorr2(self, index):
         """
-        Manual Test - Passed
-        :param index:
-        :return:
+        Open the autocorrelation window for the mass distribution of one spectrum.
+
+        :param index: Index of the spectrum among those that are not ignored
+        :return: None
         """
         from unidec.modules import AutocorrWindow
 
@@ -545,9 +549,10 @@ class MetaUniDecBase(UniDecPres):
 
     def on_fft_window2(self, index):
         """
-        Manual Test - Passed
-        :param index:
-        :return:
+        Open the FFT window for the processed data of one spectrum.
+
+        :param index: Index of the spectrum among those that are not ignored
+        :return: None
         """
         from unidec.modules import fft_window
 
@@ -560,9 +565,7 @@ class MetaUniDecBase(UniDecPres):
 
     def on_kendrick(self, e):
         """
-        Manual Test - Passed
-        :param e:
-        :return:
+        Open the mass defect window with the mass distributions of all spectra.
         """
         from unidec.modules import MassDefects
 
@@ -574,9 +577,7 @@ class MetaUniDecBase(UniDecPres):
 
     def on_2d_grid(self, e):
         """
-        Manual test - Passed
-        :param e:
-        :return:
+        Open the 2D grid extraction window and keep its parameters in self.eng.config.gridparams.
         """
         from unidec.modules import Extract2D
 
@@ -588,9 +589,7 @@ class MetaUniDecBase(UniDecPres):
 
     def on_fft_window(self, e):
         """
-        Manual test - Passed
-        :param e:
-        :return:
+        Open the FFT window for the raw data of all spectra.
         """
         from unidec.metaunidec import metafft
 
@@ -600,9 +599,7 @@ class MetaUniDecBase(UniDecPres):
 
     def on_animate_mass(self, e):
         """
-        Manual Test - Passed
-        :param e:
-        :return:
+        Animate the mass distributions of the spectra.
         """
         from unidec.modules.plotting import PlotAnimations
 
@@ -612,9 +609,7 @@ class MetaUniDecBase(UniDecPres):
 
     def on_animate_annotated_mass(self, e=None):
         """
-        Manual Test - Passed
-        :param e:
-        :return:
+        Animate the mass distributions of the spectra with the peaks marked.
         """
         from unidec.modules.plotting import PlotAnimations
 
@@ -624,9 +619,7 @@ class MetaUniDecBase(UniDecPres):
 
     def on_animate_mz(self, e):
         """
-        Manual Test - Passed
-        :param e:
-        :return:
+        Animate the processed m/z spectra.
         """
         from unidec.modules.plotting import PlotAnimations
 
@@ -638,7 +631,7 @@ class MetaUniDecBase(UniDecPres):
         PlotAnimations.AnimationWindow(self.view, newgrid, self.eng.config, yvals=self.eng.data.var1)
 
     def ensure_full_outputs_for_visualization(self):
-        if self.eng.config.rawflag <= 1:
+        if not self.eng.config.meta_fast:
             return True
 
         self.view.SetStatusText("Generating charge-resolved outputs...", number=5)
@@ -651,7 +644,9 @@ class MetaUniDecBase(UniDecPres):
 
     def on_animate_annotated_mz(self, e=None):
         """
-        :return:
+        Animate the processed m/z spectra with the peaks marked.
+
+        Generates the charge-resolved outputs first if they are missing.
         """
         from unidec.modules.plotting import PlotAnimations
 
@@ -667,10 +662,13 @@ class MetaUniDecBase(UniDecPres):
 
     def on_animate_2d(self, e=None, type="mass"):
         """
-        Manual Test - Passed
-        :param e:
-        :param type:
-        :return:
+        Animate the 2D charge grids of the spectra.
+
+        Asks how many x values to compress together, and generates the charge-resolved outputs first if they are missing.
+
+        :param e: unused event
+        :param type: "mass" for mass vs. charge or "mz" for m/z vs. charge
+        :return: None
         """
         from unidec.modules import IM_functions
         from unidec.modules.plotting import PlotAnimations
@@ -678,10 +676,11 @@ class MetaUniDecBase(UniDecPres):
         if not self.ensure_full_outputs_for_visualization():
             return
 
-        self.eng.sum_masses()
         dlg = miscwindows.SingleInputDialog(self.view)
         dlg.initialize_interface(title="Set Compression", message="Number of x values to compress:", defaultvalue="10")
-        dlg.ShowModal()
+        if dlg.ShowModal() == wx.ID_CANCEL:
+            return
+        self.eng.sum_masses()
         try:
             compress = int(dlg.value)
             if compress > 1:
@@ -699,7 +698,9 @@ class MetaUniDecBase(UniDecPres):
             else:
                 igrid = s.massgrid
                 mdat = s.massdat[:, 0]
-            igrid /= np.amax(igrid)
+            peak = np.amax(igrid)
+            if peak != 0:
+                igrid = igrid / peak
             mgrid, zgrid = np.meshgrid(mdat, s.ztab, indexing='ij')
             if compress > 1:
                 igrid = np.reshape(igrid, mgrid.shape)
@@ -716,25 +717,22 @@ class MetaUniDecBase(UniDecPres):
 
     def on_animate_2d_mass(self, e=None):
         """
-        Manual Test - Passed
-        :param e:
-        :return:
+        Animate the mass vs. charge grids.
         """
         self.on_animate_2d(type="mass")
 
     def on_animate_2d_mz(self, e=None):
         """
-        Manual Test - Passed
-        :param e:
-        :return:
+        Animate the m/z vs. charge grids.
         """
         self.on_animate_2d(type="mz")
 
     def on_delete_spectrum(self, indexes=None):
         """
-        Tested
-        :param indexes:
-        :return:
+        Remove spectra from the HDF5 file and replot.
+
+        :param indexes: Indexes of the spectra to remove. Nothing is removed if None.
+        :return: None
         """
         if indexes is not None:
             self.eng.data.remove_data(indexes)
@@ -749,43 +747,41 @@ class MetaUniDecBase(UniDecPres):
 
     def on_export_params(self, e=None):
         """
-        Runs self.eng.export_params(), which gets critical peak parameters and writes them to a file. Tested.
+        Runs self.eng.export_params(), which gets critical peak parameters and writes them to a file.
         :param e: event or arguments passed to self.eng.export_params()
         :return: None
         """
         self.eng.export_params(e)
 
-    def repack_hdf5(self, e=None):
-        if self.eng.config.hdf_file != 'default.hdf5':
-            new_path = self.eng.config.hdf_file.replace(".hdf5", "temp.hdf5")
-            print("Repacking 2:", new_path, self.eng.config.hdf_file, self.eng.config.h5repackfile)
-            call = "\"" + self.eng.config.h5repackfile + "\" \"" + self.eng.config.hdf_file + "\" \"" + new_path + "\""
-            out = ud.exe_call(call)
-            if 0 == out and os.path.isfile(new_path):
-                os.remove(self.eng.config.hdf_file)
-                os.rename(new_path, self.eng.config.hdf_file)
-
     def recursive_repack_hdf5(self, e=None):
+        """Compact every HDF5 file in a folder that the user chooses."""
         repack_dir = FileDialogs.open_dir_dialog(message="Select directory to repack")
-        if repack_dir:
-            for root, dirs, files in os.walk(repack_dir):
-                for name in files:
-                    if name.endswith('.hdf5'):
-                        name = os.path.join(root, name)
-                        print("Repacking: ", name)
-                        new_path = name.replace(".hdf5", "temp.hdf5")
-                        call = "\"" + self.eng.config.h5repackfile + "\" \"" + name + "\" \"" + new_path + "\""
-                        out = ud.exe_call(call)
-                        if 0 == out and os.path.isfile(new_path):
-                            os.remove(name)
-                            os.rename(new_path, name)
-            print("Done Repacking")
+        if not repack_dir:
+            return
+        repacked = compact = failed = 0
+        for root, dirs, files in os.walk(repack_dir):
+            for name in files:
+                if not name.endswith('.hdf5'):
+                    continue
+                path = os.path.join(root, name)
+                try:
+                    saved = repack_hdf5(path)
+                except Exception as error:
+                    failed += 1
+                    print(f"Could not compact {path}. {error}")
+                    continue
+                if saved:
+                    repacked += 1
+                    print(f"Removed {saved / 1e6:.1f} MB of unused space from {path}")
+                else:
+                    compact += 1
+        summary = f"Repacked: {repacked}. Already compact: {compact}. Failed: {failed}."
+        print(summary)
+        self.view.SetStatusText(summary, number=5)
 
     def on_undo(self, e=None):
         """
-        Manual Test
-        :param e:
-        :return:
+        Restore the previous settings.
         """
         self.export_config()
         self.eng.undo()
@@ -794,9 +790,7 @@ class MetaUniDecBase(UniDecPres):
 
     def on_redo(self, e=None):
         """
-        Manual Test
-        :param e:
-        :return:
+        Reapply the settings that were last undone.
         """
         self.export_config()
         self.eng.redo()
@@ -820,46 +814,22 @@ class UniDecApp(MetaUniDecBase):
     Presenter contains UniDec engine at self.eng and main GUI window at self.view
     """
 
+    dev_startup_name = "MetaUniDec"
+
     def __init__(self, *args, **kwargs):
         """
-        Initialize App, Tested
-        :param args:
-        :param kwargs:
-        :return: UniDecApp object
+        Create the engine and the main window. All arguments are passed to MetaUniDecBase.
         """
         MetaUniDecBase.__init__(self, *args, **kwargs)
         self.init(*args, **kwargs)
         self.chrommode = False
-        # self.on_open(0)
-        try:
-            if False:
-                # testdir = "C:\Data\Others\\unidec test data set"
-                # testfile = "test.hdf5"
-                testdir = "C:\\Data\\TestSpectra"
-                testfile = "JAW.hdf5"
-                testpath = os.path.join(testdir, testfile)
-
-                self.open_file(testpath)
-                # self.on_pick_peaks()
-
-                # self.on_match()
-                # self.on_autoformat()
-
-        except:
-            pass
-        # self.on_animate_annotated_mass()
 
     def init(self, *args, **kwargs):
         """
-        Initialize Engine and View. Load defaults. Tested
-        :param args:
-        :param kwargs:
-        :return:
+        Create the engine and the main window, then open self.infile if it was set at startup.
         """
         from unidec.metaunidec import mudeng, mudview
 
-        pub.subscribe(self.on_get_mzlimits, 'mzlimits')
-        pub.subscribe(self.on_left_click, 'left_click')
 
         self.eng = mudeng.MetaUniDec()
 
@@ -876,44 +846,45 @@ class UniDecApp(MetaUniDecBase):
 
     def on_open(self, e):
         """
-        Manual Test - Passed
-        :param e:
-        :return:
+        Choose an HDF5 file in a dialog and open it.
         """
         print("Opening")
         dlg = wx.FileDialog(self.view, "Choose a data file in HDF5 format", '', "", "*.hdf5*")
-        if dlg.ShowModal() == wx.ID_OK:
-            self.view.SetStatusText("Opening", number=5)
-            filename = dlg.GetFilename()
-            print("Opening: ", filename)
-            if os.path.splitext(filename)[1] != ".hdf5":
-                print("Need HDF5 file")
-                return
-            dirname = dlg.GetDirectory()
-            self.eng.config.dirname = dirname
-            self.eng.config.hdf_file = os.path.join(dirname, filename)
-            self.open_file(self.eng.config.hdf_file)
-        dlg.Destroy()
+        try:
+            if dlg.ShowModal() == wx.ID_OK:
+                self.view.SetStatusText("Opening", number=5)
+                filename = dlg.GetFilename()
+                print("Opening: ", filename)
+                if os.path.splitext(filename)[1] != ".hdf5":
+                    print("Need HDF5 file")
+                    return
+                dirname = dlg.GetDirectory()
+                self.eng.config.dirname = dirname
+                self.eng.config.hdf_file = os.path.join(dirname, filename)
+                self.open_file(self.eng.config.hdf_file)
+        finally:
+            dlg.Destroy()
         pass
 
     def on_open_csv(self, e):
         """
-        :param e:
-        :return:
+        Choose a CSV sequence file in a dialog, then build and open the HDF5 file it describes.
         """
         print("Opening")
         dlg = wx.FileDialog(self.view, "Choose a sequence file in CSV format", '', "", "*.csv*")
-        if dlg.ShowModal() == wx.ID_OK:
-            self.view.SetStatusText("Opening", number=5)
-            filename = dlg.GetFilename()
-            print("Opening: ", filename)
-            if os.path.splitext(filename)[1] != ".csv":
-                print("Need CSV file")
-                return
-            dirname = dlg.GetDirectory()
-            path = os.path.join(dirname, filename)
-            self.open_csv(path)
-        dlg.Destroy()
+        try:
+            if dlg.ShowModal() == wx.ID_OK:
+                self.view.SetStatusText("Opening", number=5)
+                filename = dlg.GetFilename()
+                print("Opening: ", filename)
+                if os.path.splitext(filename)[1] != ".csv":
+                    print("Need CSV file")
+                    return
+                dirname = dlg.GetDirectory()
+                path = os.path.join(dirname, filename)
+                self.open_csv(path)
+        finally:
+            dlg.Destroy()
         pass
 
     def on_plate_viewer(self, e=None):
@@ -932,9 +903,10 @@ class UniDecApp(MetaUniDecBase):
 
     def open_file(self, path=None):
         """
-        Tested
-        :param path:
-        :return:
+        Open an HDF5 file, load its settings, and plot its spectra.
+
+        :param path: Path of the HDF5 file. Default is None, which uses self.eng.config.hdf_file.
+        :return: None
         """
         tstart = time.perf_counter()
         self.view.clear_plots()
@@ -958,12 +930,11 @@ class UniDecApp(MetaUniDecBase):
 
         self.write_to_recent(self.eng.config.hdf_file)
         self.view.menu.update_recent()
+        self.track_hdf5(self.eng.config.hdf_file)
 
     def makeplot9(self, e=None):
         """
-        Tested
-        :param e:
-        :return:
+        Plot the charge distributions of the spectra in self.view.plot9, offset vertically by config.separation.
         """
         spectra = self.eng.data.get_spectra()
 
@@ -992,11 +963,11 @@ class UniDecApp(MetaUniDecBase):
 
     def makeplot6(self, e=None, show="height"):
         """
-        Plots bar chart of peak heights or areas. Tested
+        Plots bar chart of peak heights or areas.
         :param e: unused event
         :param show: What parameter to plot
-        "height" will plot p.height for p in self.eng.pks.peaks
-        "integral" will plot p.integral
+            "height" will plot p.height for p in self.eng.pks.peaks
+            "integral" will plot p.integral
         :return: None
         """
         if self.eng.pks.plen > 0:
@@ -1011,7 +982,9 @@ class UniDecApp(MetaUniDecBase):
             else:
                 mult = 1
 
-            for i, s in enumerate(self.eng.data.spectra[::mult]):
+            all_spectra = self.eng.data.spectra
+            for i in range(0, len(all_spectra), mult):
+                s = all_spectra[i]
                 if s.ignore == 0:
                     num += 1
                     ints.append(0.0000000001)
@@ -1035,7 +1008,8 @@ class UniDecApp(MetaUniDecBase):
             self.view.plot6.barplottop(list(range(0, num)), ints, labs, cols, "Species", "Intensity",
                                        "Peak Intensities", repaint=False)
             num = 0
-            for i, s in enumerate(self.eng.data.spectra[::mult]):
+            for i in range(0, len(all_spectra), mult):
+                s = all_spectra[i]
                 if s.ignore == 0:
                     num += 1
                     for p in self.eng.pks.peaks:
@@ -1047,8 +1021,7 @@ class UniDecApp(MetaUniDecBase):
 
     def makeplot8(self):
         """
-        Tested
-        :return:
+        Plot the extracted intensities as a 2D grid of peaks vs. variable 1 in self.view.plot8.
         """
         try:
             self.view.plot8.clear_plot()
@@ -1091,9 +1064,11 @@ class UniDecApp(MetaUniDecBase):
 
     def on_replot(self, e=None, plotsums=True):
         """
-        Tested
-        :param e:
-        :return:
+        Save the current settings and redraw the plots.
+
+        :param e: unused event
+        :param plotsums: Whether to add the summed mass spectrum and peak markers to plot2
+        :return: None
         """
         self.view.SetStatusText("Replotting", number=5)
         self.export_config()
@@ -1108,9 +1083,7 @@ class UniDecApp(MetaUniDecBase):
 
     def on_delete(self, e=None):
         """
-        Manual test - Passed
-        :param e:
-        :return:
+        Redraw the peak plots after peaks are removed from the peak panel.
         """
         # self.eng.pick_peaks()
         self.makeplot2_mud()
@@ -1122,7 +1095,7 @@ class UniDecApp(MetaUniDecBase):
 
     def on_left_click(self, xpos, ypos):
         """
-        Triggered by pubsub from plot windows.
+        Handle a left click on the spectrum plot.
         Gets a m/z peak near the click, stores it, and waits for another click.
         When two clicks has been performed, it tries to calculate the mass from their m/z value.
         Manual Test - Passed
@@ -1130,7 +1103,6 @@ class UniDecApp(MetaUniDecBase):
         :param ypos: y position fed from event
         :return: None
         """
-        plot = True
         if xpos is not None and ypos is not None:
             # print "x=%.2f y=%.2f" % (xpos, ypos)
             # Determine the limits for local max determination
@@ -1156,11 +1128,12 @@ class UniDecApp(MetaUniDecBase):
                     self.view.plot1.x1, self.view.plot1.x2 = self.view.plot1.x2, self.view.plot1.x1
                 print("m/z values:", self.view.plot1.x1, self.view.plot1.x2)
                 # Solve for the mass and charges
-                mass, z1, z2 = ud.solve_for_mass(self.view.plot1.x1, self.view.plot1.x2)
+                mass, z1, z2 = ud.solve_for_mass(self.view.plot1.x1, self.view.plot1.x2,
+                                                 adductmass=self.eng.config.adductmass)
                 outstring = "Mass=%.2f z=%d, %d" % (mass, z1, z2)
                 print(outstring)
 
-                if np.all(np.abs(np.array(self.view.plot1.mlist) - mass) > window * z1 * 0.0) and plot:
+                if np.all(np.abs(np.array(self.view.plot1.mlist) - mass) > 0):
                     self.view.plot1.mlist.append(mass)
 
                     newcolor = 'ybgrcmk'[len(self.view.plot1.mlist) % 6]
@@ -1175,18 +1148,17 @@ class UniDecApp(MetaUniDecBase):
                     self.view.plot1.addtext(str(mass), np.amax(self.eng.data.data2[:, 0]) * 0.97,
                                             maxy - 0.05 * len(self.view.plot1.mlist) * maxy, vlines=False,
                                             color=newcolor)
-                elif plot:
+                else:
                     index = ud.nearestunsorted(np.array(self.view.plot1.mlist), mass)
                     newcolor = self.view.plot1.colors[index]
 
-                if plot:
-                    # Add the charge state assignments to the plot
-                    pad = 0.05 * np.amax(self.eng.data.data2[:, 1])
-                    y1 = ud.interp_val(self.eng.data.data2, self.view.plot1.x1) + pad
-                    y2 = ud.interp_val(self.eng.data.data2, self.view.plot1.x2) + pad
-                    self.view.plot1.addtext(str(int(z1)), self.view.plot1.x1, y1, color=newcolor)
-                    self.view.plot1.addtext(str(int(z2)), self.view.plot1.x2, y2, color=newcolor)
-                    # Remove the legend
+                # Add the charge state assignments to the plot
+                pad = 0.05 * np.amax(self.eng.data.data2[:, 1])
+                y1 = ud.interp_val(self.eng.data.data2, self.view.plot1.x1) + pad
+                y2 = ud.interp_val(self.eng.data.data2, self.view.plot1.x2) + pad
+                self.view.plot1.addtext(str(int(z1)), self.view.plot1.x1, y1, color=newcolor)
+                self.view.plot1.addtext(str(int(z2)), self.view.plot1.x2, y2, color=newcolor)
+                # Remove the legend
 
                 # Reset and write out values
                 self.view.SetStatusText(outstring, number=5)
@@ -1195,62 +1167,71 @@ class UniDecApp(MetaUniDecBase):
 
     def on_import_mzml(self, e):
         """
-        Manual Test - Passed
-        :param e:
-        :return:
+        Convert mzML or Thermo Raw files to HDF5 files by combining scans in time steps, then open the last one.
+
+        Asks for the time step in minutes unless every file is DIA-PTCR data.
         """
         paths = FileDialogs.open_multiple_files_dialog(message="Choose ramp data files mzml or Thermo Raw format",
                                                        file_type="All Files|*.*| Thermo RAW files (*.RAW)|*.RAW|mzML files (*.mzML)|*.mzML")
-        print("Paths:", paths)
-        if paths is not None:
-            dlg = miscwindows.SingleInputDialog(self.view)
-            dlg.initialize_interface("Timestep", "Enter ramp timestep to compress in minutes:", defaultvalue=str(1.0))
-            dlg.ShowModal()
-            timestep = dlg.value
+        if paths:
+            timestep = 1.0
+            if not all(self.eng.should_import_dia_ptcr(path) for path in paths):
+                dlg = miscwindows.SingleInputDialog(self.view)
+                dlg.initialize_interface("Timestep", "Enter ramp timestep to compress in minutes:", defaultvalue=str(1.0))
+                if dlg.ShowModal() == wx.ID_CANCEL:
+                    return
+                timestep = dlg.value
+            print("Paths:", paths)
             self.eng.import_mzml(paths, timestep=timestep)
 
-            print("Opening Just Created File:", self.eng.outpath)
-            self.open_file(self.eng.outpath)
+            if self.eng.outpath:
+                print("Opening Just Created File:", self.eng.outpath)
+                self.open_file(self.eng.outpath)
 
     def on_import_mzml_scans(self, e):
         """
-        Manual Test - Passed
-        :param e:
-        :return:
+        Convert mzML or Thermo Raw files to HDF5 files by combining a fixed number of scans, then open the last one.
+
+        Asks for the number of scans in each step unless every file is DIA-PTCR data.
         """
         paths = FileDialogs.open_multiple_files_dialog(message="Choose ramp data files mzml or Thermo Raw format",
                                                        file_type="All Files|*.*| Thermo RAW files (*.RAW)|*.RAW|mzML files (*.mzML)|*.mzML")
-        if paths is not None:
-            dlg = miscwindows.SingleInputDialog(self.view)
-            dlg.initialize_interface("Scan Step", "Enter number of scans to compress:", defaultvalue=str(1.0))
-            dlg.ShowModal()
-            scanstep = dlg.value
+        if paths:
+            scanstep = 1
+            if not all(self.eng.should_import_dia_ptcr(path) for path in paths):
+                dlg = miscwindows.SingleInputDialog(self.view)
+                dlg.initialize_interface("Scan Step", "Enter number of scans to compress:", defaultvalue=str(1.0))
+                if dlg.ShowModal() == wx.ID_CANCEL:
+                    return
+                scanstep = dlg.value
             self.eng.import_mzml(paths, scanstep=scanstep)
 
-            print("Opening Just Created File:", self.eng.outpath)
-            self.open_file(self.eng.outpath)
+            if self.eng.outpath:
+                print("Opening Just Created File:", self.eng.outpath)
+                self.open_file(self.eng.outpath)
 
     def on_import_multiple_times(self, e):
         """
-        Manual Test - Passed 2 RAW's, 2 mzml
-        :param e:
-        :return:
+        Extract the same time window from several mzML or Thermo Raw files into one HDF5 file, then open it.
         """
         paths = FileDialogs.open_multiple_files_dialog(message="Choose ramp data files mzml or Thermo Raw format",
                                                        file_type="All Files|*.*| Thermo RAW files (*.RAW)|*.RAW|mzML files (*.mzML)|*.mzML")
         if paths is not None:
             dlg = miscwindows.SingleInputDialog(self.view)
             dlg.initialize_interface("Time point", "Enter start time point:", defaultvalue=str(0.0))
-            dlg.ShowModal()
+            if dlg.ShowModal() == wx.ID_CANCEL:
+                return
             starttp = dlg.value
             dlg = miscwindows.SingleInputDialog(self.view)
             dlg.initialize_interface("Time point", "Enter end time point:", defaultvalue=str(1.0))
-            dlg.ShowModal()
+            if dlg.ShowModal() == wx.ID_CANCEL:
+                return
             endtp = dlg.value
 
             dlg = miscwindows.SingleInputDialog(self.view)
             dlg.initialize_interface("Name", "Enter name of final file (.hdf5 not required):", defaultvalue="")
-            dlg.ShowModal()
+            if dlg.ShowModal() == wx.ID_CANCEL:
+                return
             name = dlg.value
             # Dummy checks
             if float(endtp) < float(starttp) or float(endtp) < 0 or float(starttp) < 0:
@@ -1260,8 +1241,9 @@ class UniDecApp(MetaUniDecBase):
                 self.eng.import_mzml(paths, timestep=timestep, name=name, starttp=float(starttp),
                                      endtp=float(endtp))
 
-            print("Opening Just Created File:", self.eng.outpath)
-            self.open_file(self.eng.outpath)
+            if self.eng.outpath:
+                print("Opening Just Created File:", self.eng.outpath)
+                self.open_file(self.eng.outpath)
 
     def on_import_multiple_scans(self, e):
         paths = FileDialogs.open_multiple_files_dialog(message="Choose ramp data files mzml or Thermo Raw format",
@@ -1269,22 +1251,25 @@ class UniDecApp(MetaUniDecBase):
         if paths is not None:
             dlg = miscwindows.SingleInputDialog(self.view)
             dlg.initialize_interface("Scan Start", "Enter starting scan desired:", defaultvalue=str(1))
-            dlg.ShowModal()
+            if dlg.ShowModal() == wx.ID_CANCEL:
+                return
             startscan = dlg.value
             dlg = miscwindows.SingleInputDialog(self.view)
             dlg.initialize_interface("Scan End", "Enter ending scan desired:", defaultvalue=str(1))
-            dlg.ShowModal()
+            if dlg.ShowModal() == wx.ID_CANCEL:
+                return
             endscan = dlg.value
             dlg = miscwindows.SingleInputDialog(self.view)
-            dlg = miscwindows.SingleInputDialog(self.view)
             dlg.initialize_interface("Name", "Enter name of final file (.hdf5 not required):", defaultvalue="")
-            dlg.ShowModal()
+            if dlg.ShowModal() == wx.ID_CANCEL:
+                return
             name = dlg.value
             # + 1 including the endscan
             self.eng.import_mzml(paths, startscan=int(startscan), endscan=(int(endscan) + 1), name=name)
 
-            print("Opening Just Created File:", self.eng.outpath)
-            self.open_file(self.eng.outpath)
+            if self.eng.outpath:
+                print("Opening Just Created File:", self.eng.outpath)
+                self.open_file(self.eng.outpath)
 
     def on_wizard(self, e=None):
         from unidec.metaunidec.meta_import_wizard.meta_import_wizard import ImportWizard
@@ -1297,9 +1282,7 @@ class UniDecApp(MetaUniDecBase):
 
     def on_new_file(self, e=None):
         """
-        Manual Test - Passed
-        :param e:
-        :return:
+        Choose a name in a dialog and create an empty HDF5 file.
         """
         path = FileDialogs.save_file_dialog(message="Name New HDF5 Save File", file_types="*.hdf5",
                                             default_file="default.hdf5")
@@ -1307,24 +1290,23 @@ class UniDecApp(MetaUniDecBase):
             self.new_file(path)
 
     def new_file(self, path):
-        """
-        Tested
-        :param path:
-        :return:
-        """
-        # self.import_config()
+        """Create an empty HDF5 project using the current GUI settings."""
+        self.view.controls.export_gui_to_config()
         self.view.clear_plots()
         self.eng.data.new_file(path)
+        self.eng.config.write_hdf5(path)
         self.open_file(path)
 
     def on_paste_spectrum(self, e=None):
         """
-        Manual Test - Passed
-        :param e:
-        :return:
+        Add a spectrum from two columns of text, m/z and intensity, on the clipboard.
+
+        Asks for a new HDF5 file first if none is open.
         """
         if self.eng.data.filename is None:
             self.on_new_file()
+            if self.eng.data.filename is None:
+                return
 
         try:
             wx.TheClipboard.Open()
@@ -1356,9 +1338,10 @@ class UniDecApp(MetaUniDecBase):
 
     def add_files(self, paths):
         """
-        Tested
-        :param paths:
-        :return:
+        Add data files as new spectra in the open HDF5 file.
+
+        :param paths: List of file paths
+        :return: None
         """
         self.view.clear_plots()
         for p in paths:
@@ -1370,12 +1353,14 @@ class UniDecApp(MetaUniDecBase):
 
     def on_add_file(self, e=None):
         """
-        Manual Test - Passed
-        :param e:
-        :return:
+        Choose data files in a dialog and add them as new spectra.
+
+        Asks for a new HDF5 file first if none is open.
         """
         if self.eng.data.filename is None:
             self.on_new_file()
+            if self.eng.data.filename is None:
+                return
 
         paths = FileDialogs.open_multiple_files_dialog(message="Choose data files in txt or mzml format")
         if paths is not None:
@@ -1384,10 +1369,9 @@ class UniDecApp(MetaUniDecBase):
 
     def on_additional_parameters(self, e=None):
         """
-        Open additional data parameter window, which hads some of the experimental and obscure variables.
+        Open additional data parameter window, which has some of the experimental and obscure variables.
         Window directly modifies self.eng.config.
         Saves config to file after window is closed.
-        Manual Test - Unused
         :param e: unused event
         :return: None
         """
@@ -1399,7 +1383,6 @@ class UniDecApp(MetaUniDecBase):
     def on_data_collector(self, e=None):
         """
         Spawns separate DataCollector window.
-        Manual Test - Failed
         :param e: unused event
         :return: None
         """
@@ -1423,10 +1406,7 @@ class UniDecApp(MetaUniDecBase):
 
     def on_ultra_meta(self, e=None):
         """
-        Spawns separate DataCollector window.
-        Manual Test - Failed
-        :param e: unused event
-        :return: None
+        Open the Ultra Meta Data Collector window, which compares results across HDF5 files.
         """
         from unidec.metaunidec import ultrameta
 
@@ -1435,9 +1415,7 @@ class UniDecApp(MetaUniDecBase):
 
     def on_batch_config(self, e=None):
         """
-        Manual Test
-        :param e:
-        :return:
+        Apply the current settings to several HDF5 files.
         """
         paths = FileDialogs.open_multiple_files_dialog(message="Choose HDF5 files to apply current config to",
                                                        file_type="*.hdf5")
@@ -1448,9 +1426,7 @@ class UniDecApp(MetaUniDecBase):
 
     def on_batch_run(self, e=None):
         """
-        Manual Test
-        :param e:
-        :return:
+        Apply the current settings to several HDF5 files and deconvolve them.
         """
         paths = FileDialogs.open_multiple_files_dialog(message="Choose HDF5 files to batch process.",
                                                        file_type="*.hdf5")
@@ -1458,14 +1434,13 @@ class UniDecApp(MetaUniDecBase):
             self.view.SetStatusText("Batch Setting Config...", number=5)
             self.eng.batch_set_config(paths)
             self.view.SetStatusText("Batch Running...", number=5)
-            self.eng.batch_run_unidec(paths)
-            self.view.SetStatusText("Batch Run Done", number=5)
+            failed = self.eng.batch_run_unidec(paths)
+            status = f"Batch Run Failed ({failed} of {len(paths)} files)" if failed else "Batch Run Done"
+            self.view.SetStatusText(status, number=5)
 
     def on_batch_extract(self, e=None):
         """
-        Manual Test
-        :param e:
-        :return:
+        Pick peaks and extract their intensities for several HDF5 files with the settings stored in each file.
         """
         paths = FileDialogs.open_multiple_files_dialog(message="Choose HDF5 files to batch extract.",
                                                        file_type="*.hdf5")
@@ -1476,9 +1451,7 @@ class UniDecApp(MetaUniDecBase):
 
     def on_batch_cre(self, e=None):
         """
-        Manual Test
-        :param e:
-        :return:
+        Apply the current settings to several HDF5 files, deconvolve them, and extract peak intensities.
         """
         paths = FileDialogs.open_multiple_files_dialog(message="Choose HDF5 files to apply current config to",
                                                        file_type="*.hdf5")
@@ -1486,44 +1459,10 @@ class UniDecApp(MetaUniDecBase):
             self.view.SetStatusText("Batch Setting Config...", number=5)
             self.eng.batch_set_config(paths)
             self.view.SetStatusText("Batch Running and Extracting...", number=5)
-            self.eng.batch_run_unidec(paths)
-            self.view.SetStatusText("Batch Extract Done", number=5)
-
-    def remake_mainwindow(self, tabbed=None):
-        """
-        Tested
-        :param tabbed:
-        :return:
-        """
-        from unidec.metaunidec import mudview
-
-        iconfile = self.view.icon_path
-        wx.GetApp().Yield()
-        self.view.on_exit()
-        self.view = []
-        self.view = mudview.Mainwindow(self, "MetaUniDec", self.eng.config, iconfile=iconfile, tabbed=tabbed)
-        self.view.Show()
-        self.view.import_config_to_gui()
-
-    def on_flip_tabbed(self, e=None):
-        """
-        Flips between tabbed plots and a single window of plots - Tested
-        :param e: wx Event or anything (will flip if not 0)
-        :return: None
-        """
-        if e != 0:
-            tabbed = (self.view.tabbed + 1) % 2
-        else:
-            tabbed = self.view.tabbed
-        self.remake_mainwindow(tabbed=tabbed)
-        try:
-            self.on_replot(e)
-        except Exception as exc:
-            print("Failed to replot when making window:", exc)
-        if self.view.tabbed == 1:
-            print("Tabbed Mode")
-        elif self.view.tabbed == 0:
-            print("Single Plot Window Mode")
+            failed = self.eng.batch_run_unidec(paths)
+            status = (f"Batch Run and Extract Failed ({failed} of {len(paths)} files)"
+                      if failed else "Batch Extract Done")
+            self.view.SetStatusText(status, number=5)
 
     def on_getting_started(self, e=None):
         helpDlg = HelpDlg(1)
@@ -1616,22 +1555,24 @@ class UniDecApp(MetaUniDecBase):
     def on_imzml_to_hdf5(self, e=None):
         print("Opening")
         dlg = wx.FileDialog(self.view, "Choose a data file in imzML format", '', "", "*.imzml*")
-        if dlg.ShowModal() == wx.ID_OK:
-            filename = dlg.GetFilename()
-            print("Opening: ", filename)
-            if os.path.splitext(filename)[1].lower() != ".imzml":
-                print("Need imzml file")
-                return
-            dirname = dlg.GetDirectory()
-            infile = os.path.join(dirname, filename)
-            outfile = os.path.splitext(infile)[0]
-            outfile = outfile + ".hdf5"
-            self.eng.imzml_to_hdf5(infile, outfile)
-            try:
-                self.open_file(outfile)
-            except Exception as e:
-                print("Error opening file:", e)
-        dlg.Destroy()
+        try:
+            if dlg.ShowModal() == wx.ID_OK:
+                filename = dlg.GetFilename()
+                print("Opening: ", filename)
+                if os.path.splitext(filename)[1].lower() != ".imzml":
+                    print("Need imzml file")
+                    return
+                dirname = dlg.GetDirectory()
+                infile = os.path.join(dirname, filename)
+                outfile = os.path.splitext(infile)[0]
+                outfile = outfile + ".hdf5"
+                self.eng.imzml_to_hdf5(infile, outfile)
+                try:
+                    self.open_file(outfile)
+                except Exception as e:
+                    print("Error opening file:", e)
+        finally:
+            dlg.Destroy()
 
     def make_image_plot(self, e=None):
         peak_index = e.id

@@ -3,7 +3,7 @@ import numpy as np
 import wx
 from unidec.modules import unidecstructure, fitting
 from unidec.modules.plotting import PlottingWindow
-from unidec.modules import miscwindows
+from unidec.modules.fft_window_base import FFTWindowBase
 from unidec.tools import win_fft_grid, nearest, peakdetect
 # import matplotlib.cm as cm
 import matplotlib as mpl
@@ -11,10 +11,10 @@ import matplotlib as mpl
 __author__ = 'Michael.Marty'
 
 
-class FFTWindow(wx.Frame):
+class FFTWindow(FFTWindowBase):
     def __init__(self, parent, data, config=None, directory=None):
 
-        wx.Frame.__init__(self, parent, title="FFT Analysis")
+        super().__init__(parent, title="FFT Analysis")
 
         # Setup initial values
         if directory is None:
@@ -198,97 +198,35 @@ class FFTWindow(wx.Frame):
             self.plot1.clear_plot()
             print("Failed Plot1", e)
         try:
-            indexdiff = ((self.diffrange[1] - self.diffrange[0]) / self.binsize) - 1
-            rowsums = []
-            rowdiff = []
-            for row in range(0, int(indexdiff)):
-                sumval = 0
-                for col in range(0, int(len(data2d) / indexdiff)):
-                    sumval += data2d[int(col * indexdiff + row), 2]
-                rowsums.append(sumval)
-                rowdiff.append(self.diffrange[0] + self.binsize + (self.binsize * row))
-            maxsum = np.amax(np.asarray(rowsums))
-            tmp = [x / maxsum for x in rowsums]
+            rowdiff = np.unique(data2d[:, 1])
+            rowsums = data2d[:, 2].reshape(-1, len(rowdiff)).sum(axis=0)
+            maxsum = np.amax(rowsums)
+            tmp = np.divide(rowsums, maxsum, out=np.zeros_like(rowsums), where=maxsum > 0)
             self.diffdat = np.transpose([rowdiff, tmp])
             self.plot3.plotrefreshtop(rowdiff, tmp, xlabel="Mass Difference", ylabel="Intensity")
         except Exception as e:
+            self.diffdat = None
             self.plot3.clear_plot()
             print("Failed Plot3", e)
 
-    def on_save_fig(self, e):
-        """
-        Saves the figures in self.directory as PNGs.
-        :param e: Unused event
-        :return: None
-        """
-        name1 = os.path.join(self.directory, "FFTFigure1.png")
-        if self.plot1.flag:
-            self.plot1.on_save_fig(e, name1)
-            # print name1
-        name2 = os.path.join(self.directory, "FFTFigure2.png")
-        if self.plot2.flag:
-            self.plot2.on_save_fig(e, name2)
-            # print name2
-        name3 = os.path.join(self.directory, "FFTFigure3.png")
-        if self.plot3.flag:
-            self.plot3.on_save_fig(e, name3)
-        name4 = os.path.join(self.directory, "FFTFigure4.png")
-        if self.plot4.flag:
-            self.plot4.on_save_fig(e, name4)
-
-    def on_save_fig_pdf(self, e):
-        """
-        Saves the figures in self.directory as PDFs.
-        :param e: Unused event
-        :return: None
-        """
-        name1 = os.path.join(self.directory, "FFTFigure1.pdf")
-        if self.plot1.flag:
-            self.plot1.on_save_fig(e, name1)
-            # print name1
-        name2 = os.path.join(self.directory, "FFTFigure2.pdf")
-        if self.plot2.flag:
-            self.plot2.on_save_fig(e, name2)
-            # print name2
-        name3 = os.path.join(self.directory, "FFTFigure3.pdf")
-        if self.plot3.flag:
-            self.plot3.on_save_fig(e, name3)
-        name4 = os.path.join(self.directory, "FFTFigure4.pdf")
-        if self.plot4.flag:
-            self.plot4.on_save_fig(e, name4)
-
-    def on_add_line(self, e):
-        """
-        Add a horizontal line to the plot to visualize a predicted mass defect.
-        Opens a dialog to input the value. Can be called more than once to add multiple lines.
-        :param e: Unused event
-        :return: None
-        """
-        dialog = miscwindows.SingleInputDialog(self)
-        dialog.initialize_interface(title="Add Line", message="Add Line at Value: ")
-        dialog.ShowModal()
-
-        try:
-            vval = float(dialog.value)
-            xlim = self.plot2.subplot1.get_xlim()
-            self.plot2.subplot1.plot((xlim[0], xlim[1]), (vval, vval), color=self.plot2.tickcolor)
-            self.plot2.repaint()
-            print(xlim, vval)
-        except Exception as e:
-            print("Failed: ", dialog.value, e)
-            pass
-
     def on_get_peaks(self, e=None, data=None):
         if data is None:
-            data=self.diffdat
+            data = getattr(self, "diffdat", None)
+        if data is None or len(data) == 0:
+            return
         print("Data range", np.amin(data[:,0]), "to", np.amax(data[:,0]))
-        peaks = peakdetect(data, window=1000.)[:, 0]
-        for p in peaks:
+        for p, _ in peakdetect(data, window=1000.):
             index = nearest(data[:, 0], p)
-            idiff = int(3 / self.binsize)
+            idiff = max(2, int(3 / self.binsize))
+            region = data[max(0, index - idiff):index + idiff + 1]
             print("Peak value:", p)
-            fit, fitdat = fitting.isolated_peak_fit(data[index - idiff:index + idiff, 0],
-                                                    data[index - idiff:index + idiff, 1], psfun=0)
+            if len(region) < 4:
+                continue
+            try:
+                fit, _ = fitting.isolated_peak_fit(region[:, 0], region[:, 1], psfun=0)
+            except (RuntimeError, ValueError) as error:
+                print("Peak fit failed:", error)
+                continue
             print("Peak Fit:", fit[1, 0], "+/-", fit[1, 1])
 
     def on_compare_regions(self, e=None):
@@ -298,7 +236,7 @@ class FFTWindow(wx.Frame):
             self.compareclicks += 1
             self.comparetext.SetLabel("Drag box(es) and click again to compare")
         # Turn off if no boxes were drawn
-        elif self.compareclicks == 1 and len(self.plot2.zoom.comparexvals) == 0:
+        elif not self.plot2.zoom.comparexvals:
             self.compareclicks = 0
             self.plot2.zoom.comparexvals = []
             self.plot2.zoom.compareyvals = []
@@ -310,8 +248,7 @@ class FFTWindow(wx.Frame):
             self.compareclicks = 1
             self.plot2.zoom.comparexvals = []
             self.plot2.zoom.compareyvals = []
-        # 2 boxes drawn, 2 clicks
-        elif len(self.plot2.zoom.comparexvals) % 2 == 0:
+        else:
             ret = self.createcompareplot()
             if ret == 1:
                 self.comparetext.SetLabel("Plot Created")
@@ -319,59 +256,32 @@ class FFTWindow(wx.Frame):
             self.plot2.zoom.compareyvals = []
             self.plot2.zoom.comparexvals = []
             self.plot2.zoom.comparemode = False
-        # Case i dont know
-        else:
-            self.comparetext.SetLabel("Unknown case found")
 
     def createcompareplot(self):
         xvals = self.plot2.zoom.comparexvals
         yvals = self.plot2.zoom.compareyvals
         data2d = win_fft_grid(self.rawdata, self.binsize, self.wbin, self.window_fwhm, self.diffrange, norm=self.norm)
-        for x in range(0, len(xvals) // 2):
-            if xvals[x * 2] > xvals[x * 2 + 1]: xvals[x * 2], xvals[x * 2 + 1] = xvals[x * 2 + 1], xvals[x * 2]
-            if yvals[x * 2] > yvals[x * 2 + 1]: yvals[x * 2], yvals[x * 2 + 1] = yvals[x * 2 + 1], yvals[x * 2]
-            # assure that x and y values are not equal
-            if xvals[x * 2] == xvals[x * 2 + 1] or yvals[x * 2] == yvals[x * 2 + 1]:
+        mz = np.unique(data2d[:, 0])
+        differences = np.unique(data2d[:, 1])
+        intensities = data2d[:, 2].reshape(len(mz), len(differences))
+        regions = []
+        for i in range(0, len(xvals), 2):
+            x0, x1 = sorted(nearest(mz, x) for x in xvals[i:i + 2])
+            y0, y1 = sorted(nearest(differences, y) for y in yvals[i:i + 2])
+            if x0 == x1 or y0 == y1:
                 self.comparetext.SetLabel("Line or point drawn, please try again.")
                 return 0
-        # Round to nearest value, find index for that value
-        nearestxvalind = []
-        for val in xvals:
-            roundedval = self.wbin * round(val / self.wbin)
-            nearestxvalind.append(nearest(data2d[:, 0], roundedval))
-        nearestyvalind = []
-        indexdiff = ((self.diffrange[1] - self.diffrange[0]) / self.binsize) - 1
-        for val in yvals:
-            roundedval = self.binsize * round(val / self.binsize)
-            nearestyvalind.append(nearest(data2d[0:int(indexdiff), 1], roundedval))
-        # Sum up the rows in each box
-        boxsums = []
-        rowdiffs = []
-        maxsum = 0
-        for x in range(0, len(xvals) // 2):
-            rowsums = []
-            tmpdiff = []
-            for row in range(nearestyvalind[x * 2], nearestyvalind[x * 2 + 1]):
-                sumval = 0
-                for col in range(nearestxvalind[x * 2], nearestxvalind[x * 2 + 1], int(indexdiff)):
-                    sumval += data2d[int(col + row), 2]
-                rowsums.append(sumval)
-                tmpdiff.append(self.diffrange[0] + self.binsize + (self.binsize * row))
-                if sumval > maxsum:
-                    maxsum = sumval
-            boxsums.append(rowsums)
-            rowdiffs.append(tmpdiff)
-        # colormap = cm.get_cmap('rainbow', len(xvals) / 2)
-        colormap = mpl.colormaps['rainbow'].resampled(len(xvals) / 2)
-        cols = colormap(np.arange(len(xvals) / 2))
-        tmp = [y / maxsum for y in boxsums[0]]
-        self.on_get_peaks(data=np.transpose([rowdiffs[0],tmp]))
-        self.plot4.plotrefreshtop(rowdiffs[0], tmp, color=cols[0],
-                                  xlabel="Mass Difference", ylabel="Intensity", linestyle="solid")
-        for x in range(1, len(xvals) // 2):
-            tmp = [y / maxsum for y in boxsums[x]]
-            self.on_get_peaks(data=np.transpose([rowdiffs[x], tmp]))
-            self.plot4.plotadd(rowdiffs[x], tmp, cols[x], None)
+            regions.append((differences[y0:y1], intensities[x0:x1, y0:y1].sum(axis=0)))
+        colors = mpl.colormaps["rainbow"].resampled(len(regions))
+        maxsum = max(np.amax(values) for _, values in regions)
+        for i, (spacing, values) in enumerate(regions):
+            normalized = np.divide(values, maxsum, out=np.zeros_like(values), where=maxsum > 0)
+            self.on_get_peaks(data=np.column_stack((spacing, normalized)))
+            if i == 0:
+                self.plot4.plotrefreshtop(spacing, normalized, color=colors(i),
+                                          xlabel="Mass Difference", ylabel="Intensity", linestyle="solid")
+            else:
+                self.plot4.plotadd(spacing, normalized, colors(i), None)
         self.plot4.repaint()
         return 1
 

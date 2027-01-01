@@ -21,7 +21,7 @@ jobs:
   platform-workflows:
     name: ${{ matrix.name }} / Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.timeout || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -36,13 +36,14 @@ jobs:
             python-version: "3.12"
             build_native: true
             gui_tests: false
+          - name: Linux
+            os: ubuntu-24.04
+            python-version: "3.10"
+            build_native: true
+            gui_tests: false
+            timeout: 15
           - name: macOS ARM64
             os: macos-15
-            python-version: "3.12"
-            build_native: true
-            gui_tests: true
-          - name: macOS Intel
-            os: macos-15-intel
             python-version: "3.12"
             build_native: true
             gui_tests: true
@@ -58,7 +59,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out UniDecImporter fixtures
-        if: matrix.gui_tests
+        if: matrix.gui_tests || matrix.python-version == '3.10'
         uses: actions/checkout@v7
         with:
           repository: michaelmarty/UniDecImporter
@@ -99,13 +100,13 @@ jobs:
 
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes libfftw3-dev libhdf5-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install --yes libhdf5-dev pkg-config
 
       - name: Install macOS native dependencies
         if: runner.os == 'macOS'
         run: |
           brew untap aws/tap 2>/dev/null || true
-          brew install fftw hdf5 libomp pkg-config
+          brew install hdf5 libomp pkg-config
 
       - name: Build native UniDec
         if: matrix.build_native
@@ -128,10 +129,16 @@ jobs:
         run: python tests/run_automatic_tests.py
 
       - name: Run headless engine and native tests
-        if: ${{ !matrix.gui_tests }}
+        if: ${{ !matrix.gui_tests && matrix.python-version != '3.10' }}
         run: |
           python -m unittest discover -s tests -p "test_im_engine_split.py" -v
           python -m unittest discover -s tests -p "test_native_build.py" -v
+
+      - name: Run every headless test on the oldest supported Python
+        if: matrix.python-version == '3.10'
+        env:
+          UNIDEC_REQUIRE_NATIVE_WORKFLOWS: "1"
+        run: python tests/run_headless_tests.py
 
   windows-native-builds:
     if: github.event_name != 'push'
@@ -153,7 +160,7 @@ jobs:
 
     env:
       ONEAPI_WINDOWS_URL: https://registrationcenter-download.intel.com/akdlm/IRC_NAS/bae85ab1-cfcd-4251-8d42-a0c27949ea33/intel-oneapi-toolkit-2026.0.0.193_offline.exe
-      ONEAPI_WINDOWS_COMPONENTS: intel.oneapi.win.cpp-dpcpp-common
+      ONEAPI_WINDOWS_COMPONENTS: intel.oneapi.win.cpp-dpcpp-common:intel.oneapi.win.mkl.devel
 
     steps:
       - name: Check out UniDec
@@ -173,7 +180,7 @@ jobs:
         shell: pwsh
         run: |
           $vcpkgRoot = (Resolve-Path -LiteralPath $env:VCPKG_INSTALLATION_ROOT).Path.Replace('\', '/')
-          & "$vcpkgRoot/vcpkg.exe" install "hdf5[hl]:${{ matrix.triplet }}" "fftw3:${{ matrix.triplet }}"
+          & "$vcpkgRoot/vcpkg.exe" install "hdf5[hl]:${{ matrix.triplet }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $hdf5Libraries = "$vcpkgRoot/installed/${{ matrix.triplet }}/lib"
           if (-not (Get-ChildItem -LiteralPath $hdf5Libraries -Filter '*hdf5*hl*.lib')) {
@@ -181,7 +188,7 @@ jobs:
           }
           "VCPKG_ROOT_PATH=$vcpkgRoot" >> $env:GITHUB_ENV
 
-      - name: Install Intel oneAPI C compiler
+      - name: Install Intel oneAPI C compiler and MKL
         if: matrix.compiler == 'IntelLLVM'
         shell: cmd
         run: |
@@ -224,11 +231,14 @@ jobs:
           if errorlevel 1 exit /b 1
           call "C:\Program Files (x86)\Intel\oneAPI\compiler\latest\env\vars.bat"
           if errorlevel 1 exit /b 1
+          call "C:\Program Files (x86)\Intel\oneAPI\mkl\latest\env\vars.bat"
+          if errorlevel 1 exit /b 1
           set "CC=icx-cl"
           set "CXX=icx-cl"
-          cmake -S unidec/src -B build/unidec-windows-intel -G Ninja -DCMAKE_BUILD_TYPE=Release -DUNIDEC_REQUIRE_INTELLLVM=ON -DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT_PATH%/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DHDF5_ROOT=%VCPKG_ROOT_PATH%/installed/${{ matrix.triplet }} -DFFTW_ROOT=%VCPKG_ROOT_PATH%/installed/${{ matrix.triplet }}
+          cmake -S unidec/src -B build/unidec-windows-intel -G Ninja -DCMAKE_BUILD_TYPE=Release -DUNIDEC_REQUIRE_INTELLLVM=ON -DUNIDEC_REQUIRE_MKL=ON -DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT_PATH%/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DHDF5_ROOT=%VCPKG_ROOT_PATH%/installed/${{ matrix.triplet }}
+          rem A failed link can return a negative code. The older program in the source must not be used then.
           cmake --build build/unidec-windows-intel --parallel
-          if errorlevel 1 exit /b 1
+          if not "%errorlevel%"=="0" exit /b 1
           for %%D in (libiomp5md.dll libmmd.dll svml_dispmd.dll) do (
             for /f "delims=" %%P in ('where %%D') do copy /y "%%P" "unidec\bin\%%D"
             if not exist "unidec\bin\%%D" (
@@ -245,7 +255,6 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT_PATH/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} `
             -DHDF5_ROOT="$env:VCPKG_ROOT_PATH/installed/${{ matrix.triplet }}" `
-            -DFFTW_ROOT="$env:VCPKG_ROOT_PATH/installed/${{ matrix.triplet }}" `
             -DUNIDEC_ENABLE_OPENMP=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build/unidec-windows-arm64 --config Release --parallel

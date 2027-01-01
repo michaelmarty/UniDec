@@ -39,22 +39,24 @@
 #include "h5io.h"
 
 void readfile(const char *infile, int lengthmz, float *dataMZ, float *dataInt);
-void readfile3(char *infile, int lengthmz, float *array1, float *array2, float *array3);
+void read_text_columns(const char *infile, int length, int width, float *const columns[]);
+void readfile3(const char *infile, int lengthmz, float *array1, float *array2, float *array3);
 void readfile3bin(const char *infile, int lengthmz, float *array1, float *array2, float *array3);
 void readfile1bin(const char *infile, int lengthmz, float *data);
-void write1D(char *outfile, char *suffix, const float *array, int length);
-void write2D(char *outfile, char *suffix, const float *array1, const float *array2, int length);
-void write3D(char *outfile, char *suffix, const float *array1, const float *array2, const float *array3, int length);
-void writefile1bin(const char *outstring, int lengthmz, const float *data);
+int finish_output_file(FILE *file, const char *path, int write_failed);
+int write1D(char *outfile, char *suffix, const float *array, int length);
+int write2D(char *outfile, char *suffix, const float *array1, const float *array2, int length);
+// int write3D(char *outfile, char *suffix, const float *array1, const float *array2, const float *array3, int length);
+int writefile1bin(const char *outstring, int lengthmz, const float *data);
 void readmfile(const char *infile, int mfilelen, float *testmasses);
 int getfilelength(const char *infile);
 int getfilelengthbin(const char *infile, int size, int width);
 
 void ReadInputs(Config* config, Input* inp);
 UDIO_EXPORTS void SetupZtab(Config config, Input *inp);
-void WritePeaks(Config config, const Decon* decon);
-void WriteDecon(Config config, const Decon* decon, const Input* inp);
-void WriteGlobalOutputs(Config config, Decon decon, float totaltime);
+int WritePeaks(Config config, const Decon* decon);
+int WriteDecon(Config config, const Decon* decon, const Input* inp);
+int WriteGlobalOutputs(Config config, Decon decon, float totaltime);
 void ManualAssign(const float* dataMZ, char* barr, const int* nztab, Config config);
 
 #endif //UDIO_H

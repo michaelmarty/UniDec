@@ -74,6 +74,11 @@ unidec/bin/Example Data/IsoDec/test9_unidecfiles*
 Scripts/Importers/reader_tester.py
 /Scripts/MTM/HR/data.txt
 unidec/src/cmake-build*
+# Engines built by build_native.sh. The Windows ones are tracked.
+/unidec/bin/unideclinux
+/unidec/bin/unidecmac
+/unidec/bin/libunideclib.so
+/unidec/bin/libunideclib.dylib
 unidec/src/x64
 unidec/src/.vs
 unidec/src/Makefile
@@ -98,3 +103,4 @@ unidec/src/CMakeFiles/
 /unidec/bin/Example Data/IMMS/aqpz_unidecfiles/aqpz_massccs.bin
 /unidec/bin/Example Data/IMMS/aqpz_unidecfiles/aqpz_mzgrid.bin
 /unidec/bin/Example Data/IsoDec/ca_etd_unidecfiles/input.dat
+/dev_startup.json

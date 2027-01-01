@@ -1,19 +1,18 @@
 import os
-from copy import deepcopy
 import numpy as np
 import wx
 from unidec.modules import unidecstructure
 from unidec.modules.plotting import PlottingWindow
-from unidec.modules import miscwindows
+from unidec.modules.fft_window_base import FFTWindowBase
 from unidec.tools import double_fft_diff, mergedata, datachop
 
 __author__ = 'Michael.Marty'
 
 
-class FFTWindow(wx.Frame):
+class FFTWindow(FFTWindowBase):
     def __init__(self, parent, datalist, xvals=None, config=None, directory=None):
 
-        wx.Frame.__init__(self, parent, title="FFT Analysis")
+        super().__init__(parent, title="FFT Analysis")
 
         # Setup initial values
         if directory is None:
@@ -35,7 +34,7 @@ class FFTWindow(wx.Frame):
 
         if xvals is None:
             xvals = np.arange(0, len(datalist))
-        self.xvals = xvals
+        self.xvals = np.asarray(xvals)
 
         self.datalist = np.array(datalist)
         mins = []
@@ -147,34 +146,29 @@ class FFTWindow(wx.Frame):
         :return: None
         """
         try:
-
-            try:
-                self.binsize = float(self.ctlbinsize.GetValue())
-            except ValueError:
-                self.binsize = 1
-                self.ctlbinsize.SetValue(str(self.binsize))
-
-            try:
-                self.maxmz = float(self.ctlmaxmz.GetValue())
-                self.minmz = float(self.ctlminmz.GetValue())
-            except ValueError:
-                self.minmz = self.xlims[0]
-                self.maxmz = self.xlims[1]
-                self.ctlmaxmz.SetValue(str(self.maxmz))
-                self.ctlminmz.SetValue(str(self.minmz))
-
-            try:
-                self.diffrange[0] = float(self.ctlmin.GetValue())
-                self.diffrange[1] = float(self.ctlmax.GetValue())
-            except ValueError:
-                pass
-
-            try:
-                self.config.separation = float(self.ctlsep.GetValue())
-            except ValueError:
-                pass
+            self.binsize = float(self.ctlbinsize.GetValue())
         except ValueError:
-            print("Failed to get from gui")
+            self.binsize = 1
+            self.ctlbinsize.SetValue(str(self.binsize))
+
+        try:
+            self.maxmz = float(self.ctlmaxmz.GetValue())
+            self.minmz = float(self.ctlminmz.GetValue())
+        except ValueError:
+            self.minmz = self.xlims[0]
+            self.maxmz = self.xlims[1]
+            self.ctlmaxmz.SetValue(str(self.maxmz))
+            self.ctlminmz.SetValue(str(self.minmz))
+
+        try:
+            self.diffrange[:] = [float(self.ctlmin.GetValue()), float(self.ctlmax.GetValue())]
+        except ValueError:
+            pass
+
+        try:
+            self.config.separation = float(self.ctlsep.GetValue())
+        except ValueError:
+            pass
 
     def fft_process(self, e=None):
         maxes = []
@@ -243,80 +237,15 @@ class FFTWindow(wx.Frame):
             self.plot2.clear_plot()
             print("Failed Plot2",e)
 
-    def on_save_fig(self, e):
-        """
-        Saves the figures in self.directory as PNGs.
-        :param e: Unused event
-        :return: None
-        """
-        name1 = os.path.join(self.directory, "FFTFigure1.png")
-        if self.plot1.flag:
-            self.plot1.on_save_fig(e, name1)
-            # print name1
-        name2 = os.path.join(self.directory, "FFTFigure2.png")
-        if self.plot2.flag:
-            self.plot2.on_save_fig(e, name2)
-            # print name2
-        name3 = os.path.join(self.directory, "FFTFigure3.png")
-        if self.plot3.flag:
-            self.plot3.on_save_fig(e, name3)
-        name4 = os.path.join(self.directory, "FFTFigure4.png")
-        if self.plot4.flag:
-            self.plot4.on_save_fig(e, name4)
-
-    def on_save_fig_pdf(self, e):
-        """
-        Saves the figures in self.directory as PDFs.
-        :param e: Unused event
-        :return: None
-        """
-        name1 = os.path.join(self.directory, "FFTFigure1.pdf")
-        if self.plot1.flag:
-            self.plot1.on_save_fig(e, name1)
-            # print name1
-        name2 = os.path.join(self.directory, "FFTFigure2.pdf")
-        if self.plot2.flag:
-            self.plot2.on_save_fig(e, name2)
-            # print name2
-        name3 = os.path.join(self.directory, "FFTFigure3.pdf")
-        if self.plot3.flag:
-            self.plot3.on_save_fig(e, name3)
-        name4 = os.path.join(self.directory, "FFTFigure4.pdf")
-        if self.plot4.flag:
-            self.plot4.on_save_fig(e, name4)
-
-    def on_add_line(self, e):
-        """
-        Add a horizontal line to the plot to visualize a predicted mass defect.
-        Opens a dialog to input the value. Can be called more than once to add multiple lines.
-        :param e: Unused event
-        :return: None
-        """
-        dialog = miscwindows.SingleInputDialog(self)
-        dialog.initialize_interface(title="Add Line", message="Add Line at Value: ")
-        dialog.ShowModal()
-
-        try:
-            vval = float(dialog.value)
-            xlim = self.plot2.subplot1.get_xlim()
-            self.plot2.subplot1.plot((xlim[0], xlim[1]), (vval, vval), color=self.plot2.tickcolor)
-            self.plot2.repaint()
-            print(xlim, vval)
-        except Exception as e:
-            print("Failed: ", dialog.value, e)
-            pass
-
-
 
 # Main App Execution
 if __name__ == "__main__":
-    datfile = "C:\\Data\\New\\POPC_D1T0-2m_ISTRAP\\20170207_P1D_POPC_ND_D1T0-2m_ISTRAP_RAMP_0_275_25_1_200.0.txt"
+    from argparse import ArgumentParser
 
-    data2 = np.loadtxt(datfile)
-    data3 = deepcopy(data2)
-    data3[:, 0] = data3[:, 0] - 100
-
-    datalist = [data2, data3]
+    parser = ArgumentParser(description="Compare FFT results for text spectra.")
+    parser.add_argument("spectra", nargs="+", help="Two-column m/z and intensity text files")
+    args = parser.parse_args()
+    datalist = [np.loadtxt(path) for path in args.spectra]
 
     app = wx.App(False)
     frame = FFTWindow(None, datalist)

@@ -42,12 +42,15 @@ int conv_main(int argc, char* argv[], Config config)
 		return 1;
 	}
 	const int output_length = config.lengthmz * plen;
-	float* peakmasses, * peakints;
+	int success = 0;
+	Decon decon = InitDecon();
+	float *blur = NULL, *outarray = NULL;
+	float *peakmasses, *peakints;
 	peakmasses = calloc(plen > 0 ? plen : 1, sizeof(float));
 	peakints = calloc(plen > 0 ? plen : 1, sizeof(float));
 	if (peakmasses == NULL || peakints == NULL) {
-		printf("Error allocating memory for peak masses and intensities.\n");
-		return 1;
+		fprintf(stderr, "Error allocating memory for peak masses and intensities.\n");
+		goto cleanup;
 	}
 	readfile(pfile, plen, peakmasses, peakints);
 	printf("Pfile Length: %d\n", plen);
@@ -55,13 +58,10 @@ int conv_main(int argc, char* argv[], Config config)
 	char gfile[510];
 	sprintf(gfile, "%s%s", config.outfile, output_suffix(config.outfile, "_grid.bin"));
 	int glen = getfilelengthbin(gfile, sizeof(float), 1);
-	float* blur;
 	blur = calloc(glen, sizeof(float));
 	if (blur == NULL) {
 		printf("Error allocating memory for blur array.\n");
-		free(peakmasses);
-		free(peakints);
-		return 1;
+		goto cleanup;
 	}
 	printf("Gfile Length: %d\n", glen);
 
@@ -74,14 +74,10 @@ int conv_main(int argc, char* argv[], Config config)
 	//
 	//....................................................................
 
-	Decon decon = InitDecon();
-	float* outarray = calloc(output_length > 0 ? output_length : 1, sizeof(float));
+	outarray = calloc(output_length > 0 ? output_length : 1, sizeof(float));
 	if (outarray == NULL) {
 		printf("Error allocating memory for output array.\n");
-		free(peakmasses);
-		free(peakints);
-		free(blur);
-		return 1;
+		goto cleanup;
 	}
 
 	int maxlength = SetUpPeakShape(config, inp, &decon, 0, 1);
@@ -99,11 +95,9 @@ int conv_main(int argc, char* argv[], Config config)
 		convint = calloc(config.lengthmz, sizeof(float));
 		if (simint == NULL || convint == NULL) {
 			printf("Error allocating memory for simint or convint.\n");
-			free(outarray);
-			free(peakmasses);
-			free(peakints);
-			free(blur);
-			return 1;
+			free(simint);
+			free(convint);
+			goto cleanup;
 		}
 
 		create_sim_spec(config, inp, blur, mass, simint);
@@ -120,8 +114,9 @@ int conv_main(int argc, char* argv[], Config config)
 
 	char gfileout[510];
 	sprintf(gfileout, "%s%s", config.outfile, output_suffix(config.outfile, "_conv.bin"));
-	writefile1bin(gfileout, output_length, outarray);
+	success = writefile1bin(gfileout, output_length, outarray);
 
+cleanup:
 	FreeDecon(decon);
 	free(outarray);
 
@@ -130,5 +125,5 @@ int conv_main(int argc, char* argv[], Config config)
 	free(peakints);
 	free(peakmasses);
 
-	return 0;
+	return success ? 0 : 1;
 }

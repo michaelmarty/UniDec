@@ -18,12 +18,6 @@ class PlatePlot(PlottingWindow.PlottingWindowBase):
     """
 
     def __init__(self, *args, **kwargs):
-        """
-        Initialize the plotting window. Specify axes. Specify that the plot does not have normal tick marks to repaint.
-        :param args:
-        :param kwargs:
-        :return: Waterfall Object
-        """
         if "frame" in kwargs:
             self.frame = kwargs['frame']
             del kwargs['frame']

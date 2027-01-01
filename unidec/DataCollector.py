@@ -2,24 +2,25 @@ import os
 import json
 import time
 import wx
-import wx.lib.mixins.listctrl as listmix
 import numpy as np
 # import matplotlib.cm as cm
 import matplotlib as mpl
 from matplotlib.pyplot import colormaps
 from matplotlib import rcParams
 from matplotlib.patches import Rectangle
-from pubsub import pub
-import platform
 import multiprocessing
-from unidec.modules import UniFit, Extract2D, unidecstructure, IM_functions
+from unidec.modules import UniFit, Extract2D, unidecstructure, collector_tools
 from unidec.modules.plotting import PlottingWindow, PlotAnimations
 from unidec.modules import DoubleDec, MassDefects, miscwindows
 import unidec.tools as ud
 from unidec.modules.AutocorrWindow import AutocorrWindow
+from unidec.modules.gui_elements.list_controls import (
+    CollectorFileListCtrl, CollectorListPanel, DCDropTarget, EditableListCtrl, set_row_colour,
+)
 import h5py
-from unidec.modules.hdf5_tools import get_dataset
+from unidec.modules.hdf5_tools import get_dataset, replace_dataset
 from unidec.modules.isolated_packages.MD_Fitter import MD_Fitter
+from unidec.modules.gui_elements.help_menu import append_help_menu
 
 __author__ = 'michael.marty'
 
@@ -27,19 +28,12 @@ rcParams['ps.useafm'] = True
 rcParams['ps.fonttype'] = 42
 rcParams['pdf.fonttype'] = 42
 
-luminance_cutoff = 135
-white_text = wx.Colour(250, 250, 250)
-black_text = wx.Colour(0, 0, 0)
-
-
 # TODO: Rewrite this code to clean it up...
 
 
-class XValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMixin):
+class XValueListCtrl(EditableListCtrl):
     def __init__(self, parent, id_value, pos=wx.DefaultPosition, size=wx.DefaultSize, style=0):
-        wx.ListCtrl.__init__(self, parent, id_value, pos, size, style)
-        listmix.ListCtrlAutoWidthMixin.__init__(self)
-        listmix.TextEditMixin.__init__(self)
+        super().__init__(parent, id_value, pos, size, style)
         self.InsertColumn(0, "X Values")
         self.InsertColumn(1, "# Prot")
         self.InsertColumn(2, "# Lig")
@@ -51,26 +45,17 @@ class XValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEd
     def populate(self, listctrldata, colors=None):
         self.DeleteAllItems()
         listctrldata = np.array(listctrldata)
-        for i in range(0, len(listctrldata)):
-            try:
-                index = self.InsertItem(i, str(listctrldata[i, 0]))
-                self.SetItem(index, 1, str(listctrldata[i, 1]))
-                self.SetItem(index, 2, str(listctrldata[i, 2]))
-                self.SetItemData(index, i)
-            except (ValueError, TypeError):
-                index = self.InsertItem(i, str(listctrldata[i]))
+        for i, row in enumerate(listctrldata):
+            if listctrldata.ndim == 1:
+                index = self.InsertItem(i, str(row))
+            else:
+                index = self.InsertItem(i, str(row[0]))
+                self.SetItem(index, 1, str(row[1]))
+                self.SetItem(index, 2, str(row[2]))
 
             if colors is not None:
                 # print listctrldata[i],colors[i]
-                color = wx.Colour(int(round(colors[i][0] * 255)), int(round(colors[i][1] * 255)),
-                                  int(round(colors[i][2] * 255)), alpha=255)
-                self.SetItemBackgroundColour(index, col=color)
-
-                luminance = ud.get_luminance(color, type=2)
-                if luminance < luminance_cutoff:
-                    self.SetItemTextColour(index, col=white_text)
-                else:
-                    self.SetItemTextColour(index, col=black_text)
+                set_row_colour(self, index, colors[i])
 
             self.SetItemData(index, i)
         self.currentItem = 0
@@ -106,11 +91,12 @@ class XValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEd
             return [0, 0]
 
 
-class YValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEditMixin):
+class YValueListCtrl(CollectorFileListCtrl):
+    default_last_column = "All"
+    use_contrast = True
+
     def __init__(self, parent, id_value, pos=wx.DefaultPosition, size=wx.DefaultSize, style=0):
-        wx.ListCtrl.__init__(self, parent, id_value, pos, size, style)
-        listmix.ListCtrlAutoWidthMixin.__init__(self)
-        listmix.TextEditMixin.__init__(self)
+        super().__init__(parent, id_value, pos, size, style)
         self.InsertColumn(0, "File Name")
         self.InsertColumn(1, "Variable 1 (Ligand)")
         self.InsertColumn(2, "Variable 2 (Protein)")
@@ -121,38 +107,10 @@ class YValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEd
         self.SetColumnWidth(3, width=100)
         self.parent = parent
 
-    def populate(self, listctrldata, colors=None):
-        self.DeleteAllItems()
-        for i in range(0, len(listctrldata)):
-            index = self.InsertItem(i, str(listctrldata[i][0]))
-            self.SetItem(index, 1, str(listctrldata[i][1]))
-            self.SetItem(index, 2, str(listctrldata[i][2]))
-            try:
-                self.SetItem(index, 3, str(listctrldata[i][3]))
-            except (ValueError, TypeError):
-                self.SetItem(index, 3, "All")
-            self.SetItemData(index, i)
-            if colors is not None:
-                color = wx.Colour(int(round(colors[i][0] * 255)), int(round(colors[i][1] * 255)),
-                                  int(round(colors[i][2] * 255)), alpha=255)
-                self.SetItemBackgroundColour(index, col=color)
-
-                luminance = ud.get_luminance(color, type=2)
-                if luminance < luminance_cutoff:
-                    self.SetItemTextColour(index, col=white_text)
-                else:
-                    self.SetItemTextColour(index, col=black_text)
-
-    def clear_list(self):
-        self.DeleteAllItems()
-
     def add_line(self, file_name="file.txt", var1="count", var2=0):
         if var1 == "count":
             var1 = self.GetItemCount()
-        index = self.InsertItem(10000, str(file_name))
-        self.SetItem(index, 1, str(var1))
-        self.SetItem(index, 2, str(var2))
-        self.SetItem(index, 3, str("All"))
+        self._append_file(file_name, var1, var2)
 
     def get_list(self, fcmap='rainbow'):
         count = self.GetItemCount()
@@ -169,14 +127,13 @@ class YValueListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEd
         return list_output
 
 
-class ListCtrlPanel(wx.Panel):
+class ListCtrlPanel(CollectorListPanel):
     def __init__(self, parent, list_type="X", size=(200, 400)):
-        wx.Panel.__init__(self, parent, -1, style=wx.WANTS_CHARS)
+        super().__init__(parent, -1, style=wx.WANTS_CHARS)
         id_value = wx.NewIdRef()
         self.selection = []
         self.list_type = list_type
         self.parent = parent
-        sizer = wx.BoxSizer(wx.VERTICAL)
         if list_type == "X":
             self.list = XValueListCtrl(self, id_value, size=size, style=wx.LC_REPORT | wx.BORDER_NONE)
         elif list_type == "Y":
@@ -184,11 +141,6 @@ class ListCtrlPanel(wx.Panel):
         else:
             print("Error making ListCtrlPanel")
             exit()
-        sizer.Add(self.list, 1, wx.EXPAND)
-        self.SetSizer(sizer)
-        self.SetAutoLayout(True)
-        self.Bind(wx.EVT_LIST_ITEM_RIGHT_CLICK, self.on_right_click, self.list)
-
         self.popupID1 = wx.NewIdRef()
         self.popupID2 = wx.NewIdRef()
         if list_type == "Y":
@@ -200,46 +152,23 @@ class ListCtrlPanel(wx.Panel):
         if list_type == "Y":
             self.Bind(wx.EVT_MENU, self.on_popup_three, id=self.popupID3)
             self.Bind(wx.EVT_MENU, self.on_popup_four, id=self.popupID4)
+        self.layout_list()
 
     def on_right_click(self, event):
-        if hasattr(self, "popupID1"):
-            menu = wx.Menu()
-            menu.Append(self.popupID1, "Delete")
-            menu.Append(self.popupID2, "Delete All")
-            if self.list_type == "Y":
-                menu.Append(self.popupID3, "Fill Down Variable 2")
-                menu.Append(self.popupID4, "Fill Down Charge State")
-            self.PopupMenu(menu)
-            menu.Destroy()
-
-    def on_popup_one(self, event):
-        # Delete
-        item = self.list.GetFirstSelected()
-        num = self.list.GetSelectedItemCount()
-        self.selection = []
-        self.selection.append(item)
-        for i in range(1, num):
-            item = self.list.GetNextSelected(item)
-            self.selection.append(item)
-        for i in range(0, num):
-            self.list.DeleteItem(self.selection[num - i - 1])
-
-    def on_popup_two(self, event):
-        self.list.DeleteAllItems()
+        menu = wx.Menu()
+        menu.Append(self.popupID1, "Delete")
+        menu.Append(self.popupID2, "Delete All")
+        if self.list_type == "Y":
+            menu.Append(self.popupID3, "Fill Down Variable 2")
+            menu.Append(self.popupID4, "Fill Down Charge State")
+        self.PopupMenu(menu)
+        menu.Destroy()
 
     def on_popup_three(self, event):
-        item = self.list.GetFirstSelected()
-        val = self.list.GetItem(item, col=2).GetText()
-        count = self.list.GetItemCount()
-        for i in range(0, count):
-            self.list.SetItem(i, 2, val)
+        self.fill_down(2)
 
     def on_popup_four(self, event):
-        item = self.list.GetFirstSelected()
-        val = self.list.GetItem(item, col=3).GetText()
-        count = self.list.GetItemCount()
-        for i in range(0, count):
-            self.list.SetItem(i, 3, val)
+        self.fill_down(3)
 
 
 datachoices = {0: "Raw Data", 1: "Processed Data", 2: "Zero Charge Mass Spectrum", 3: "CCS (Experimental)",
@@ -280,7 +209,6 @@ class DataCollector(wx.Frame):
         self.CreateStatusBar(2)
         self.SetStatusWidths([-4, -1])
         del statusbar_log_silencer
-        pub.subscribe(self.on_motion, 'newxy')
 
         self.filemenu = wx.Menu()
 
@@ -366,6 +294,7 @@ class DataCollector(wx.Frame):
         self.menuBar.Append(self.filemenu, "&File")
         self.menuBar.Append(self.toolsmenu, "Tools")
         self.menuBar.Append(self.experimentalmenu, "Experimental")
+        append_help_menu(self, self.menuBar)
         self.SetMenuBar(self.menuBar)
 
         self.panel = wx.Panel(self)
@@ -423,6 +352,8 @@ class DataCollector(wx.Frame):
 
         self.plot3 = PlottingWindow.NetworkFrame(self.tab12)
         self.plot3h = PlottingWindow.Plot1d(self.tab22)
+        for plot in (self.plot1, self.plot2d, self.plot4, self.plot2, self.plot3, self.plot3h):
+            plot.cursor_callback = self.on_motion
 
         miscwindows.setup_tab_box(self.tab12, self.plot3)
         miscwindows.setup_tab_box(self.tab22, self.plot3h)
@@ -543,46 +474,7 @@ class DataCollector(wx.Frame):
         if "hdf_file" in kwargs:
             self.open_hdf5(kwargs["hdf_file"])
 
-        try:
-            self.load_x_from_peaks(0)
-        except (ValueError, TypeError, AttributeError):
-            print("Failed to load from peak list")
-
-        if __name__ == "__main__":
-            # self.directory="C:\\cprog\\Georg"
-            # self.directory="C:\\Data\\AmtB_POPC"
-            # self.load(os.path.join(self.directory,"AmtB_04_test.json"))
-            # self.directory = "C:\\Data\\AmtB_DMPC"
-            # self.load(os.path.join(self.directory, "AmtB_07.json"))
-            if False:
-                self.directory = "C:\\Data\\Others\\Miranda"
-                self.directory = "Z:\\Group Share\\Marius Kostelic\\Baker Lab AAVs\\Test for gaussian fitting\\"
-                self.load(os.path.join(self.directory, "collection1.json"))
-                # self.on_kd_fit(0)
-                # self.on_run(0)
-                self.on_fitting()
-            if True and platform.node() == 'MTM-VOSTRO':
-                path = "Z:\\mtmarty\\Data\\Others\\Miranda\\collection2.json"
-                self.load(path)
-            try:
-                # testdir = "C:\Python\unidec\unidec_src\unidec\\x64\Release"
-                # testfile = "JAW.hdf5"
-                # self.open_hdf5(os.path.join(testdir, testfile))
-                # self.directory="C:\\Data\\AmtB_POPC"
-                # self.directory="C:\\cprog\\Shane_ND3"
-                # self.directory="C:\\MassLynx\\Mike.PRO\Data\\150521\\mzML\\Aqpz_05_Ramp3"
-
-                # self.load(os.path.join(self.directory,"AmtB_04_test.json"))
-
-                # self.directory = "C:\\cprog\\Jon\\Jon Titration data\\Man9 141015"
-                # self.load(os.path.join(self.directory, "collection1.json"))
-                # self.on_run(0)
-                # self.on_kd_fit(0)
-                # self.on_animate2(0)
-                pass
-            except Exception as e:
-                print(e)
-                pass
+        self.load_x_from_peaks(0)
 
     def check_cmaps(self):
         for i in range(len(self.config.cmaps)):
@@ -666,10 +558,7 @@ class DataCollector(wx.Frame):
 
     def on_save(self, e):
         self.update_get(e)
-        try:
-            exout = np.array(self.extract).tolist()
-        except AttributeError:
-            exout = []
+        exout = np.array(self.extract).tolist()
         # print "Saved: ",self.gridparams
         outdict = {"x": self.xvals, "y": self.yvals, "dir": self.directory, "extractselection": self.extractchoice,
                    "window": self.window,
@@ -678,11 +567,13 @@ class DataCollector(wx.Frame):
                    "numprot": self.numprot, "numlig": self.numlig, "bootstrap": self.bootstrap, "extract": exout,
                    "protflag": self.protflag,
                    "ligflag": self.ligflag, "maxsites": self.maxsites, "gridparams": self.gridparams,
-                   "molig": self.molig, "filetype": self.filetype}
+                   "molig": self.molig, "filetype": self.filetype,
+                   "hdf5_file": self.hdf5_file, "topname": getattr(self, "topname", "ms_dataset")}
 
         dlg = wx.FileDialog(self, "Save Collection in JSON Format", self.directory, self.savename, "*.json")
         if dlg.ShowModal() == wx.ID_OK:
             self.savename = dlg.GetPath()
+            os.makedirs(os.path.dirname(os.path.abspath(self.savename)), exist_ok=True)
             with open(self.savename, "w+") as outfile:
                 json.dump(outdict, outfile)
             print("Saved: ", self.savename)
@@ -708,8 +599,7 @@ class DataCollector(wx.Frame):
             self.extractchoice = indict["extractselection"]
         if "selection" in indict:
             self.datachoice = indict["selection"]
-        if "range" in indict:
-            self.range = indict["range"]
+        self.range = indict.get("range", [])
         if "normalize" in indict:
             self.normflag = indict["normalize"]
         if "normalize2" in indict:
@@ -737,18 +627,16 @@ class DataCollector(wx.Frame):
             self.filetype = indict["filetype"]
         else:
             self.filetype = 0
+        self.hdf5_file = indict.get("hdf5_file", self.hdf5_file)
+        self.topname = indict.get("topname", "ms_dataset")
         self.update_set(0)
         print("Loaded: ", savename)
         self.on_run(0)
 
     def on_add_x(self, e):
-        maxes = ["", ""]
-        maxes = self.xpanel.list.add_line()
-        try:
-            self.ctlprot.SetValue(str(maxes[0]))
-            self.ctllig.SetValue(str(maxes[1]))
-        except (ValueError, TypeError):
-            print("Failed to autoupdate total # of protein and ligand, update manually in boxes.")
+        numprot, numlig = self.xpanel.list.add_line()
+        self.ctlprot.SetValue(str(numprot))
+        self.ctllig.SetValue(str(numlig))
 
     def on_add_y(self, e):
         self.update_get(e)
@@ -778,13 +666,9 @@ class DataCollector(wx.Frame):
 
     def update_get(self, e):
         self.xvals = self.xpanel.list.get_list()
-        try:
-            # noinspection PyUnresolvedReferences
-            maxes = self.xpanel.list.get_maxes()
-            self.ctlprot.SetValue(str(maxes[0]))
-            self.ctllig.SetValue(str(maxes[1]))
-        except (ValueError, TypeError):
-            print("Failed to autoupdate total # of protein and ligand, update manually in boxes.")
+        self.numprot, self.numlig = map(int, self.xpanel.list.get_maxes())
+        self.ctlprot.SetValue(str(self.numprot))
+        self.ctllig.SetValue(str(self.numlig))
         self.yvals = self.ypanel.list.get_list(fcmap=self.fcmap)
         self.directory = self.dirinput.GetValue()
         self.normflag = self.ctlnorm.GetValue()
@@ -796,7 +680,7 @@ class DataCollector(wx.Frame):
         try:
             self.window = float(self.ctlwindow.GetValue())
         except ValueError:
-            pass
+            self.window = ""
         try:
             self.bootstrap = int(self.ctlbootstrap.GetValue())
         except ValueError:
@@ -804,16 +688,9 @@ class DataCollector(wx.Frame):
             pass
         self.range = []
         try:
-            self.range.append(float(self.ctlmin.GetValue()))
-            self.range.append(float(self.ctlmax.GetValue()))
+            self.range = [float(self.ctlmin.GetValue()), float(self.ctlmax.GetValue())]
         except ValueError:
             pass
-        try:
-            self.numprot = int(self.ctlprot.GetValue())
-            self.numlig = int(self.ctllig.GetValue())
-        except ValueError:
-            pass
-
         try:
             self.maxsites = int(self.ctlmaxsites.GetValue())
         except ValueError:
@@ -842,11 +719,20 @@ class DataCollector(wx.Frame):
         if not ud.isempty(self.range):
             self.ctlmin.SetValue(str(self.range[0]))
             self.ctlmax.SetValue(str(self.range[1]))
+        else:
+            self.ctlmin.SetValue("")
+            self.ctlmax.SetValue("")
 
     def on_run(self, e=None, vals=None):
         tstart = time.perf_counter()
         self.update_get(e)
-        # os.chdir(self.directory)
+        if self.datachoice not in datachoices:
+            print("ERROR: Select a data type before running extraction")
+            return
+        if self.filetype == 1 and self.datachoice == 3:
+            print("ERROR: HDF5 Files not supported with IMMS data")
+            return
+        os.makedirs(self.directory or ".", exist_ok=True)
         self.data = []
         self.extract = []
         self.plot1.clear_plot()
@@ -901,38 +787,11 @@ class DataCollector(wx.Frame):
                         filename = ud.get_unidec_output_path_from_header(header, "massgrid.bin")
                         massgrid = np.fromfile(filename, dtype=self.config.dtype)
                         configfile = ud.get_unidec_output_path_from_header(header, "conf.dat")
-                        f = open(configfile, 'r')
-                        for line in f:
-                            if line.startswith("startz"):
-                                startz = int(line.split()[1])
-                            if line.startswith("endz"):
-                                endz = int(line.split()[1])
-                        zlength = endz - startz + 1
-
-                        massgrid = np.reshape(massgrid, (len(data), zlength))
-
-                        if zstate[0] == "N":
-                            srange = zstate[1:]
-                            nzstart, nzend = srange.split(':')
-                            nzstart = float(nzstart)
-                            nzend = float(nzend)
-                            if nzstart > nzend:
-                                nzstart, nzend = nzend, nzstart
-                            ztab = np.arange(startz, endz + 1)
-                            mgrid, zgrid = np.meshgrid(data[:, 0], ztab, indexing='ij')
-
-                            offsetgrid = ud.get_z_offset(mgrid, zgrid)
-                            bool1 = offsetgrid >= nzstart
-                            bool2 = offsetgrid <= nzend
-                            bool3 = np.all([bool1, bool2], axis=0)
-                            mout = np.sum(massgrid * bool3, axis=1)
-
-                            data[:, 1] = mout
-                        else:
-                            zindex = int(zstate) - startz
-                            data[:, 1] = massgrid[:, zindex]
-                    except Exception as e:
-                        print("FAILED TO EXTRACT CHARGE STATE\nUsing total for all charge states\n", e)
+                        startz, endz = collector_tools.read_charge_range(configfile)
+                        data[:, 1] = collector_tools.select_charge_intensity(
+                            data[:, 0], massgrid, startz, endz, zstate)
+                    except Exception as error:
+                        print("FAILED TO EXTRACT CHARGE STATE\nUsing total for all charge states\n", error)
                         l[3] = "All"
                         try:
                             self.ypanel.list.populate(self.yvals, colors=ycolors)
@@ -941,13 +800,10 @@ class DataCollector(wx.Frame):
 
             elif self.datachoice == 3:
                 filename = ud.get_unidec_output_path_from_header(header, "ccs.txt")
-                if self.filetype == 1:
-                    print("ERROR: HDF5 Files not supported with IMMS data")
-                else:
-                    data = np.loadtxt(filename)
+                data = np.loadtxt(filename)
                 self.xlabel = "CCS (A^2)"
 
-            elif self.datachoice == 4:
+            else:  # DoubleDec
                 self.xlabel = "Mass (Da)"
                 filename = ud.get_unidec_output_path_from_header(header, "massdd.txt")
                 if self.filetype == 1:
@@ -955,16 +811,13 @@ class DataCollector(wx.Frame):
                 else:
                     data = np.loadtxt(filename)
 
-            if not ud.isempty(self.range):
-                bool1 = data[:, 0] >= self.range[0]
-                bool2 = data[:, 0] <= self.range[1]
-                bool3 = np.all([bool1, bool2], axis=0)
-                data = data[bool3]
-            if self.normflag:
-                data[:, 1] = data[:, 1] / np.amax(data[:, 1])
-            if vals is not None:
-                data[:, 1] = data[:, 1] * vals[k]
+            data = collector_tools.prepare_spectrum(data, self.range, self.normflag,
+                                                    None if vals is None else vals[k])
             self.data.append(data)
+            if not len(data):
+                print("WARNING: No data in selected range:", filename)
+                self.extract.append([0.] * len(self.xvals))
+                continue
             if not self.plot1.flag:
                 self.plot1.plotrefreshtop(data[:, 0], data[:, 1], "Extracted Data", "", "", filename, None,
                                           nopaint=True,
@@ -977,23 +830,12 @@ class DataCollector(wx.Frame):
                 except (ValueError, TypeError, AttributeError):
                     print("Error combining data")
 
-            xext = []
-            for i in range(0, len(self.xvals)):
-                s = self.xvals[i][0]
-                try:
-                    window = float(self.window)
-                except (ValueError, TypeError):
-                    window = None
-
-                if ";" not in s:
-                    val = ud.data_extract(data, float(s), extractmethods[self.extractchoice], window=window)
-                else:
-                    xs = s.split(';')
-                    val = 0
-                    for xval in xs:
-                        val += ud.data_extract(data, float(xval), extractmethods[self.extractchoice], window=window)
-                xext.append(val)
-            self.extract.append(xext)
+            try:
+                window = float(self.window)
+            except (ValueError, TypeError):
+                window = None
+            self.extract.append(collector_tools.extract_targets(
+                data, [x[0] for x in self.xvals], extractmethods[self.extractchoice], window))
         self.ypanel.list.populate(self.yvals, colors=ycolors)
         self.plot1.repaint()
         tend = time.perf_counter()
@@ -1002,9 +844,7 @@ class DataCollector(wx.Frame):
         self.extract = np.array(self.extract)
         if len(self.xvals) != 0:
             if self.normflag2 == 1:
-                sums = np.sum(self.extract, axis=1)
-                self.extract = [self.extract[i] / sums[i] for i in range(0, len(self.yvals))]
-                self.extract = np.array(self.extract)
+                self.extract = collector_tools.normalize_rows(self.extract)
 
             # colormap = cm.get_cmap(self.xcmap, len(self.xvals))
             colormap = mpl.colormaps[self.xcmap].resampled(len(self.xvals))
@@ -1021,24 +861,15 @@ class DataCollector(wx.Frame):
 
     def shade_plots(self, e):
         self.update_get(e)
+        if ud.isempty(self.data):
+            return
+        try:
+            window = float(self.window)
+        except (ValueError, TypeError):
+            window = 0
         for i in range(0, len(self.xvals)):
-            color = self.xcolors[i]
-
-            s = self.xvals[i][0]
-            try:
-                window = float(self.window)
-            except (ValueError, TypeError):
-                window = None
-
-            if ";" not in s:
-                val = float(s)
-                self.make_shade_plot(val, window, color)
-            else:
-                xs = s.split(';')
-                val = 0
-                for xval in xs:
-                    val += float(xval)
-                    self.make_shade_plot(val, window, color)
+            for target in self.xvals[i][0].split(";"):
+                self.make_shade_plot(float(target), window, self.xcolors[i])
         self.plot1.repaint()
 
     def make_shade_plot(self, val, window, color):
@@ -1057,16 +888,15 @@ class DataCollector(wx.Frame):
         self.grid = np.array(self.grid)
         if not ud.isempty(self.grid):
             try:
-                self.plot4.plotrefreshtop(np.unique(self.grid[0, :, 0]), np.sum(self.grid[:, :, 1], axis=0), "Total",
+                total = collector_tools.sum_spectra(self.grid)
+                self.plot4.plotrefreshtop(total[:, 0], total[:, 1], "Total",
                                           "", "Sum", "", self.config, test_kda=True)
-                np.savetxt(os.path.join(self.directory, "sums.txt"),
-                           np.transpose([np.unique(self.grid[0, :, 0]), np.sum(self.grid[:, :, 1], axis=0)]))
+                np.savetxt(os.path.join(self.directory, "sums.txt"), total)
             except (ValueError, TypeError, AttributeError):
                 print("Failed total plot")
                 self.plot4.clear_plot()
             try:
-                x, y = np.meshgrid(self.grid[0, :, 0], self.var1, indexing='ij')
-                dat = np.transpose([np.ravel(x), np.ravel(y), np.ravel(np.transpose(self.grid[:, :, 1]))])
+                dat = collector_tools.spectra_to_triplets(self.grid, self.var1)
                 self.plot2d.contourplot(dat, self.config, xlab=self.xlabel, ylab=self.ylabel, title="Extracted Data")
                 self.on_export(e)
             except (ValueError, TypeError, AttributeError):
@@ -1076,7 +906,7 @@ class DataCollector(wx.Frame):
     def makeplot2(self):
         # This is a bit funny but the ylabel from this plot is actually the xlabel from the others or the intensity...
         ylabel = extractlabels[extractmethods[self.extractchoice]]
-        if ylabel == "mass":
+        if ylabel == "Mass":
             ylabel = self.xlabel
 
         self.plot2.clear_plot()
@@ -1191,6 +1021,9 @@ class DataCollector(wx.Frame):
 
     def on_animate2(self, e):
         self.update_get(e)
+        if self.datachoice not in (0, 1, 2, 3):
+            print("Undefined choice for data type", self.datachoice, type(self.datachoice))
+            return
         dlg = miscwindows.SingleInputDialog(self)
         dlg.initialize_interface(title="Set Compression", message="Number of x values to compress:", defaultvalue="10")
         dlg.ShowModal()
@@ -1207,7 +1040,7 @@ class DataCollector(wx.Frame):
         for i, l in enumerate(self.yvals):
             filename = l[0]
             header = os.path.splitext(filename)[0]
-            if self.localpath == 1:
+            if self.localpath == 1 or not os.path.isabs(filename):
                 header = os.path.join(self.directory, header)
             subheader = os.path.split(header)[1]
             if self.datachoice < 2:
@@ -1216,54 +1049,20 @@ class DataCollector(wx.Frame):
             elif self.datachoice == 2:
                 filename = ud.get_unidec_output_path_from_header(header, "massgrid.bin")
                 file2 = ud.get_unidec_output_path_from_header(header, "mass.txt")
-            elif self.datachoice == 3:
+            else:
                 filename = ud.get_unidec_output_path_from_header(header, "massccs.bin")
                 file2 = ud.get_unidec_output_path_from_header(header, "ccs.txt")
-            else:
-                file2 = filename
-                print("Undefined choice for data type", self.datachoice, type(self.datachoice))
             data = np.loadtxt(file2)
             massgrid = np.fromfile(filename, dtype=self.config.dtype)
             configfile = ud.get_unidec_output_path_from_header(header, "conf.dat")
-            f = open(configfile, 'r')
-            for line in f:
-                if line.startswith("startz"):
-                    startz = int(line.split()[1])
-                if line.startswith("endz"):
-                    endz = int(line.split()[1])
-                if line.startswith("numz"):
-                    numz = int(line.split()[1])
-            f.close()
             try:
-                zlength = endz - startz + 1
-            except Exception as e1:
-                try:
-                    zlength = numz
-                    endz = startz + numz - 1
-                except Exception as e2:
-                    print(e1)
-                    print(e2)
+                startz, endz = collector_tools.read_charge_range(configfile, allow_numz=True)
+            except (KeyError, ValueError, IndexError) as error:
+                print("Invalid charge range in", configfile, error)
+                return
 
-            massgrid = np.reshape(massgrid, (len(data), zlength))
-            ztab = np.arange(startz, endz + 1)
-            mgrid, zgrid = np.meshgrid(data[:, 0], ztab, indexing='ij')
-
-            if not ud.isempty(self.range):
-                bool1 = data[:, 0] >= self.range[0]
-                bool2 = data[:, 0] <= self.range[1]
-                bool3 = np.all([bool1, bool2], axis=0)
-                mgrid = mgrid[bool3]
-                zgrid = zgrid[bool3]
-                massgrid = massgrid[bool3]
-            if self.normflag:
-                massgrid /= np.amax(massgrid)
-
-            if compress > 1:
-                m, z, d = IM_functions.compress_2d(mgrid, zgrid, massgrid, compress)
-                dat = np.transpose([np.ravel(m), np.ravel(z), np.ravel(d)])
-            else:
-                dat = np.transpose([np.ravel(mgrid), np.ravel(zgrid), np.ravel(massgrid)])
-
+            dat = collector_tools.charge_grid_triplets(
+                data[:, 0], massgrid, startz, endz, self.range, self.normflag, compress)
             data2.append(dat)
             print(i, end=' ')
         print("Loaded 2D Data")
@@ -1293,7 +1092,7 @@ class DataCollector(wx.Frame):
         pass
 
     def on_autocorr(self, e):
-        masssum = np.transpose([np.unique(self.grid[0, :, 0]), np.sum(self.grid[:, :, 1], axis=0)])
+        masssum = collector_tools.sum_spectra(self.grid)
         print("Sum shape:", masssum.shape)
         autocorrwindow = AutocorrWindow(self)
         autocorrwindow.initalize_dialog(self.config, masssum)
@@ -1320,8 +1119,7 @@ class DataCollector(wx.Frame):
     def on_export(self, e):
         if not ud.isempty(self.grid):
             try:
-                x, y = np.meshgrid(self.grid[0, :, 0], self.var1, indexing='ij')
-                dat = np.transpose([np.ravel(x), np.ravel(y), np.ravel(np.transpose(self.grid[:, :, 1]))])
+                dat = collector_tools.spectra_to_triplets(self.grid, self.var1)
                 path = os.path.join(self.directory, "ExtractFull2D_" + self.xlabel[-3:-1] + ".txt")
                 np.savetxt(path, dat)
                 print("Saved to: ", path)
@@ -1343,62 +1141,48 @@ class DataCollector(wx.Frame):
             mids = np.array([y[1] for y in self.yvals]).astype(float)
             wins = np.array([y[2] for y in self.yvals]).astype(float)
 
-            vals = []
-            for i, m in enumerate(mids):
-                w = float(wins[i])
-                if w == 0:
-                    index = ud.nearest(msdat[:, 0], m)
-                    val = msdat[index, 1]
-                    pass
-                else:
-                    limits = [m - w, m + w]
-                    boo1 = msdat[:, 0] < limits[1]
-                    boo2 = msdat[:, 0] > limits[0]
-                    intdat = msdat[np.all([boo1, boo2], axis=0)]
-                    val = np.trapezoid(intdat[:, 1], x=intdat[:, 0])
-                    pass
-                vals.append(val)
-            vals = np.array(vals)
-            vals /= np.amax(vals)
+            vals = collector_tools.precursor_weights(msdat, mids, wins)
             print(vals)
             self.on_run(0, vals=vals)
+        else:
+            dlg.Destroy()
 
     def on_doubledec(self, e):
         self.update_get(e)
+        dlg = wx.FileDialog(self, "Open Kernel Text File", self.directory, self.kernelfile, "*.txt")
+        if dlg.ShowModal() != wx.ID_OK:
+            dlg.Destroy()
+            return
+        self.kernelfile = dlg.GetPath()
+        dlg.Destroy()
+        print(self.kernelfile)
         if self.filetype == 1:
-            hdf = h5py.File(self.hdf5_file)
+            with h5py.File(self.hdf5_file, "r+") as hdf:
+                for row in self.yvals:
+                    msdata = hdf[self.topname + "/" + str(row[0])]
+                    data = np.asarray(get_dataset(msdata, "mass_data"), dtype=float)
+                    result = DoubleDec.import_kernel_and_run(data, self.kernelfile)
+                    replace_dataset(msdata, "mass_data_dd", result)
+            return
         self.paths = []
         self.headers = []
-        for k, l in enumerate(self.yvals):
-            if self.filetype == 1:
-                msdata = hdf.get(self.topname + "/" + str(l[0]))
-            filename = l[0]
+        for row in self.yvals:
+            filename = row[0]
             header = os.path.splitext(filename)[0]
             if self.localpath == 1 or not os.path.isabs(filename):
                 header = os.path.join(self.directory, header)
-                filename = os.path.join(self.directory, filename)
-            subheader = os.path.split(header)[1]
-
-            filename = ud.get_unidec_output_path_from_header(header, "mass.txt")
-            if self.filetype == 1:
-                data = get_dataset(msdata, "mass_data")
-            else:
-                data = np.loadtxt(filename)
-
-            self.paths.append(filename)
+            self.paths.append(ud.get_unidec_output_path_from_header(header, "mass.txt"))
             self.headers.append(header)
         print(self.paths)
-
-        dlg = wx.FileDialog(self, "Open Kernel Text File", self.directory, self.kernelfile, "*.txt")
-        if dlg.ShowModal() == wx.ID_OK:
-            self.kernelfile = dlg.GetPath()
-        dlg.Destroy()
-        print(self.kernelfile)
         DoubleDec.batch_dd(self.paths, self.kernelfile)
 
     def on_fitting(self, e=None):
         starttime = time.perf_counter()
         self.update_get(None)
+        if self.window == "":
+            print("Please enter a Window value before fitting.")
+            return
+        os.makedirs(self.directory or ".", exist_ok=True)
         print("Starting Fitting")
         self.extract = []
         self.plot4.clear_plot()
@@ -1409,8 +1193,12 @@ class DataCollector(wx.Frame):
             masses = [float(s) for s in np.array(self.xvals)[:, 0]]
             print(masses)
             print(self.window)
+            if not len(data) or not np.any(data[:, 1]):
+                self.extract.append(np.zeros(len(masses)))
+                continue
             fits, fitdat = MD_Fitter(data, mds=masses, maxshift=self.window, widthguess=self.window, )
-            fitdat /= np.amax(data[:, 1]) / np.amax(fitdat)
+            if np.amax(data[:, 1]) != 0:
+                fitdat *= np.amax(fitdat) / np.amax(data[:, 1])
             self.plot1.plotadd(data[:, 0], fitdat, fcolor, nopaint=False, linestyle="--")
             if not self.plot4.flag:
                 self.plot4.plotrefreshtop(data[:, 0], data[:, 1] - k, "Extracted Data", "", "", "", None,
@@ -1426,9 +1214,7 @@ class DataCollector(wx.Frame):
         self.extract = np.array(self.extract)
         if len(self.xvals) != 0:
             if self.normflag2 == 1:
-                sums = np.sum(self.extract, axis=1)
-                self.extract = [self.extract[i] / sums[i] for i in range(0, len(self.yvals))]
-                self.extract = np.array(self.extract)
+                self.extract = collector_tools.normalize_rows(self.extract)
 
             # colormap = cm.get_cmap(self.xcmap, len(self.xvals))
             colormap = mpl.colormaps[self.xcmap].resampled(len(self.xvals))
@@ -1454,36 +1240,6 @@ class DataCollector(wx.Frame):
         except Exception as ex:
             print("Could not plot extract:", ex)
         pass
-
-
-class DCDropTarget(wx.FileDropTarget):
-    """"""
-
-    def __init__(self, window):
-        """Constructor"""
-        wx.FileDropTarget.__init__(self)
-        self.window = window
-
-    def OnDropFiles(self, x, y, filenames):
-        """
-        When files are dropped, either open a single file or run in batch.
-        """
-        if len(filenames) == 1:
-            # Open a single file
-            path = filenames[0]
-            directory, fname = os.path.split(path)
-            if os.path.splitext(fname)[1] == ".json":
-                print("Loading .json file:", fname)
-                self.window.load(path)
-                return 0
-        elif len(filenames) > 1:
-            pass
-        else:
-            print("Error in file drop", filenames)
-            return 1
-        for f in filenames:
-            self.window.ypanel.list.add_line(file_name=f)
-        return 0
 
 
 # Main App Execution

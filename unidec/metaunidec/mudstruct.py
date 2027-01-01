@@ -103,15 +103,13 @@ class MetaDataSet:
         if delete:
             try:
                 del hdf["/" + self.topname]
-                pass
-            except:
+            except KeyError:
                 pass
         group = hdf.require_group(self.topname)
         group.attrs["num"] = len(self.spectra)
         group.attrs["v1name"] = self.v1name
         group.attrs["v2name"] = self.v2name
         config = hdf.require_group("config")
-        config.attrs["metamode"] = -1
 
         self.var1 = []
         self.var2 = []
@@ -152,6 +150,7 @@ class MetaDataSet:
         except:
             print("Mass Grid Warning:", grid.shape, sum.shape)  # , len(grid)/len(sum))
             num = 0
+        mass_num = num
         # MZ Space
         axis = get_dataset(msdataset, "mz_axis")
         sum = get_dataset(msdataset, "mz_sum")
@@ -165,8 +164,9 @@ class MetaDataSet:
             self.mzgrid = np.transpose(grid3)
         except:
             print("mz grid Warning:", grid.shape, sum.shape)  # , len(grid)/len(sum))
+            num = 0
         hdf.close()
-        return num
+        return num if num == mass_num else 0
 
     def import_peaks(self):
         hdf = h5py.File(self.filename, 'r+')
@@ -224,7 +224,6 @@ class MetaDataSet:
         hdf = h5py.File(self.filename, 'w')
         msdata = hdf.require_group(self.topname)
         config = hdf.require_group("config")
-        config.attrs["metamode"] = -1
         hdf.close()
 
     def add_file(self, filename=None, dirname=None, path=None):
@@ -477,11 +476,8 @@ class Spectrum:
             if ud.isempty(self.data2) and not ud.isempty(self.rawdata):
                 self.data2 = deepcopy(self.rawdata)
             self.massdat = get_dataset(msdata, "mass_data")
-            try:
-                if len(self.massdat) < 2 and "mass_data" in list(msdata.keys()):
-                    self.massdat = np.array([[self.eng.config.masslb, 0], [self.eng.config.massub, 0]])
-            except:
-                pass
+            if len(self.massdat) < 2 and "mass_data" in msdata:
+                self.massdat = np.array([[self.eng.config.masslb, 0], [self.eng.config.massub, 0]])
             self.zdata = get_dataset(msdata, "charge_data")
 
             if self.eng.config.datanorm == 1:
@@ -515,6 +511,7 @@ class Spectrum:
             hdf.close()
 
     def setup_peaks(self):
+        self.pks = Peaks()
         self.pks.add_peaks(self.peaks, scores_included=True)
         self.pks.default_params()
         # print([[p.mass, p.height, p.dscore] for p in self.pks.peaks])

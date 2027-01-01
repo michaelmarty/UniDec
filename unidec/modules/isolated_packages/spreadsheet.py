@@ -9,11 +9,15 @@ import webbrowser
 from unidec.modules.matchtools import file_to_df
 import numpy as np
 import math
-import unidec.tools as ud
+from unidec.modules.plotting.color_utils import get_luminance
 
 luminance_cutoff = 135
 white_text = wx.Colour(250, 250, 250)
 black_text = wx.Colour(0, 0, 0)
+
+
+def _is_link(value):
+    return ".htm" in value or "http" in value
 
 
 # Taken from https://stackoverflow.com/questions/28509629/
@@ -32,14 +36,11 @@ class MyGrid(wx.grid.Grid):
         self.parent = parent
 
     def on_cell_right_click(self, event):
-        menus = [(wx.NewId(), "Cut", self.cut),
-                 (wx.NewId(), "Copy", self.copy),
-                 (wx.NewId(), "Paste", self.paste)]
+        menus = [(wx.NewIdRef(), "Cut", self.cut),
+                 (wx.NewIdRef(), "Copy", self.copy),
+                 (wx.NewIdRef(), "Paste", self.paste)]
         popup_menu = wx.Menu()
         for menu in menus:
-            if menu is None:
-                popup_menu.AppendSeparator()
-                continue
             popup_menu.Append(menu[0], menu[1])
             self.Bind(wx.EVT_MENU, menu[2], id=menu[0])
 
@@ -55,13 +56,13 @@ class MyGrid(wx.grid.Grid):
 
         # Select if right clicked row or column is not in selection
         if event.GetRow() > -1:
-            if not self.IsInSelection(row=event.GetRow(), col=1):
+            if not self.IsInSelection(row=event.GetRow(), col=0):
                 self.SelectRow(event.GetRow())
             self.selected_rows = self.GetSelectedRows()
             menus += [(wx.NewIdRef(), "Add row", self.add_rows)]
             menus += [(wx.NewIdRef(), "Delete row", self.delete_rows)]
         elif event.GetCol() > -1:
-            if not self.IsInSelection(row=1, col=event.GetCol()):
+            if not self.IsInSelection(row=0, col=event.GetCol()):
                 self.SelectCol(event.GetCol())
             self.selected_cols = self.GetSelectedCols()
             menus += [(wx.NewIdRef(), "Rename column", self.rename_col)]
@@ -150,20 +151,29 @@ class MyGrid(wx.grid.Grid):
 
     def set_df(self, df):
         headers = df.columns.tolist()
+        if self.GetNumberCols() > len(headers):
+            self.DeleteCols(len(headers), self.GetNumberCols() - len(headers))
         self.set_col_headers(headers)
         nrow = self.GetNumberRows()
         if nrow < len(df):
             self.InsertRows(nrow, len(df) - nrow)
+        elif nrow > len(df):
+            self.DeleteRows(len(df), nrow - len(df))
         for row in range(len(df)):
             for col, header in enumerate(self.get_col_headers()):
                 value = str(df.iloc[row, col])
+                was_link = _is_link(self.GetCellValue(row, col))
                 self.SetCellValue(row, col, value)
-                if ".html" in value or ".htm" in value or "http" in value:
+                if _is_link(value):
                     self.SetCellTextColour(row, col, wx.BLUE)
                     self.SetCellFont(row, col,
                                      wx.Font(10, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD,
-                                             wx.TEXT_ATTR_FONT_UNDERLINE))
+                                              True))
                     self.SetReadOnly(row, col, True)
+                elif was_link:
+                    self.SetCellTextColour(row, col, self.GetDefaultCellTextColour())
+                    self.SetCellFont(row, col, self.GetDefaultCellFont())
+                    self.SetReadOnly(row, col, False)
         self.autoscale_column_width()
 
     def clear_all(self):
@@ -193,7 +203,7 @@ class MyGrid(wx.grid.Grid):
 
     def add_line(self, **kwargs):
         found_row = False
-        row_count = 0
+        row_count = -1
         for row in range(self.GetNumberRows()):
             if not found_row:
                 row_count = row
@@ -232,14 +242,10 @@ class MyGrid(wx.grid.Grid):
     def rename_col(self, event):
         dlg = misc.SingleInputDialog(self)
         dlg.initialize_interface(title="Rename Column", message="Column Name:", defaultvalue="")
-        dlg.ShowModal()
-        try:
-            name = str(dlg.value)
-        except (ValueError, TypeError, AttributeError):
+        if dlg.ShowModal() != wx.ID_OK:
             return
         for col in self.selected_cols:
-            self.SetColLabelValue(col, name)
-            pass
+            self.SetColLabelValue(col, dlg.value)
 
     def delete_cols(self, event):
         self.delete(event)
@@ -328,9 +334,8 @@ class MyGrid(wx.grid.Grid):
             # Call delete method
             self.cut(event)
 
-        # Ctrl+V or Shift + Insert
-        elif (event.ControlDown() and event.GetKeyCode() == 67) \
-                or (event.ShiftDown() and event.GetKeyCode() == 322):
+        # Shift + Insert
+        elif event.ShiftDown() and event.GetKeyCode() == 322:
             self.paste(event)
 
         else:
@@ -341,6 +346,8 @@ class MyGrid(wx.grid.Grid):
         Returns selected range's start_row, start_col, end_row, end_col
         If there is no selection, returns selected cell's start_row=end_row, start_col=end_col
         """
+        if not self.GetNumberRows() or not self.GetNumberCols():
+            return []
         if not len(self.GetSelectionBlockTopLeft()):
             selected_columns = self.GetSelectedCols()
             selected_rows = self.GetSelectedRows()
@@ -477,9 +484,6 @@ class MyGrid(wx.grid.Grid):
         if np.all([v == "" for v in values]):
             return True
 
-        if np.all([pd.isna(v) for v in values]):
-            return True
-
         return False
 
     def show_all_columns(self, event=None):
@@ -492,7 +496,7 @@ class MyGrid(wx.grid.Grid):
         # color column
         for row in range(self.GetNumberRows()):
             self.SetCellBackgroundColour(row, col, color)
-            luminance = ud.get_luminance(color)
+            luminance = get_luminance(color)
             if luminance < luminance_cutoff:
                 self.SetCellTextColour(row, col, white_text)
             else:
@@ -545,8 +549,8 @@ class MyGrid(wx.grid.Grid):
         wx.TheClipboard.GetData(clipboard)
         wx.TheClipboard.Close()
         data = clipboard.GetText()
-        if data[-1] == "\n":
-            data = data[:-1]
+        if not data:
+            return False
 
         try:
             cells = self.get_selected_cells()
@@ -562,7 +566,7 @@ class MyGrid(wx.grid.Grid):
         history = []
         out_of_range = False
 
-        for row, line in enumerate(data.split("\n")):
+        for row, line in enumerate(data.splitlines()):
             target_row = start_row + row
             if not (0 <= target_row < max_row):
                 out_of_range = True
@@ -611,7 +615,7 @@ class MyGrid(wx.grid.Grid):
         row = event.GetRow()
         col = event.GetCol()
         value = self.GetCellValue(row, col)
-        if ".html" in value or "http" in value:
+        if _is_link(value):
             print("Opening link:", value)
             webbrowser.open(value)
         elif "Open In UniDec" in value:
@@ -664,10 +668,8 @@ class SpreadsheetPanel:
 
 
 class SpreadsheetFrame(wx.Frame):
-    """"""
 
     def __init__(self, nrows, ncolumns, title=""):
-        """Constructor"""
         wx.Frame.__init__(self, parent=None, title=title)
         panel = wx.Panel(self)
 
@@ -708,7 +710,7 @@ class CutomGridCellAutoWrapStringRenderer(wx.grid.GridCellRenderer):
         text = grid.GetCellValue(row, col)
         dc.SetFont(attr.GetFont())
         text = wordwrap.wordwrap(text, grid.GetColSize(col), dc, breakLongWords=False)
-        w, h, lineHeight = dc.GetMultiLineTextExtent(text)
+        w, h = dc.GetMultiLineTextExtent(text)
         return wx.Size(w, h)
 
     def Clone(self):
@@ -766,16 +768,5 @@ class MyApp(wx.App, wx.lib.mixins.inspection.InspectionMixin):
 
 
 if __name__ == "__main__":
-    # app = wx.App()
     app = MyApp(redirect=False)
-    frame = app.frame
-    # frame.ss.SetCellRenderer(0, 0, CutomGridCellAutoWrapStringRenderer())
-    # frame.ss.SetCellValue(0, 0, "http://www.google.com/test/test/test/test")
-    # frame.ss.SetReadOnly(0, 0)
-    # frame = SpreadsheetFrame(12, 8)
-    path = "C:\\Data\\Luis Genentech\\Merged Glycan List.csv"
-    df = pd.read_csv(path)
-    frame.ss.set_df(df)
-    # print(df)
-
     app.MainLoop()

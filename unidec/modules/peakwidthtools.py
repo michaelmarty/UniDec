@@ -1,12 +1,13 @@
 import wx
 import numpy as np
 from unidec.modules.plotting import PlottingWindow
+from unidec.modules.gui_elements.modal_dialog import ModalDialog
 from unidec.tools import make_peak_shape, simp_string_to_value, isolated_peak_fit
 
 __author__ = 'Michael.Marty'
 
 
-class PeakTools1d(wx.Dialog):
+class PeakTools1d(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Create a dialog for fitting the peak shapes from the data.
@@ -14,7 +15,7 @@ class PeakTools1d(wx.Dialog):
         :param kwargs: Passed to wx.Dialog
         :return: None
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((700, 740))
         self.SetTitle("Peak Fitting Tools")
         self.config = None
@@ -119,7 +120,6 @@ class PeakTools1d(wx.Dialog):
         """
         self.config.psfun = self.ctlpsfun.GetSelection()
         self.config.mzsig = simp_string_to_value(self.ctlmzsig.GetValue())
-        self.Destroy()
         self.EndModal(wx.ID_OK)
 
     def on_close_cancel(self, e):
@@ -128,14 +128,12 @@ class PeakTools1d(wx.Dialog):
         :param e: Unused event
         :return: None
         """
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)
 
     def on_reset(self, e):
         """
         Reset the plot to the full range.
         :param e: Unused event
-        :return: 
         """
         self.ctlmzsig.SetValue(str(self.config.mzsig))
         newmin = np.amin(self.data[:, 0])
@@ -200,15 +198,15 @@ class PeakTools1d(wx.Dialog):
         pass
 
 
-class PeakTools2d(wx.Dialog):
+class PeakTools2d(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Create a dialog for fitting peak shapes in 2D IM-MS data. Fits 1D first in MS then flips to other dimension.
-        :param args:
-        :param kwargs:
-        :return:
+
+        :param args: Passed to ModalDialog
+        :param kwargs: Passed to ModalDialog
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((700, 750))
         self.SetTitle("Peak Fitting Tools")
         self.plot1 = None
@@ -231,13 +229,15 @@ class PeakTools2d(wx.Dialog):
         self.C = np.array([])
         self.fitmid = 0
         self.fitsig = 0
+        self.mz_fit_center = None
 
-    def initialize_interface(self, data3, data2, config):
+    def initialize_interface(self, data3, data2, config, width_field="dtsig"):
         """
         Initialize the parameters, create the interface, plot the initial data.
         :param data3: 2D IM-MS data
         :param data2: 1D MS data
         :param config: UniDecConfig Object
+        :param width_field: Name of the config parameter that receives the width fit in the second dimension
         :return: None
         """
         # Initialize the parameters
@@ -247,6 +247,7 @@ class PeakTools2d(wx.Dialog):
         self.data = data2
 
         self.config = config
+        self.width_field = width_field
         self.psfun = config.psfun
 
         if self.config.imflag ==1:
@@ -348,9 +349,8 @@ class PeakTools2d(wx.Dialog):
         :return: None
         """
         self.config.mzsig = simp_string_to_value(self.outmzsig.GetValue())
-        self.config.dtsig = simp_string_to_value(self.outdtsig.GetValue())
-        self.config.psfun = self.ctlpsfun.GetSelection()
-        self.Destroy()
+        setattr(self.config, self.width_field, simp_string_to_value(self.outdtsig.GetValue()))
+        self.config.psfun = int(self.psfun) if self.flipflag else self.ctlpsfun.GetSelection()
         self.EndModal(wx.ID_OK)
 
     def on_close_cancel(self, e):
@@ -359,7 +359,6 @@ class PeakTools2d(wx.Dialog):
         :param e: Unused event
         :return: None
         """
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)
 
     def on_flip(self, e):
@@ -370,26 +369,28 @@ class PeakTools2d(wx.Dialog):
         """
         if self.flipflag == 0:
             self.psfun = float(self.ctlpsfun.GetSelection())
-            pos = np.argmin(np.abs(self.mz - self.fitmid))
+            center = self.mz_fit_center
+            if center is None:
+                center = self.data[np.argmax(self.data[:, 1]), 0]
+            pos = np.argmin(np.abs(self.mz - center))
             intdt = self.C[pos]
             self.data2 = np.column_stack((self.dt, intdt))
             self.data, self.data2 = self.data2, self.data
             self.plot1.plotrefreshtop(self.data[:, 0], self.data[:, 1], title="Data", xlabel=self.label,
                                       ylabel="Normalized Intensity", zoom="span", zoomout=True)
-            self.outmzsig.SetValue(str(self.fitsig))
             self.flipflag = 1
             if self.outdtsig.GetValue() != "":
                 self.ctlsigguess.SetValue(self.outdtsig.GetValue())
             else:
-                self.ctlsigguess.SetValue(str(self.config.dtsig))
+                self.ctlsigguess.SetValue(str(getattr(self.config, self.width_field)))
             self.ctlpsfun.SetSelection(0)
         else:
             self.ctlpsfun.SetSelection(int(self.psfun))
             self.data, self.data2 = self.data2, self.data
-            self.outdtsig.SetValue(str(self.fitsig))
-            self.on_reset(0)
             self.flipflag = 0
-            self.ctlsigguess.SetValue(self.outmzsig.GetValue())
+            self.on_reset(0)
+            if self.outmzsig.GetValue():
+                self.ctlsigguess.SetValue(self.outmzsig.GetValue())
         pass
 
     def on_reset(self, e):
@@ -401,12 +402,13 @@ class PeakTools2d(wx.Dialog):
         if self.flipflag == 0:
             self.ctlsigguess.SetValue(str(self.config.mzsig))
         else:
-            self.ctlsigguess.SetValue(str(self.config.dtsig))
+            self.ctlsigguess.SetValue(str(getattr(self.config, self.width_field)))
         newmin = np.amin(self.data[:, 0])
         newmax = np.amax(self.data[:, 0])
         boo1 = np.logical_and(self.data[:, 0] < newmax, self.data[:, 0] > newmin)
         self.centdat = self.data[boo1]
-        self.plot1.plotrefreshtop(self.centdat[:, 0], self.centdat[:, 1], title="Data", xlabel="m/z (Th)",
+        xlabel = self.label if self.flipflag else "m/z (Th)"
+        self.plot1.plotrefreshtop(self.centdat[:, 0], self.centdat[:, 1], title="Data", xlabel=xlabel,
                                   ylabel="Normalized Intensity", zoom="span", zoomout=True)
 
     def on_center(self, e):
@@ -448,8 +450,6 @@ class PeakTools2d(wx.Dialog):
     def on_fit(self, e):
         """
         Fits the spectrum and outputs the results.
-        :param e:
-        :return:
         """
         self.on_center(e)
         if self.flipflag == 0:
@@ -468,6 +468,7 @@ class PeakTools2d(wx.Dialog):
         # Show the results
         print(self.fitmid, self.fitsig)
         if self.flipflag == 0:
+            self.mz_fit_center = self.fitmid
             self.outmzsig.SetValue(str(fitout[0]))
         else:
             self.outdtsig.SetValue(str(fitout[0]))

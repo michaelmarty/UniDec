@@ -1,13 +1,5 @@
+from unidec.modules import isodec_paths  # Before anything that loads IsoDec.
 from pathlib import Path
-import sys
-
-_local_isodec = Path(__file__).resolve().parents[2] / "IsoDec"
-if (_local_isodec / "isodec" / "__init__.py").is_file():
-    sys.path.insert(0, str(_local_isodec))
-_local_isogen = _local_isodec / "extern" / "IsoGen"
-if (_local_isogen / "isogen" / "__init__.py").is_file():
-    sys.path.insert(0, str(_local_isogen))
-
 import unidec.tools as ud
 from unidec.modules.unidec_presbase import UniDecPres
 from isodec.runtime import IsoDecRuntime
@@ -22,13 +14,14 @@ from unidec.modules.peakstructure import Peaks
 from isodec.datatools import check_spacings, get_all_centroids
 import numpy as np
 from unidec.modules.isolated_packages import FileDialogs
-import platform
 from copy import deepcopy
 
 
 class IsoDecPres(UniDecPres):
-    def __init__(self):
-        super().__init__()
+    dev_startup_name = "IsoDec"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
         self.isodeceng = IsoDecRuntime()
         self.eng = UniDec()
         self.match_source_ready = False
@@ -37,50 +30,25 @@ class IsoDecPres(UniDecPres):
         self.view = IsoDecView(self, "IsoDec", self.eng.config, iconfile=None)
         self.recent_files = self.read_recent()
         self.view.menu.update_recent()
-        try:
-            if (platform.node() == 'CHEM-A90237' or platform.node() == 'Aurora25') and True:
-                # self.on_ex()
-                file = "C:\\Data\\Volker noisy protein spectra\\Protein+cov-binder_#212#141.txt"
-                # file = "C:\\Data\\Yuri\\CA2_Sim_a_y_c_z_34+_LTQ-FT 21T_100k_Charge Reduction-yes_adduct_N-term_MP2_pi200_IntGaus_NoP_N3.csv"
-                file = "C:\\Python\\UniDecDev\\unidec\\bin\\Example Data\\IsoDec\\test2.txt"
-                self.on_open_file(file)
-                self.on_unidec_button()
-                self.on_plot_peaks()
-                # self.on_plot_dists()
-
-        except:
-            pass
-        #self.on_remove_assigned_peaks()
+        if self.infile is not None:
+            if os.path.exists(self.infile):
+                self.on_open_file(self.infile)
+            else:
+                print("Could not find file:", self.infile)
 
     def on_init_config(self, e=None):
         self.isodeceng.config.__init__()
         self.eng.config.initialize()
         self.view.import_config_to_gui()
 
-    def on_open(self, e=None):
-        """
-        Open dialog for file opening
-        :param e: unused space for event
-        :return: None
-        """
-        dlg = wx.FileDialog(self.view, "Choose a data file in x y list, mzML, or Thermo Raw format", '', "", "*.*")
-        if dlg.ShowModal() == wx.ID_OK:
-            self.view.SetStatusText("Opening", number=5)
-            filename = dlg.GetFilename()
-            print("Opening: ", filename)
-            if os.path.splitext(filename)[1] == ".zip":
-                print("Can't open zip, try Load State.")
-                return
-            dirname = dlg.GetDirectory()
-            self.on_open_file(filename, dirname)
-        dlg.Destroy()
-
     def on_open_file(self, filename, directory=None, skipengine=False, refresh=False, **kwargs):
         """
         Opens a file. Run self.eng.open_file.
         :param filename: File name
-        :param directory: Directory containing file
+        :param directory: Directory containing file. Default is None, which takes it from filename.
         :param skipengine: Boolean, Whether to skip running the engine (used when loading state)
+        :param refresh: Passed to self.eng.open_file. If True, rereads the source file instead of using cached data.
+        :param kwargs: Additional keywords passed to self.eng.open_file
         :return: None
         """
         # tstart =time.perf_counter()
@@ -97,8 +65,11 @@ class IsoDecPres(UniDecPres):
         if not skipengine:
             # Open File in Engine
             self.top_path = os.path.join(directory, filename)
+            previous_reader = getattr(self.isodeceng, "reader", None)
             self.eng.open_file(filename, directory, refresh=refresh, isodeceng=self.isodeceng,
                                simple_output=True, **kwargs)
+            if getattr(self.isodeceng, "reader", None) not in (None, previous_reader):
+                self.match_isodec_adduct_polarity()
 
         self.sequence_path = Path(self.eng.config.udir) / "seq.fasta" if self.eng.config.udir else None
         self._load_sequence()
@@ -112,7 +83,7 @@ class IsoDecPres(UniDecPres):
 
         # Plot 1D
         if self.eng.config.batchflag == 0:
-            self.makeplot1(imfit=False)
+            self.makeplot1()
 
         self.import_config()
         self.view.SetStatusText("Ready", number=5)
@@ -127,15 +98,10 @@ class IsoDecPres(UniDecPres):
         # If dirname is not passed, open the dialog and get the path
         if dirname is None:
             # This will open the dialog and get the directory path as a string
-            self.eng.config.dirname = FileDialogs.open_single_dir_dialog("Choose a raw file", '')
-        else:
-            # If dirname is passed directly, use that
-            self.eng.config.dirname = dirname
-
-        # Ensure the directory is a valid string
-        if self.eng.config.dirname is None:
-            print("No directory selected.")
+            dirname = FileDialogs.open_single_dir_dialog("Choose a raw file", '')
+        if not dirname:
             return
+        self.eng.config.dirname = dirname
 
         # Check if the directory exists and handle accordingly
         binsize = None
@@ -156,9 +122,10 @@ class IsoDecPres(UniDecPres):
             if self.eng.config.filename is not None:
                 self.on_open_file(self.eng.config.filename, self.eng.config.dirname)
 
-    def makeplot1(self, e=None, intthresh=False, imfit=True):
+    def makeplot1(self, e=None):
         """
-        Plot data and fit in self.view.plot1 and optionally in plot1fit
+        Plot the processed data as centroids in self.view.plot1.
+
         :param e: unused event
         :return: None
         """
@@ -166,13 +133,10 @@ class IsoDecPres(UniDecPres):
         axes = self.view.plot1.subplot1
         self._spectrum_plot_artists = tuple(len(artists) for artists in
                                             (axes.lines, axes.texts, axes.collections, axes.patches))
-        # self.eng.makeplot1(plot=self.view.plot1, intthresh=intthresh, imfit=imfit)
 
     def makeplot2(self, e=None):
         """
-        Plot mass spectrum in
-        :param e: unused event
-        :return: None
+        Plot the mass spectrum as centroids in self.view.plot2.
         """
         self.view.plot2.centroid_plot(self.eng.data.massdat, xlabel="Mass", ylabel="Intensity", color="k")
 
@@ -215,15 +179,22 @@ class IsoDecPres(UniDecPres):
         self.import_config()
         self.view.clear_all_plots()
         self.view.peakpanel.clear_list()
-        self.makeplot1(imfit=False, intthresh=True)
+        self.makeplot1()
         self.view.SetStatusText("Data Length: " + str(len(self.eng.data.data2)), number=2)
         self.view.SetStatusText("Data Prep Done", number=5)
         pass
 
+    def match_isodec_adduct_polarity(self):
+        """Match the IsoDec adduct sign to the file polarity set by the engine."""
+        idconfig = self.eng.config.idconfig
+        if self.eng.config.polarity == "Negative":
+            idconfig.adductmass = -abs(idconfig.adductmass)
+        elif self.eng.config.polarity == "Positive":
+            idconfig.adductmass = abs(idconfig.adductmass)
+
     def translate_config(self):
+        # IsoDec keeps its own adduct mass and reads verbose from the parent UniDec config.
         self.isodeceng.config = self.eng.config.idconfig
-        self.isodeceng.config.adductmass = self.eng.config.adductmass
-        self.isodeceng.config.verbose = self.eng.config.verbose
 
     def on_unidec_button(self, e=None):
         """
@@ -356,7 +327,7 @@ class IsoDecPres(UniDecPres):
             and artist_counts == getattr(self, "_spectrum_plot_artists", None)
         )
         if not clean_spectrum_plot:
-            self.makeplot1(imfit=False)
+            self.makeplot1()
         if pks.peaks:
             self.eng.data.massdat = self.isodeceng.pks_to_mass(self.eng.config.massbins)
             self.translate_pks()
@@ -489,12 +460,16 @@ class IsoDecPres(UniDecPres):
         Triggered by right click "plot charge states" on self.view.peakpanel.
         Plots a line with text listing the charge states of a specific peak.
         :param e: unused event
+        :param mass: Mass of the peak. Default is None, which uses the first mass selected in the peak panel.
+        :param plot: Plot to label. Default is self.view.plot4.
+        :param peakpanel: Panel with the selected peak. Default is self.view.peakpanel.
+        :param data: Processed data, used for the label heights. Default is self.eng.data.data2.
         :return: None
         """
         if plot is None:
             plot = self.view.plot1
 
-        if self.eng.config.adductmass > 0:
+        if self.eng.config.idconfig.adductmass > 0:
             sign = "+"
         else:
             sign = "-"
@@ -529,10 +504,13 @@ class IsoDecPres(UniDecPres):
 
     def on_label_integral(self, e=None, peakpanel=None, pks=None, plot=None, dataobj=None):
         """
-        Triggered by right click "Label Masses" on self.view.peakpanel.
-        Plots a line with text listing the mass of each specific peak.
-        Updates the peakpanel to show the masses.
+        Label the selected peaks, or all peaks if none are selected, with their heights.
+
         :param e: unused event
+        :param peakpanel: Panel with the selected peaks. Default is self.view.peakpanel.
+        :param pks: Peaks object. Default is self.eng.pks.
+        :param plot: Plot to label. Default is self.view.plot2.
+        :param dataobj: Data object, used for the label positions. Default is self.eng.data.
         :return: None
         """
         if peakpanel is None:
@@ -557,51 +535,6 @@ class IsoDecPres(UniDecPres):
                 label = str(np.round(pint[i], 2))
                 plot.addtext(label, pmasses[i], mval * 0.06 + pint[i], vlines=False, nopaint=True)
         plot.repaint()
-
-    def on_paste_spectrum(self, e=None):
-        """
-        Gets spectum from the clipboard, writes it to a new file, and then opens that new file.
-        :param e: unused space for event
-        :return: None
-        """
-        try:
-            wx.TheClipboard.Open()
-            do = wx.TextDataObject()
-            wx.TheClipboard.GetData(do)
-            wx.TheClipboard.Close()
-            text = do.GetText()
-            text = text.splitlines()
-            data = []
-            fname = "PastedSpectrum_" + str(time.strftime("%Y_%b_%d_%H_%M_%S")) + ".txt"
-            for t in text:
-                if ".RAW" in t:
-                    print(t)
-                    fname = os.path.splitext(t)[0] + ".txt"
-                line = t.split()
-                if len(line) == 2:
-                    try:
-                        mz = float(line[0])
-                        i = float(line[1])
-                        data.append([mz, i])
-                    except (ValueError, TypeError):
-                        pass
-            data = np.array(data)
-            if len(data) > 0:
-                if os.getcwd() == self.eng.config.UniDecDir:
-                    topdir = os.path.dirname(os.getcwd())
-                else:
-                    topdir = os.path.dirname(os.path.dirname(os.getcwd()))
-                newdir = os.path.join(topdir, "UniDecPastedSpectra")
-                if not os.path.isdir(newdir):
-                    os.mkdir(newdir)
-                np.savetxt(os.path.join(newdir, fname), data)
-                print("Saved Pasted Spectrum as File:", fname, " in directory:", newdir)
-                self.on_open_file(fname, newdir, refresh=True)
-            else:
-                print("Paste failed, got: ", data)
-        except Exception as e:
-            print(e)
-            wx.MessageBox("Unable to open the clipboard", "Error")
 
     def on_batch(self, e=None):
         print("Batch Processing")
@@ -675,16 +608,16 @@ class IsoDecPres(UniDecPres):
         self.eng.config.isomode = 0
         # min and maxmz cannot be negative
         try:
-            if self.eng.config.minmz < 0:
+            if self.eng.config.minmz is None or self.eng.config.minmz < 0:
                 print("Min m/z cannot be negative")
-                self.eng.config.minmz = ""
+                self.eng.config.minmz = None
                 found_problem = True
         except:
             pass
         try:
-            if self.eng.config.maxmz < 0:
+            if self.eng.config.maxmz is None or self.eng.config.maxmz < 0:
                 print("Max m/z cannot be negative")
-                self.eng.config.maxmz = ""
+                self.eng.config.maxmz = None
                 found_problem = True
         except:
             pass
@@ -763,7 +696,7 @@ class IsoDecPres(UniDecPres):
             found_problem = True
 
         # Adduct mass should be close to 1.007276 or its negative
-        if abs(abs(self.eng.config.adductmass) - 1.007276) > 0.01:
+        if abs(abs(self.eng.config.idconfig.adductmass) - 1.007276) > 0.01:
             print("Adduct Mass is not close to 1.007276. Are you sure?")
             found_warning = True
 
@@ -780,8 +713,8 @@ class IsoDecPres(UniDecPres):
             print("Data Encoding Threshold may be too high. Are you sure about this?")
             found_warning = True
 
-        # Warn if either the mz window values are greater than 4
-        if np.abs(self.eng.config.idconfig.mzwindowlb) < -6.5:
+        # Warn when either side of the m/z window exceeds 6.5.
+        if np.abs(self.eng.config.idconfig.mzwindowlb) > 6.5:
             print("Lower m/z window is very high. Are you sure?")
             found_warning = True
         if np.abs(self.eng.config.idconfig.mzwindowub) > 6.5:

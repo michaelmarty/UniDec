@@ -38,6 +38,6 @@ assert [(peak.mass, peak.height) for peak in peaks.peaks] == [(100.0, 4.0), (110
 
 | Entry point | Supported operations |
 | --- | --- |
-| {any}`DataContainer <unidec.modules.unidecstructure.DataContainer>` | Holds mutable spectrum, grid, and fit arrays. |
+| {any}`DataContainer <unidec.modules.unidec_data.DataContainer>` | Holds mutable spectrum, grid, and fit arrays. |
 | {any}`Peak <unidec.modules.peakstructure.Peak>` | Holds measurements for a single detected peak. |
 | {any}`Peaks <unidec.modules.peakstructure.Peaks>` | {any}`add_peaks <unidec.modules.peakstructure.Peaks.add_peaks>` |

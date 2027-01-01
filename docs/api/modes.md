@@ -11,5 +11,6 @@ See [importing data](../guides/importing.md) for supported formats, expected arr
 | [Charge detection ion events](../guides/cd-ms.md) (`cdms`) | `unidec.modules.CDEng.UniDecCD` | `UniDecSession` with `UniDecCD` and a `UniDecCDSessionEngineAdapter` | Processing creates histogram-derived data. The session writes analysis files in its work directory. |
 | [HDF5 project containing multiple spectra](../guides/metaunidec.md) (`metaunidec`) | `unidec.metaunidec.mudeng.MetaUniDec` | `unidec.meta_session.MetaUniDecCollectionSession` | The direct engine works on the open HDF5 project. The session copies the project before analysis. |
 | [Raw LC-MS chromatogram](../guides/unichrom.md) (`unichrom`) | `unidec.modules.ChromEng.ChromEngine` | `unidec.unichrom_session.UniChromSession` | The session creates a managed HDF5 project and replaces its collection when you regenerate time windows. |
+| {ref}`UniChromCD parameters <unichromcd-parameter-session>` (`uccd`) | `unidec.modules.HTEng.UniChromCDEng` | `unidec.session.UniChromCDSession` | Updates apply to the live configuration in memory. |
 
 For direct method names, see [engines](engine.md). For Python session setup and MCP mode selection, see [sessions](sessions.md).

@@ -5,7 +5,6 @@ import numpy as np
 from unidec import engine
 
 from unidec.GUniDec import UniDecApp
-from pubsub import pub
 import unidec.tools as ud
 from unidec.modules import CDEng
 from unidec.modules.gui_elements import CDWindow
@@ -14,7 +13,6 @@ from unidec.modules import peakwidthtools
 from unidec.modules.unidec_presbase import UniDecPres
 from unidec.modules import CDCal
 from unidec.modules.isolated_packages import FileDialogs
-import platform
 
 
 class UniDecCDApp(UniDecApp):
@@ -23,12 +21,11 @@ class UniDecCDApp(UniDecApp):
     Presenter contains UniDecCD engine at self.eng and main GUI window at self.view
     """
 
+    dev_startup_name = "UniDecCD"
+
     def __init__(self, *args, **kwargs):
         """
-        Initialize App
-        :param args:
-        :param kwargs:
-        :return: UniDecApp object
+        Initialize the application. All arguments are passed to self.init.
         """
         UniDecPres.__init__(self, *args, **kwargs)
         self.init(*args, **kwargs)
@@ -36,16 +33,15 @@ class UniDecCDApp(UniDecApp):
 
     def init(self, *args, **kwargs):
         """
-        Initialize Engine and View. Load defaults.
-        :param args:
-        :param kwargs:
-        :return:
+        Create the engine and the main window and load the default settings.
+
+        :param args: Not used
+        :param kwargs: "path" opens a file at startup
+        :return: None
         """
         self.eng = CDEng.UniDecCD()
         self.view = CDWindow.CDMainwindow(self, "UCD: UniDec for Charge Detection-Mass Spectrometry", self.eng.config)
 
-        pub.subscribe(self.on_get_mzlimits, 'mzlimits')
-        pub.subscribe(self.on_smash, 'smash')
 
         self.eng.config.recentfile = self.eng.config.recentfileCD
         self.recent_files = self.read_recent()
@@ -68,49 +64,40 @@ class UniDecCDApp(UniDecApp):
             # self.on_dataprep_button(0)
             # self.on_auto(0)
 
-        if not kwargs.get("ignore_args", False) and platform.node() == 'CHEM-A90237':
-            path = "C:\\Python\\UniDecDev\\public\\UniDec\\unidec\\bin\\Example Data\\CDMS\\GroEL_CDMS_1.RAW"
-            # path = "C:\\Data\\CDMS\\Replicates\\AAV8_IMID_CDMS_1.RAW"
-            self.on_open_file(None, None, path=path)
-            # self.plot_native_mz()
-
-    def on_open(self, e=None):
-        """
-        Open dialog for file opening
-        :param e: unused space for event
-        :return: None
-        """
-        dlg = wx.FileDialog(self.view, "Choose a data file in x y list, mzML, or Thermo Raw format", '', "", "*.*")
-        if dlg.ShowModal() == wx.ID_OK:
-            self.view.SetStatusText("Opening", number=5)
-            filename = dlg.GetFilename()
-            print("Opening: ", filename)
-            if os.path.splitext(filename)[1] == ".zip":
-                print("Can't open zip, try Load State.")
-                return
-            dirname = dlg.GetDirectory()
-            self.on_open_file(filename, dirname)
-        dlg.Destroy()
-
-    def on_open_file(self, filename, directory, path=None, refresh=False):
+    def on_open_file(self, filename, directory, path=None, refresh=False, skipengine=False):
         """
         Opens a file. Run self.eng.open_file.
         :param filename: File name
         :param directory: Directory containing file
         :param path: Full path to file
         :param refresh: Refresh the data ranges from the file. Default False.
+        :param skipengine: If True, updates the window from data already loaded in the engine instead of opening the file
         :return: None
         """
-        self.on_open_cdms_file(filename, directory, path=path, refresh=refresh)
+        if skipengine:
+            self.view.peakpanel.clear_list()
+            self.view.clear_all_plots()
+            self.top_path = self.eng.path
+            self.import_config()
+            if len(self.eng.harray):
+                self.makeplot1()
+                self.makeplot2()
+                self.makeplot3()
+                self.makeplot4()
+        else:
+            self.on_open_cdms_file(filename, directory, path=path, refresh=refresh)
 
     def on_open_cdms_file(self, filename, directory, path=None, refresh=False):
         """
-        Opens a file. Run self.eng.open_file.
+        Open a CD-MS file with self.eng.open_file and prepare the data unless in batch mode.
+
         :param filename: File name
         :param directory: Directory containing file
+        :param path: Full path to the file. Default is None. If given, it replaces filename and directory.
+        :param refresh: If True, rereads the source file instead of using cached data
         :return: None
         """
-        # tstart =time.perf_counter()
+        self.export_config()
 
         # Clear other plots and panels
         self.view.peakpanel.clear_list()
@@ -128,8 +115,9 @@ class UniDecCDApp(UniDecApp):
         # self.view.SetStatusText("R\u00B2 ", number=3)
         # Update view with data limits
         if self.eng.config.batchflag != 1:
-            self.view.controls.ctlminmz.SetValue(str(np.amin(self.eng.config.minmz)))
-            self.view.controls.ctlmaxmz.SetValue(str(np.amax(self.eng.config.maxmz)))
+            lower, upper = self.eng.config.minmz, self.eng.config.maxmz
+            self.view.controls.ctlminmz.SetValue("" if lower is None else str(lower))
+            self.view.controls.ctlmaxmz.SetValue("" if upper is None else str(upper))
 
         # Load Config to GUI
         self.import_config()
@@ -139,38 +127,49 @@ class UniDecCDApp(UniDecApp):
         self.write_to_recent()
         self.view.menu.update_recent()
 
-        self.on_dataprep_button()
+        if not self.eng.config.batchflag:
+            self.on_dataprep_button()
 
     def on_refresh(self, e=None):
         if self.top_path is not None:
             self.on_open_file(None, None, path=self.top_path, refresh=True)
 
     def on_stori(self, e=None, dirname=None):
-        self.export_config(self.eng.config.confname)
+        convert = getattr(self.eng, "convert_stori", None)
+        if not callable(convert):
+            self.warn("STORI folder conversion is unavailable in this installation.")
+            return
         if dirname is None:
             dirname = FileDialogs.open_single_dir_dialog("Choose a Folder of STORI CSV Files", '')
+        if dirname is None:
+            return
+        self.export_config(self.eng.config.confname)
         print("Converting: ", dirname)
-        newfile = self.eng.convert_stori(dirname)
+        newfile = convert(dirname)
         print("Created file: ", newfile)
         self.on_open_file(None, None, path=newfile)
 
     def on_dataprep_button(self, e=None):
-        self.dataprep()
+        out = self.dataprep()
+        if self.eng.config.batchflag:
+            # CD processing uses 1 for success; the batch runner uses 0.
+            return 0 if out == 1 else 1
 
     def dataprep(self):
         self.view.SetStatusText("", number=3)
         self.view.clear_all_plots()
         self.export_config(self.eng.config.confname)
-        self.eng.process_data()
+        out = self.eng.process_data()
         if len(self.eng.harray) > 0:
             self.makeplot1()
             self.makeplot2()
             self.makeplot3()
             self.makeplot4()
             self.view.SetStatusText("Data Length: " + str(len(self.eng.farray)), number=2)
+        return out
 
     def makeplot1(self, e=None):
-        if not ud.isempty(self.eng.harray) or np.amax(self.eng.harray) == 0:
+        if not ud.isempty(self.eng.harray):
             self.view.plot1.contourplot(xvals=self.eng.mz, yvals=self.eng.ztab, zgrid=np.transpose(self.eng.harray),
                                         config=self.eng.config)
         else:
@@ -185,7 +184,7 @@ class UniDecCDApp(UniDecApp):
         tstart = time.perf_counter()
         # Make mz vs mass plot
         self.eng.transform_mzmass()
-        if not ud.isempty(self.eng.data.mzmassgrid) or np.amax(self.eng.data.mzmassgrid) == 0:
+        if not ud.isempty(self.eng.data.mzmassgrid):
             self.view.plot5.contourplot(xvals=self.eng.mz, yvals=self.eng.data.massdat[:, 0],
                                         zgrid=np.transpose(self.eng.data.mzmassgrid),
                                         config=self.eng.config, ylab="Mass (Da)", discrete=discrete)
@@ -197,9 +196,9 @@ class UniDecCDApp(UniDecApp):
     def plotkernel(self, e=None):
         self.export_config()
         self.eng.make_kernel()
-        kernel = np.transpose(self.eng.kernel)
-        kernel = np.roll(kernel, (int(kernel.shape[0] / 2), int(kernel.shape[1] / 2)), axis=(0, 1))
-        if not ud.isempty(kernel) or np.amax(kernel) == 0:
+        if not ud.isempty(self.eng.kernel):
+            kernel = np.transpose(self.eng.kernel)
+            kernel = np.roll(kernel, (kernel.shape[0] // 2, kernel.shape[1] // 2), axis=(0, 1))
             self.view.plot1.contourplot(xvals=self.eng.mz, yvals=self.eng.ztab, zgrid=kernel,
                                         config=self.eng.config)
         else:
@@ -288,9 +287,8 @@ class UniDecCDApp(UniDecApp):
         if not ud.isempty(self.eng.data.data2):
             self.export_config(None)
             dlg = peakwidthtools.PeakTools2d(self.view)
-            dlg.initialize_interface(self.eng.data.mzgrid, self.eng.data.data2, self.eng.config)
+            dlg.initialize_interface(self.eng.data.mzgrid, self.eng.data.data2, self.eng.config, width_field="zsig")
             dlg.ShowModal()
-            self.eng.config.csig = self.eng.config.dtsig
             self.import_config(None)
         else:
             print("Need to process data first")
@@ -359,79 +357,8 @@ class UniDecCDApp(UniDecApp):
             self.warn(message)
             pass
 
-    def on_batch(self, e=None, flag=0, batchfiles=None):
-        """
-        Batch processing!
-        Spawns a directory to select multiple files.
-        Feeds the file names into a loop that:
-        Opens the file (self.on_open_file)
-        Prepares the data (self.on_dataprep_button)
-        Runs UniDec (self.unidec_button)
-        Picks Peaks (self.on_pick_peaks)
-        Exports Peak Parameters (self.on_export_params)
-        Saves State (self.on_save_state)
-        If uses self.eng.config.batchflag to prevent certain things from plotting and all key parameters from changing.
-        If batchflag is 2 (flag=1),
-        all key paramters are kept, but the data ranges are refreshed from the individual files.
-        :param e: event passed to some function (unused)
-        :param flag: flag added to self.eng.config.batchflag
-        :param batchfiles: List of files to run in batch. If None, will open dialog.
-        :return:
-        """
-        if batchfiles is None:
-            batchfiles = FileDialogs.open_multiple_files_dialog(
-                message="Select Files To Process With Current Parameters",
-                file_type="Any Type|*.*|Text (.txt)|*.txt|Thermo (.raw)|*.raw|mzML (.mzML)|*.mzML")
-
-        self.eng.config.batchflag = 1 + flag
-        tstarttop = time.perf_counter()
-        print(batchfiles)
-        if batchfiles is not None:
-            self.view.clear_all_plots()
-            for i, path in enumerate(batchfiles):
-                print(path)
-                tstart = time.perf_counter()
-                dirname, filename = os.path.split(path)
-                self.on_open_file(filename, dirname)
-                self.on_dataprep_button(e)
-                self.on_unidec_button(e)
-                self.on_pick_peaks(e)
-                self.on_export_params(e)
-                # outfile = os.path.join(dirname, self.eng.config.outfname + ".zip")
-                # self.on_save_state(0, outfile)
-                # print "File saved to: " + str(outfile)
-                print("Completed: " + path)
-                tend = time.perf_counter()
-                print("Run Time: %.2gs" % (tend - tstart))
-                print("\n")
-        self.eng.config.batchflag = 0
-        tend = time.perf_counter()
-        print("\nTotal Batch Run Time: %.3gs" % (tend - tstarttop))
-
-    def on_exe_mode(self, exemode=True):
-        self.eng.exe_mode(exemode)
-
-    def remake_mainwindow(self, tabbed=None):
-        window_class = type(self.view)
-        window_title = self.view.GetTitle()
-        iconfile = self.view.icon_path
-        # evt=EventManager()
-        # print evt.GetStats()
-        wx.GetApp().Yield()
-        self.view.on_exit()
-        self.view = []
-        self.view = window_class(self, window_title, self.eng.config, iconfile=iconfile, tabbed=tabbed)
-        self.view.Show()
-        self.view.import_config_to_gui()
-
-    def on_gen_html_report(self, e=None):
-        """
-        Generates an HTML report of the current data and parameters.
-        :param e: unused event
-        :return: None
-        """
-        self.eng.gen_html_report(plots=self.view.plots)
-        pass
+    # CD reports use the view's flat plot list.
+    on_gen_html_report = UniDecPres.on_gen_html_report
 
 
 if __name__ == "__main__":

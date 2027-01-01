@@ -1,6 +1,5 @@
-# noinspection PyUnresolvedReferences
 import sys
-from unidec.engine import *
+from unidec.engine import UniDec
 
 
 def main(*args, **kwargs):

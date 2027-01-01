@@ -2,7 +2,7 @@ import os
 from copy import deepcopy
 import numpy as np
 import wx
-from unidec.modules import unidecstructure, MassDefectExtractor
+from unidec.modules import unidecstructure, MassDefectExtractor, mass_defect_tools
 from unidec.modules.plotting import PlottingWindow
 from unidec.modules import miscwindows
 import unidec.tools as ud
@@ -26,6 +26,8 @@ class MassDefectWindow(wx.Frame):
         :param directory: Directory to save files to (default is os.getcwd())
         :return: None
         """
+        if len(data_list) == 0:
+            raise ValueError("At least one mass spectrum is required.")
         wx.Frame.__init__(self, parent, title="Mass Defect")  # ,size=(-1,-1))
 
         # Setup initial values
@@ -81,11 +83,8 @@ class MassDefectWindow(wx.Frame):
             self.outfname += "_"
         print(self.outfname)
         self.total = False
-        self.notchanged = False
-        try:
-            self.datalist = [data_list[0]]
-        except:
-            self.datalist = data_list[0]
+        self._total_settings = None
+        self.datalist = [data_list[0]]
 
         for i in range(1, len(data_list)):
             self.datalist.append(ud.mergedata(data_list[0], data_list[i]))
@@ -266,7 +265,6 @@ class MassDefectWindow(wx.Frame):
         Update parameters from GUI.
         :return: None
         """
-        oldparams = deepcopy(self.config.defectparams)
         try:
             self.m0 = float(self.ctlm0.GetValue())
             try:
@@ -306,24 +304,16 @@ class MassDefectWindow(wx.Frame):
 
         self.config.defectparams = [self.nbins, self.transformmode, self.centermode, self.xtype, self.lowmass,
                                     self.highmass]
-        self.notchanged = np.all(oldparams == self.config.defectparams)
 
     def make_list_plots(self):
         print("Shape 2:", self.igrids.shape)
         # self.colormap = cm.get_cmap(ud.smartdecode(self.config.peakcmap), len(self.datalist))
-        self.colormap = matplotlib.colormaps[ud.smartdecode(self.config.peakcmap)].resampled(len(self.datalist))
-
-        if self.colormap is None:
-            # self.colormap = cm.get_cmap(u"rainbow", len(self.datalist))
-            self.colormap = matplotlib.colormaps[u"rainbow"].resampled(len(self.datalist))
+        cmap = matplotlib.colormaps.get(ud.smartdecode(self.config.peakcmap), matplotlib.colormaps["rainbow"])
+        self.colormap = cmap.resampled(len(self.datalist))
         self.peakcolors = self.colormap(np.arange(len(self.datalist)))
 
-        dat3 = []
-        for i, dat in enumerate(self.igrids):
-            dat2 = np.sum(dat, axis=0)
-            dat2 = dat2 - np.amin(dat2)
-            dat2 /= np.amax(dat2)
-            dat3.append(dat2)
+        dat3 = mass_defect_tools.scaled_projections(self.igrids)
+        for i, dat2 in enumerate(dat3):
             try:
                 if i == 0:
                     self.plot5.plotrefreshtop(self.data1d[:, 0], dat2 - self.config.separation * i, "All Data",
@@ -336,7 +326,6 @@ class MassDefectWindow(wx.Frame):
                 print("Failed Plot 5", e)
         self.plot5.repaint()
 
-        dat3 = np.array(dat3)
         self.dat3 = dat3
         if self.yvals is None:
             yvals = np.arange(0, len(self.datalist))
@@ -369,6 +358,9 @@ class MassDefectWindow(wx.Frame):
         :return: None
         """
         self.getfromgui()
+        if self.m0 <= 0 or self.nbins < 1:
+            print("Enter a positive reference mass and at least one defect bin.")
+            return
         self.data1d, self.data2d, m1grid, m2grid, igrid = ud.kendrick_analysis(self.datalist[self.pos], self.m0,
                                                                                centermode=self.centermode,
                                                                                nbins=self.nbins,
@@ -414,8 +406,6 @@ class MassDefectWindow(wx.Frame):
             self.plot3.clear_plot()
             print("Failed Plot 3", e)
         try:
-            if self.m0 == 0:
-                return
             self.plotdat = self.datalist[self.pos]
             if self.massrange is not None:
                 self.plotdat = ud.datachop(self.plotdat, self.massrange[0], self.massrange[1])
@@ -447,26 +437,16 @@ class MassDefectWindow(wx.Frame):
         :return: None
         """
         self.getfromgui()
+        if self.m0 <= 0 or self.nbins < 1:
+            print("Enter a positive reference mass and at least one defect bin.")
+            return
 
-        if not self.notchanged or not self.total:
+        settings = (self.m0, *self.config.defectparams)
+        if not self.total or self._total_settings != settings:
             # Run on all
-            igrids = []
-            m1grid, m2grid = None, None
-            for i, dat in enumerate(self.datalist):
-                self.data1d, self.data2d, m1grid, m2grid, igrid = ud.kendrick_analysis(dat, self.m0,
-                                                                                       centermode=self.centermode,
-                                                                                       nbins=self.nbins,
-                                                                                       transformmode=self.transformmode,
-                                                                                       xaxistype=self.xtype,
-                                                                                       massrange=self.massrange)
-                igrids.append(igrid)
-            # Sum and reshape
-            igrids = np.array(igrids)
-            igrids /= np.amax(igrids)
-            sumgrid = np.sum(igrids, axis=0)
-            self.igrids = igrids
-            self.data2d = np.transpose([np.ravel(m1grid), np.ravel(m2grid), np.ravel(sumgrid) / np.amax(sumgrid)])
-            self.data1d = np.transpose([np.unique(m2grid), np.sum(sumgrid, axis=0)])
+            self.data1d, self.data2d, self.igrids = mass_defect_tools.total_mass_defects(
+                self.datalist, self.m0, centermode=self.centermode, nbins=self.nbins,
+                transformmode=self.transformmode, xaxistype=self.xtype, massrange=self.massrange)
             # Save Results
             save_path2d = os.path.join(self.directory, self.outfname + "Total_2D_Mass_Defects.txt")
             np.savetxt(save_path2d, self.data2d)
@@ -479,8 +459,7 @@ class MassDefectWindow(wx.Frame):
             np.savetxt(save_path1d, self.data1d)
             print('Saved: ', save_path2d, save_path1d)
             self.total = True
-        else:
-            pass
+            self._total_settings = settings
 
         # Plots
 
@@ -551,6 +530,8 @@ class MassDefectWindow(wx.Frame):
         :return: None
         """
         self.getfromgui()
+        if self.m0 <= 0 or not self.pks.peaks:
+            return
         flag = self.radiobox2.GetSelection()
         self.pks.get_mass_defects(self.m0, mode=flag)
 
@@ -559,8 +540,8 @@ class MassDefectWindow(wx.Frame):
         xvals = []
         yvals = []
         for p in self.pks.peaks:
-            x = p.kendricknum * self.factor
-            y = p.kendrickdefect
+            x = p.kendricknum * self.m0
+            y = p.kendrickdefect * self.factor
             if not self.plot3.flag:
                 self.plot3.plotrefreshtop(x, y, "Mass Peaks", self.xlab, self.ylab, "", self.config, color=p.color,
                                           marker=p.marker)
@@ -829,25 +810,12 @@ class MassDefectWindow(wx.Frame):
 
     def on_linear_regression(self, e=None):
         print("Starting Linear Regression")
-        dims = self.data2d.shape
-
-        x = np.unique(self.data2d[:, 0])
-        y = np.unique(self.data2d[:, 1])
-        xl = len(x)
-        yl = len(y)
-        z = self.data2d[:, 2].reshape((xl, yl))
-
-        xlin = np.arange(0, xl)
-        ylin = np.array([np.argmax(d) / yl * self.m0 for d in z]) + xlin * self.m0
-        zlin = np.array([np.max(d) for d in z])
-
-        boo1 = zlin > self.config.peakthresh * np.amax(zlin)
-
-        xlin = xlin[boo1]
-        ylin = ylin[boo1]
-        zlin = zlin[boo1]
-
-        fit = np.polyfit(xlin, ylin, 1, w=zlin)
+        result = mass_defect_tools.fit_repeat_mass(
+            self.data2d, self.m0, self.config.peakthresh, fractional=self.xtype == 0)
+        if result is None:
+            print("At least two mass numbers above the peak threshold are needed for regression.")
+            return
+        xlin, ylin, zlin, fit = result
         slope = fit[0]
         intercept = fit[1]
         print(fit)
@@ -857,49 +825,23 @@ class MassDefectWindow(wx.Frame):
         # fit2 = np.polyfit(mnum, masses, 1, w=self.plotdat[:,1])
         # print(fit2)
 
-        self.plot1.colorplotMD(xlin, ylin, zlin, max=np.amax(z), cmap="binary",
+        self.plot1.colorplotMD(xlin, ylin, zlin, max=np.amax(self.data2d[:, 2]), cmap="binary",
                                title="Linear Regression Plot", clabel="Intensity",
                                xlabel="Mass Number", ylabel="Mass", test_kda=False)
 
         # self.plot1.plotadd(xlin, xlin*fit[0]+fit[1], colval="r")
         sval = "Slope: " + str(np.round(slope, 3)) + "\nIntercept: " + str(np.round(intercept, 3)) \
                + "\nInt./RefMass: " + str(np.round(intercept / self.m0, 3))
-        self.plot1.addtext(sval, xl * 0.7, np.amax(ylin) * 0.2, vlines=False)
+        self.plot1.addtext(sval, np.min(xlin) + np.ptp(xlin) * 0.7, np.amax(ylin) * 0.2, vlines=False)
 
     def on_com(self, e=None):
         print("Starting COM calculations")
-        dims = self.data2d.shape
-
-        x = np.unique(self.data2d[:, 0])
-        y = np.unique(self.data2d[:, 1])
-        xl = len(x)
-        yl = len(y)
-        z = self.data2d[:, 2].reshape((xl, yl))
-        zlin = np.array([np.max(d) for d in z])
-
         self.on_label_peaks(e=0)
-
-        coms = []
-        for d in z.transpose():
-            data = np.transpose([x, d])
-            b1 = d > np.amax(d) * 0.1
-            com, std = ud.center_of_mass(data[b1])
-            coms.append(com)
+        y, coms = mass_defect_tools.mean_mass_by_defect(self.data2d)
 
         for p in self.peaks:
             index = ud.nearest(y, p[0])
-            c = coms[index]
-            carray = [c]
-            try:
-                carray.append(coms[index - 1])
-            except:
-                pass
-            try:
-                carray.append(coms[index + 1])
-            except:
-                pass
-
-            com = np.average(carray)
+            com = np.average(coms[max(0, index - 1):index + 2])
             print(p[0], com)
 
         self.plot1.plotrefreshtop(y, coms, xlabel="Mass Defect", ylabel="Center of Mass (Da)")

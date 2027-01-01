@@ -81,7 +81,8 @@ class DoubleDec:
         self.kernel = make_kernel(self.kernel)
 
     def dd_core(self, data, kernel):
-        ckernel = kernel[::-1]
+        # Circular reversal keeps the kernel maximum at index 0.
+        ckernel = np.roll(kernel[::-1], 1)
         I = deepcopy(data)
         i = 0
         diff = 1
@@ -176,12 +177,6 @@ class DoubleDec:
         plt.subplot(122)
         plt.imshow(self.extracts)
         plt.show()
-
-    def waplot(self):
-        plt.plot(self.nm1, self.m2array)
-        plt.plot(self.nm2, self.m1array)
-        plt.show()
-
 
 if __name__ == "__main__":
     directory = "D:\\Data\\rhodopsin"

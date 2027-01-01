@@ -5,6 +5,7 @@ import gc
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -33,6 +34,16 @@ class WorkerSpec:
     generate_hdf5: bool = False
 
 
+def _waters_workers():
+    """Return the Waters worker when its test data, which is not bundled, is configured."""
+    data = os.environ.get("UNIDEC_IMPORTER_TEST_DATA")
+    if not data or sys.platform != "win32" or platform.machine().upper() != "AMD64":
+        return ()
+    # resolve_fixture keeps absolute paths, so this one is not looked up in Example Data.
+    fixture = str(Path(data).resolve() / "test_waters.raw")
+    return (WorkerSpec("unidec-waters", "UniDec Waters", fixture, "unidec"),)
+
+
 WORKERS = (
     WorkerSpec("unidec", "UniDec", "ADH.txt", "unidec"),
     WorkerSpec("unidec-im", "UniDec IM", "IMMS/aqpz.dat", "unidec-im"),
@@ -48,7 +59,7 @@ WORKERS = (
     WorkerSpec("metaunidec", "MetaUniDec", "UniChrom/SEC_Native_Bispecific_Special.raw",
                "metaunidec", generate_hdf5=True),
     WorkerSpec("unichrom-cd", "UniChromCD", "CDMS/BgalGroEL.dmt", "unichrom-cd"),
-)
+) + _waters_workers()
 WORKER_BY_NAME = {worker.name: worker for worker in WORKERS}
 
 
@@ -124,7 +135,7 @@ def _construct_application(application):
         return UniDecCDApp(ignore_args=True)
     if application == "isodec":
         from unidec.IsoDecGUI import IsoDecPres
-        return IsoDecPres()
+        return IsoDecPres(ignore_args=True)
     if application == "unichrom":
         from unidec.UniChrom import ChromApp
         return ChromApp(ignore_args=True)
@@ -145,10 +156,10 @@ def _open_fixture(app, spec, fixture):
         app.on_open_file(fixture.name, str(fixture.parent))
     elif spec.application in ("unidec", "unidec-im", "isodec", "unichrom-cd"):
         app.on_open_file(fixture.name, str(fixture.parent))
-    elif spec.application == "unichrom":
+    elif spec.application in ("unichrom", "metaunidec"):
         app.open_file(str(fixture))
-    elif spec.application == "metaunidec":
-        app.open_file(str(fixture))
+    else:
+        raise KeyError(f"Unknown self-test application: {spec.application}")
 
 
 def _validate_application(app, spec, fixture):
@@ -165,6 +176,8 @@ def _validate_application(app, spec, fixture):
         if not spectra:
             raise AssertionError("MetaUniDec dataset is empty")
         _finite_nonempty(spectra[0].data2, "MetaUniDec spectrum")
+    else:
+        raise KeyError(f"Unknown self-test application: {spec.application}")
 
     recorded = getattr(app, "top_path", None)
     if spec.application == "metaunidec":
@@ -173,6 +186,16 @@ def _validate_application(app, spec, fixture):
         recorded = app.eng.path
     if not recorded or Path(recorded).resolve().parent != fixture.resolve().parent:
         raise AssertionError("application did not record the copied fixture path")
+
+    if spec.name == "unidec":
+        app.on_auto()
+        mass = np.asarray(app.eng.data.massdat)
+        _finite_nonempty(mass, "ADH deconvolution")
+        if mass[:, 1].max() <= 0:
+            raise AssertionError("ADH deconvolution has no signal")
+        dominant_mass = mass[np.argmax(mass[:, 1]), 0]
+        if abs(dominant_mass - 147910) > 3 * app.eng.config.massbins:
+            raise AssertionError(f"ADH mass {dominant_mass:g} is outside three bins of 147910 Da")
 
 
 def run_worker(name, report_path):
@@ -315,7 +338,22 @@ def run_controller(report_path=None, timeout=120, callback=None, cancel_event=No
                     "message": f"Worker {process_status}",
                 }
             elif worker_report.is_file():
-                result = json.loads(worker_report.read_text(encoding="utf-8"))
+                try:
+                    result = json.loads(worker_report.read_text(encoding="utf-8"))
+                    if not isinstance(result, dict):
+                        raise ValueError("expected a JSON object")
+                except (OSError, ValueError) as error:
+                    result = {
+                        "name": spec.name,
+                        "label": spec.label,
+                        "fixture": spec.fixture,
+                        "status": FAIL,
+                        "message": f"Could not read worker report: {error}",
+                    }
+                skipped = return_code == 2 and result.get("status") == SKIP
+                if return_code != 0 and not skipped:
+                    result["status"] = FAIL
+                    result["message"] = f"Worker exited {return_code}. {result.get('message', '')}".rstrip()
             else:
                 result = {
                     "name": spec.name,

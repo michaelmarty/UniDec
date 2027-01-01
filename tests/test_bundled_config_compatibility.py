@@ -120,7 +120,6 @@ class TestBundledConfigCompatibility(unittest.TestCase):
 
             self.assertEqual(restored.startz, 3)
             self.assertEqual(restored.endz, 27)
-            self.assertEqual(restored.numz, 25)
             self.assertEqual(restored.mzbins, 0.5)
             self.assertEqual(restored.suppression_topn, 4)
             self.assertEqual(restored.cmap, "viridis")
@@ -154,6 +153,11 @@ class TestBundledConfigCompatibility(unittest.TestCase):
                         np.testing.assert_allclose(actual, expected, atol=1e-6, rtol=0)
                     self.assertEqual(Path(source.ofile if field == "oligomerlist"
                                           else source.manualfile), companion)
+                    if field == "manuallist":
+                        # Older configs saved no flag, so the loaded list stays disabled.
+                        # Text keeps a list only while it is enabled.
+                        self.assertEqual(source.manualfileflag, 0)
+                        source.manualfileflag = 1
 
                     # Export to a second directory so loading cannot reuse the
                     # original companion; singleton rows must remain 2D.

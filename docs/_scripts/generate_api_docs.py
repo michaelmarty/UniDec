@@ -1,13 +1,11 @@
 """Generate Sphinx API pages while excluding import-unsafe scripts."""
 
 import argparse
+from collections import defaultdict
 import csv
 from io import StringIO
 from pathlib import Path
 import sys
-
-from sphinx.ext.apidoc import main as apidoc_main
-
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 SOURCE_DIRECTORY = REPOSITORY_ROOT / "docs" / "api" / "generated"
@@ -27,6 +25,14 @@ EXCLUDE_PATTERNS = [
     PACKAGE_DIRECTORY / "modules" / "unidecwrapper.py",
 ]
 
+WORKFLOW_NOTES = {
+    "cdzsig": "Nonzero values require ``CDzbins=1``. See the :doc:`CD-MS guide </guides/cd-ms>`.",
+    "chromsig": "See the :doc:`UniChrom guide </guides/unichrom>` for coupled deconvolution in UniChrom.",
+    "HTtimepad": "See the :ref:`unichromcd-parameter-session` for an example.",
+    "time_start": "Set both ``time_start`` and ``time_end`` with start below end, or clear both. "
+                  "See the :doc:`UniChrom guide </guides/unichrom>` for windowing behavior.",
+}
+
 
 def parse_args() -> argparse.Namespace:
     """Parse command-line options."""
@@ -35,49 +41,79 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def write_parameter_reference(output_directory: Path) -> None:
-    """Render the public registry into a Sphinx table."""
-    from unidec.modules.unidecstructure import _PARAMETER_SPECS
+def render_parameter_reference() -> str:
+    """Render the supported engines' public schemas and initial values."""
+    from unidec.engine import UniDec
+    from unidec.metaunidec.mudeng import MetaUniDec
+    from unidec.modules.CDEng import UniDecCD
+    from unidec.modules.ChromEng import ChromEngine
+    from unidec.modules.HTEng import UniChromCDEng
+    from unidec.modules.IMEng import UniDecIM
+
+    engines = (
+        ("ms", UniDec), ("imms", UniDecIM), ("cdms", UniDecCD),
+        ("metaunidec", MetaUniDec), ("unichrom", ChromEngine), ("uccd", UniChromCDEng),
+    )
+    schemas = {}
+    modes = defaultdict(list)
+    defaults = defaultdict(lambda: defaultdict(list))
+    for mode, engine in engines:
+        config = engine().config
+        values = config.parameter_values()
+        for name, spec in config.parameter_schema().items():
+            schemas.setdefault(name, spec)
+            modes[name].append(mode)
+            defaults[name][repr(values[name])].append(mode)
 
     rows = StringIO()
     writer = csv.writer(rows, lineterminator="\n", quoting=csv.QUOTE_ALL)
-    for spec in _PARAMETER_SPECS:
-        if not spec.public:
-            continue
+    for name in sorted(schemas, key=str.casefold):
+        spec = schemas[name]
         bounds = []
-        if spec.minimum is not None:
-            bounds.append(f"≥ {spec.minimum:g}")
-        if spec.maximum is not None:
-            bounds.append(f"≤ {spec.maximum:g}")
-        if spec.choices is not None:
-            bounds.append("One of " + ", ".join(map(str, spec.choices)))
+        if spec["minimum"] is not None:
+            bounds.append(f"≥ {spec['minimum']:g}")
+        if spec["maximum"] is not None:
+            bounds.append(f"≤ {spec['maximum']:g}")
+        if spec["choices"] is not None:
+            bounds.append("One of " + ", ".join(map(str, spec["choices"])))
+        groups = defaults[name]
+        if len(groups) == 1:
+            default = f"``{next(iter(groups))}``"
+        else:
+            default = "; ".join(f"``{value}`` ({', '.join(group)})" for value, group in groups.items())
+        description = " ".join(filter(None, (spec["description"], WORKFLOW_NOTES.get(name))))
         writer.writerow([
-            f"``{spec.attribute}``", spec.dtype.__name__, spec.description,
-            spec.units or "—", "; ".join(bounds) or "—", ", ".join(spec.modes),
-            "Yes" if spec.optional else "No", spec.affects,
+            f"``{name}``", spec["dtype"], description, spec["units"] or "—",
+            "; ".join(bounds) or "—", ", ".join(modes[name]), default,
+            "Yes" if spec["optional"] else "No", spec["affects"],
         ])
 
     title = "Public parameter reference"
     page = [
-        ".. Generated from ParameterSpec by generate_api_docs.py.",
+        ".. Generated from the public configuration API by generate_api_docs.py.",
         "",
         title,
         "=" * len(title),
         "",
+        "Mode names match the :doc:`supported workflows </api/modes>`.",
+        "Defaults are the public values on a fresh engine before opening data or loading settings.",
+        "A default listed without mode names applies to every mode in that row.",
         "Bounds are inclusive. Optional parameters accept ``None`` to clear a value.",
-        "The stage column is registry metadata. The conventional Python session",
-        "currently clears freshness for all stages after a successful update.",
+        "The Stage column identifies the associated operation. Sessions can invalidate",
+        "additional results after an update.",
         "",
         ".. csv-table::",
-        '   :header: "Name", "Type", "Description", "Units", "Bounds or choices", "Modes", "Optional", "Stage"',
+        '   :header: "Name", "Type", "Description", "Units", "Bounds or choices", "Modes", "Default", "Optional", "Stage"',
         "",
         *(f"   {row}" for row in rows.getvalue().splitlines()),
         "",
     ]
-    (output_directory / "parameters.rst").write_text("\n".join(page), encoding="utf-8")
+    return "\n".join(page)
 
 
 if __name__ == "__main__":
+    from sphinx.ext.apidoc import main as apidoc_main
+
     arguments = parse_args()
     output_directory = arguments.output_dir.resolve()
     output_directory.mkdir(parents=True, exist_ok=True)
@@ -93,4 +129,4 @@ if __name__ == "__main__":
         ]
     )
     sys.path.insert(0, str(REPOSITORY_ROOT))
-    write_parameter_reference(output_directory)
+    (output_directory / "parameters.rst").write_text(render_parameter_reference(), encoding="utf-8", newline="\n")

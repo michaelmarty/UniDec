@@ -30,7 +30,7 @@ void background_subtract(float *dataInt, const int bsub, const int lengthmz);
 int compare(const void* a, const void* b);
 int compare_highest_first(const void* b, const void* a);
 int data_reduction(float **oldmz, float **oldint, int oldlen, const float redper);
-void process_data(int argc, char *argv[], Config config);
+int process_data(int argc, char *argv[], Config config);
 
 
 #endif

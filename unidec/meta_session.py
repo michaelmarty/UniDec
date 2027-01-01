@@ -2,23 +2,22 @@
 
 import hashlib
 import json
-from pathlib import Path
 import shutil
 import tempfile
-import threading
 import time
-import uuid
 from datetime import datetime, timezone
 
 import numpy as np
 
+from unidec._session_base import _SessionBase
 from unidec.metaunidec.mudeng import MetaUniDec
 from unidec.run_manifest import RunManifestHistory
 
 
-class MetaUniDecCollectionSession:
+class MetaUniDecCollectionSession(_SessionBase):
     """Open and summarize one MetaUniDec HDF5 project without mutating its source."""
 
+    _allow_workspace_input = True
     STAGES = ("all",)
     MAX_SPECTRUM_SUMMARIES = 100
     MAX_RESULT_PEAKS = 100
@@ -28,51 +27,10 @@ class MetaUniDecCollectionSession:
         self.engine = engine or MetaUniDec()
         if working_directory is None:
             working_directory = tempfile.mkdtemp(prefix="metaunidec-session-")
-        self.working_directory = Path(working_directory).resolve()
-        self.working_directory.mkdir(parents=True, exist_ok=True)
-        if allowed_input_roots is None:
-            allowed_input_roots = (self.working_directory,)
-        self.allowed_input_roots = tuple(Path(root).resolve() for root in allowed_input_roots)
-        if not self.allowed_input_roots:
-            raise ValueError("At least one allowed input root is required")
-        invalid_roots = [root for root in self.allowed_input_roots if not root.is_dir()]
-        if invalid_roots:
-            raise ValueError(f"Input roots must be existing directories: {invalid_roots}")
-
-        self.session_id = uuid.uuid4().hex
-        self.status = "empty"
-        self.revision = 0
-        self.operation_id = 0
-        self.last_error = None
-        self._lock = threading.Lock()
+        super().__init__(working_directory, allowed_input_roots)
         self._source_identity = None
         self._active_project = None
-        self._stage_revision = {"process": None, "deconvolve": None, "pick_peaks": None}
         self._run_history = RunManifestHistory()
-
-    @staticmethod
-    def _is_within(path, root):
-        try:
-            path.relative_to(root)
-            return True
-        except ValueError:
-            return False
-
-    def _input_path(self, path):
-        resolved = Path(path).resolve()
-        roots = self.allowed_input_roots + (self.working_directory,)
-        if not any(self._is_within(resolved, root) for root in roots):
-            raise ValueError(f"Path is outside the permitted input roots: {resolved}")
-        return resolved
-
-    def _output_path(self, path):
-        candidate = Path(path)
-        if not candidate.is_absolute():
-            candidate = self.working_directory / candidate
-        resolved = candidate.resolve()
-        if not self._is_within(resolved, self.working_directory):
-            raise ValueError(f"Path is outside the working directory: {resolved}")
-        return resolved
 
     @classmethod
     def _file_identity(cls, path):
@@ -213,27 +171,11 @@ class MetaUniDecCollectionSession:
         except ValueError as error:
             return self._failure("invalid_parameters", error, set_error=False)
 
-    def _failure(self, code, message, operation_id=None, set_error=True):
-        error = {"code": code, "message": str(message)}
-        if operation_id is not None:
-            error["operation_id"] = operation_id
-        if set_error:
-            self.last_error = error
-            self.status = "error"
-        return {"ok": False, "error": error, "state": self._state()}
-
-    def _invalidate_results(self):
-        for stage in self._stage_revision:
-            self._stage_revision[stage] = None
-
     def open_collection(self, path):
         """Copy an allowed MetaUniDec HDF5 project into a new operation directory."""
-        if not self._lock.acquire(blocking=False):
+        operation_id = self._begin_mutation()
+        if operation_id is None:
             return self._failure("busy", "Another session mutation is running", set_error=False)
-        self.operation_id += 1
-        operation_id = self.operation_id
-        self.status = "running"
-        self.last_error = None
         try:
             try:
                 source = self._input_path(path)
@@ -266,12 +208,9 @@ class MetaUniDecCollectionSession:
 
     def set_parameters(self, values):
         """Apply a validated update to the collection and invalidate current results."""
-        if not self._lock.acquire(blocking=False):
+        operation_id = self._begin_mutation()
+        if operation_id is None:
             return self._failure("busy", "Another session mutation is running", set_error=False)
-        self.operation_id += 1
-        operation_id = self.operation_id
-        self.status = "running"
-        self.last_error = None
         try:
             if self._active_project is None:
                 return self._failure("no_collection", "Open a collection before setting parameters",
@@ -299,12 +238,9 @@ class MetaUniDecCollectionSession:
         if stage not in self.STAGES:
             return self._failure("invalid_stage", "MetaUniDec currently supports only stage='all'",
                                  set_error=False)
-        if not self._lock.acquire(blocking=False):
+        operation_id = self._begin_mutation()
+        if operation_id is None:
             return self._failure("busy", "Another session mutation is running", set_error=False)
-        self.operation_id += 1
-        operation_id = self.operation_id
-        self.status = "running"
-        self.last_error = None
         started = time.perf_counter()
         started_at = datetime.now(timezone.utc).isoformat()
 
@@ -429,12 +365,9 @@ class MetaUniDecCollectionSession:
 
     def save_checkpoint(self, path):
         """Write a new HDF5 snapshot of the managed collection below the workspace."""
-        if not self._lock.acquire(blocking=False):
+        operation_id = self._begin_mutation()
+        if operation_id is None:
             return self._failure("busy", "Another session mutation is running", set_error=False)
-        self.operation_id += 1
-        operation_id = self.operation_id
-        self.status = "running"
-        self.last_error = None
         try:
             if self._active_project is None:
                 return self._failure("no_collection", "Open a collection before saving a checkpoint",

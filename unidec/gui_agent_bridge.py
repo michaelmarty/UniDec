@@ -60,9 +60,10 @@ class GuiAgentBridgeServer:
             self._server = None
         try:
             descriptor = json.loads(self.descriptor_path.read_text(encoding="utf-8"))
-            if hmac.compare_digest(str(descriptor.get("token", "")), self.token):
+            token = descriptor.get("token") if isinstance(descriptor, dict) else None
+            if isinstance(token, str) and token.isascii() and hmac.compare_digest(token, self.token):
                 self.descriptor_path.unlink()
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
+        except (OSError, ValueError):
             pass
 
     def _handle_request(self, payload):
@@ -72,9 +73,12 @@ class GuiAgentBridgeServer:
             request = json.loads(payload.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             return _error("invalid_request", "The GUI bridge request is not valid JSON.")
+        if not isinstance(request, dict):
+            return _error("invalid_request", "The GUI bridge request must be a JSON object.")
 
         supplied_token = request.get("token")
-        if not isinstance(supplied_token, str) or not hmac.compare_digest(supplied_token, self.token):
+        if (not isinstance(supplied_token, str) or not supplied_token.isascii()
+                or not hmac.compare_digest(supplied_token, self.token)):
             return _error("unauthorized", "The GUI bridge token is invalid.")
         action = request.get("action")
         if not isinstance(action, str):
@@ -137,26 +141,30 @@ class GuiAgentBridgeClient:
             ) as connection:
                 connection.settimeout(self.timeout)
                 connection.sendall(request)
-                response = connection.makefile("rb").readline(_MAX_REQUEST_BYTES + 1)
+                with connection.makefile("rb") as stream:
+                    response = stream.readline(_MAX_REQUEST_BYTES + 1)
         except OSError as error:
             return _error("gui_unavailable", "Could not connect to the live UniDec GUI: " + str(error))
 
         if not response or len(response) > _MAX_REQUEST_BYTES:
             return _error("invalid_response", "The live UniDec GUI returned no valid response.")
         try:
-            return json.loads(response.decode("utf-8"))
+            outcome = json.loads(response.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             return _error("invalid_response", "The live UniDec GUI returned invalid JSON.")
+        if not isinstance(outcome, dict):
+            return _error("invalid_response", "The live UniDec GUI response must be a JSON object.")
+        return outcome
 
     def _read_descriptor(self):
         try:
             descriptor = json.loads(self.descriptor_path.read_text(encoding="utf-8"))
-            if descriptor.get("version") != 2:
+            if not isinstance(descriptor, dict) or descriptor.get("version") != 2:
                 raise ValueError("unsupported bridge version")
             host = descriptor["host"]
             port = descriptor["port"]
             token = descriptor["token"]
-            if host != "127.0.0.1" or not isinstance(port, int) or not isinstance(token, str):
+            if host != "127.0.0.1" or type(port) is not int or not 0 < port <= 65535 or not isinstance(token, str):
                 raise ValueError("invalid bridge endpoint")
             return descriptor
         except (FileNotFoundError, OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as error:

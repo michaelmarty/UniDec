@@ -1,8 +1,10 @@
+import numpy as np
 import wx.lib.mixins.listctrl as listmix
 import wx
 
 from unidec.modules import peakstructure
 from unidec.modules.plotting import PlottingWindow
+from unidec.modules.gui_elements.modal_dialog import ModalDialog
 import unidec.tools as ud
 
 __author__ = 'Michael.Marty'
@@ -30,10 +32,10 @@ class CorrListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEdit
         wx.ListCtrl.__init__(self, parent, id_value, pos, size, style)
         listmix.ListCtrlAutoWidthMixin.__init__(self)
         listmix.TextEditMixin.__init__(self)
-        self.InsertColumn(1, "Mass Diff (Da)")
-        self.SetColumnWidth(1, width=100)  # , wx.LIST_AUTOSIZE)
         self.InsertColumn(0, "")
+        self.InsertColumn(1, "Mass Diff (Da)")
         self.SetColumnWidth(0, width=25)  # , wx.LIST_AUTOSIZE)
+        self.SetColumnWidth(1, width=100)  # , wx.LIST_AUTOSIZE)
 
     def populate(self, pks):
         """
@@ -52,10 +54,6 @@ class CorrListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEdit
             self.SetItemBackgroundColour(i, col=color)
 
     def clear_list(self):
-        """
-        Clears the list.
-        :return: None
-        """
         self.DeleteAllItems()
 
 
@@ -78,7 +76,7 @@ class CorrListCtrlPanel(wx.Panel):
         self.SetAutoLayout(True)
 
 
-class AutocorrWindow(wx.Dialog):
+class AutocorrWindow(ModalDialog):
     """
     Dialog window for autocorrelation.
     """
@@ -90,7 +88,7 @@ class AutocorrWindow(wx.Dialog):
         :param kwargs: Passed to wx.Dialog
         :return: None
         """
-        wx.Dialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
+        ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((800, 600))
         self.SetTitle("Autocorrelation Plots")
         self.config = None
@@ -104,6 +102,7 @@ class AutocorrWindow(wx.Dialog):
         Initilizes dialog and the layout. Calls run_autocorr.
         :param config: UniDecConfig object
         :param massdat: Array of mass distribution (N x 2)
+        :param window: Stored as self.window. Default is None.
         :return: None
         """
         self.config = config
@@ -149,32 +148,23 @@ class AutocorrWindow(wx.Dialog):
             corr, peaks = ud.autocorr(self.massdat, config=None, window=self.window)
         else:
             corr, peaks = ud.autocorr(self.massdat, self.config)
+        if not np.size(corr):
+            self.plot1.clear_plot()
+            self.listpanel.list.clear_list()
+            return
         self.plot1.plotrefreshtop(corr[:, 0], corr[:, 1], "Autocorrelation", "Difference", "", "", self.config)
         pks2 = peakstructure.Peaks()
         pks2.add_peaks(peaks, self.config.massbins)
         pks2.default_params()
         if pks2.plen > 0:
             for p in pks2.peaks:
-                if p.ignore == 0:
-                    self.plot1.plotadddot(p.mass, p.height, p.color, p.marker)
+                self.plot1.plotadddot(p.mass, p.height, p.color, p.marker)
             self.plot1.repaint()
         print(peaks)
         self.listpanel.list.populate(pks2)
 
     def on_close(self, e):
-        """
-        Close dialog.
-        :param e: Unused event
-        :return: None
-        """
-        self.Destroy()
         self.EndModal(wx.ID_OK)
 
     def on_close_cancel(self, e):
-        """
-        Cancel the dialog.
-        :param e: Unused event
-        :return: None
-        """
-        self.Destroy()
         self.EndModal(wx.ID_CANCEL)

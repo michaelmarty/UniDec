@@ -1,8 +1,11 @@
 import os
+import runpy
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, call, patch
 
 import pandas as pd
 
@@ -46,6 +49,155 @@ class ExportRecordingEngine:
 
 
 class TestBatchExports(unittest.TestCase):
+    def test_global_only_reports_keep_duplicate_rows_notes_and_pairing_distinct(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("first.txt", "second.txt", "unmatched.txt"):
+                (root / name).touch()
+            variable_mods = root / "variable.csv"
+            variable_mods.write_text("Name,Mass\nTag,1\n", encoding="utf-8")
+            engine = ExportRecordingEngine()
+            engine.gen_html_report = Mock(wraps=engine.gen_html_report)
+            parent = Mock()
+            processor = batch.UniDecBatchProcessor(parent=parent)
+            processor.eng = engine
+            processor.filename = None
+            processor.top_dir = directory
+            frame = pd.DataFrame([
+                {"Sample name": "first.txt", "Notes": "paired", "Notes Batch": 7,
+                 "Variable Mod File": str(variable_mods), "Fixed Mod File": str(root / "missing.csv")},
+                {"Sample name": "first.txt", "Notes": "repeat", "Variable Mod File": "missing.csv"},
+                {"Sample name": "second.txt"},
+                {"Sample name": "unmatched.txt", "Notes": "no match"},
+            ], index=[4, 8, 12, 16]).assign(**{
+                "BsAb (Correct)": [100, 101, 202, 999],
+                "LC1 Mispair (Incorrect)": 500,
+                "LC2 Mispair (Incorrect)": 600,
+                "Tolerance (Da)": 0.25,
+            })
+            previous_directory = os.getcwd()
+            try:
+                result = processor.run_df(
+                    frame, interactive=True, write_xlsx=False, write_peaks=False, individual_html=False,
+                )
+            finally:
+                os.chdir(previous_directory)
+
+            self.assertEqual(parent.update_progress.call_args_list, [call(i, 4) for i in (4, 8, 12, 16)])
+            reports = [entry.kwargs for entry in engine.gen_html_report.call_args_list]
+            self.assertEqual([report["findex"] for report in reports], [4, 8, None, None])
+            self.assertTrue(all(report["interactive"] is False for report in reports))
+            self.assertEqual(reports[0]["results_string"],
+                             "The BsAb Pairing Calculated is: 100.0<br><br>"
+                             "<strong>Notes: </strong>paired<br><br><strong>Notes Batch: </strong>7.0")
+            self.assertEqual(reports[1]["results_string"],
+                             "The BsAb Pairing Calculated is: 100.0<br><br><strong>Notes: </strong>repeat")
+            self.assertEqual(reports[2]["results_string"], "The BsAb Pairing Calculated is: 100.0")
+            self.assertEqual(reports[3]["results_string"], "<strong>Notes: </strong>no match")
+            self.assertEqual(result["NumPeaks"].tolist(), [1, 1, 2, 2])
+            self.assertNotIn("Reports", result)
+            self.assertTrue((root / "results_report.html").is_file())
+
+            with patch.object(batch.webbrowser, "open") as open_browser:
+                processor.open_global_html()
+                processor.global_html_file = str(root / "missing.html")
+                processor.open_global_html()
+            open_browser.assert_called_once_with(str(root / "results_report.html"))
+
+            peaks = root / "custom-peaks.xlsx"
+            results = root / "custom-results.xlsx"
+            processor.write_peaks(peaks)
+            processor.write_xlsx(results)
+            self.assertEqual(pd.read_excel(peaks)["FileNumber"].tolist(), [4, 8, 12, 12, 16, 16])
+            self.assertEqual(pd.read_excel(results)["NumPeaks"].tolist(), [1, 1, 2, 2])
+
+    def test_console_batch_reads_csv_and_opens_only_existing_reports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "first.txt").touch()
+            source = root / "batch.csv"
+            pd.DataFrame({"Sample name": ["first.txt", "missing.txt"]}).to_csv(source, index=False)
+            previous_directory = os.getcwd()
+            try:
+                with patch("unidec.engine.UniDec", return_value=ExportRecordingEngine()), \
+                        patch.object(sys, "argv", [batch.__file__, str(source)]), \
+                        patch.object(batch.webbrowser, "open") as open_browser:
+                    runpy.run_path(batch.__file__, run_name="__main__")
+            finally:
+                os.chdir(previous_directory)
+
+            open_browser.assert_called_once_with(str(root / "first.html"))
+            exported = pd.read_excel(root / "batch_results.xlsx", keep_default_na=False)
+            self.assertEqual(exported["NumPeaks"].tolist(), [1, 0])
+            self.assertEqual(exported["Reports"].tolist(), [str(root / "first.html"), ""])
+
+    def test_console_batch_without_input_prints_usage(self):
+        with patch.object(sys, "argv", [batch.__file__]), self.assertRaises(SystemExit) as raised:
+            runpy.run_path(batch.__file__, run_name="__main__")
+        self.assertEqual(raised.exception.code, "Usage: python -m unidec.batch <batch.csv or batch.xlsx>")
+
+    def test_exports_keep_missing_and_failed_rows_between_successful_samples(self):
+        with tempfile.TemporaryDirectory(prefix="unidec-batch-export-") as directory:
+            root = Path(directory)
+            for name in ("first.txt", "broken.txt", "last.txt"):
+                (root / name).write_text("100 1\n", encoding="utf-8")
+            frame = pd.DataFrame([
+                {"Sample name": name, "Data Directory": directory, "Config File": config,
+                 "Config m/z Peak FWHM": width, "Quant Mode": mode}
+                for name, config, width, mode in (
+                    ("first.txt", "valid.conf", "0.8", "Integral"),
+                    ("missing.txt", "unused.conf", "1.5", "Height"),
+                    ("broken.txt", "missing.conf", "bad", "Height"),
+                    ("last.txt", "valid.conf", "bad", "Height"),
+                )
+            ], index=[10, 20, 30, 40])
+            processor = batch.UniDecBatchProcessor()
+            engine = ExportRecordingEngine()
+            processor.eng = engine
+            processor.filename = str(root / "batch.xlsx")
+            processor.top_dir = directory
+
+            def load_config(path):
+                if path == "missing.conf":
+                    raise FileNotFoundError(path)
+
+            def autorun(**kwargs):
+                if Path(engine.config.filename).name == "broken.txt":
+                    raise RuntimeError("processing failed")
+                ExportRecordingEngine.autorun(engine, **kwargs)
+
+            engine.load_config = Mock(side_effect=load_config)
+            engine.autorun = Mock(side_effect=autorun)
+            engine.autointegrate = Mock(side_effect=ValueError("no integration bounds"))
+            previous_directory = os.getcwd()
+            try:
+                result = processor.run_df(
+                    frame, use_converted=False, write_html=False, individual_html=False,
+                )
+            finally:
+                os.chdir(previous_directory)
+
+            self.assertEqual(result.index.tolist(), [10, 20, 30, 40])
+            self.assertEqual(result["Batch Error"].tolist(), ["", "", "autorun: processing failed", ""])
+            self.assertNotIn("Reports", result)
+            self.assertEqual(engine.load_config.call_args_list, [
+                call("valid.conf"), call("missing.conf"), call("valid.conf"),
+            ])
+            self.assertEqual(engine.autorun.call_args_list, [
+                call(auto_peak_width=False, silent=True),
+                call(auto_peak_width=True, silent=True),
+                call(auto_peak_width=True, silent=True),
+            ])
+            engine.autointegrate.assert_called_once_with()
+
+            exported = pd.read_excel(root / "batch_results.xlsx", keep_default_na=False)
+            self.assertEqual(exported["Sample name"].tolist(), ["first.txt", "missing.txt", "broken.txt", "last.txt"])
+            self.assertEqual(exported["NumPeaks"].tolist(), [1, 0, 0, 2])
+            self.assertEqual(exported["Batch Error"].tolist(), ["", "", "autorun: processing failed", ""])
+            peaks = pd.read_excel(root / "batch_peaks.xlsx")
+            self.assertEqual(peaks["Mass"].tolist(), [101, 202, 203])
+            self.assertEqual(peaks["FileNumber"].tolist(), [10, 40, 40])
+
     def test_xlsx_peak_and_html_exports_preserve_row_and_value_associations(self):
         """Two distinct fake results expose row swaps while keeping XLSX and HTML formatting real."""
         with tempfile.TemporaryDirectory(prefix="unidec-batch-export-") as directory:

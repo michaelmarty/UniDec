@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       repository:
-        description: Package index to publish to
+        description: Package index to publish to, or build-only to build and test without publishing
         required: true
         default: testpypi
         type: choice
         options:
+          - build-only
           - testpypi
           - pypi
 
@@ -30,24 +31,22 @@ jobs:
             executable: unideclinux
             library: libunideclib.so
             deployment_target: ""
+            manylinux: x86_64
+            file_type: x86-64
           - name: Linux ARM64
             os: ubuntu-24.04-arm
             artifact: native-linux-arm64
             executable: unideclinux
             library: libunideclib.so
             deployment_target: ""
-          - name: macOS Intel
-            os: macos-15-intel
-            artifact: native-macos-intel
-            executable: unidecmac
-            library: libunideclib.dylib
-            deployment_target: "11.0"
+            manylinux: aarch64
+            file_type: ARM aarch64
           - name: macOS ARM64
             os: macos-15
             artifact: native-macos-arm64
             executable: unidecmac
             library: libunideclib.dylib
-            deployment_target: "11.0"
+            deployment_target: "15.0"
 
     steps:
       - name: Check out the tagged source
@@ -55,27 +54,20 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Remove tracked native outputs
-        run: rm -f "unidec/bin/${{ matrix.executable }}" "unidec/bin/${{ matrix.library }}"
-
-      - name: Install Linux native dependencies
-        if: matrix.artifact == 'native-linux'
-        run: sudo apt-get update && sudo apt-get install --yes libfftw3-dev libhdf5-dev patchelf pkg-config
-
       - name: Install macOS native dependencies
         if: runner.os == 'macOS'
         run: |
           brew untap aws/tap 2>/dev/null || true
-          brew install fftw hdf5 libomp pkg-config
+          brew install hdf5 libomp pkg-config
 
       - name: Build native UniDec
-        if: matrix.artifact != 'native-linux-arm64'
+        if: runner.os == 'macOS'
         env:
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment_target }}
         run: bash ./build_native.sh
 
       - name: Verify native outputs
-        if: matrix.artifact != 'native-linux-arm64'
+        if: runner.os == 'macOS'
         shell: bash
         run: |
           test -s "unidec/bin/${{ matrix.executable }}"
@@ -88,46 +80,67 @@ jobs:
           test "$status" -eq 88
           grep -q 'Universal Deconvolution' <<< "$output"
 
-      - name: Build self-contained Linux ARM64 wheel
-        if: matrix.artifact == 'native-linux-arm64'
+      - name: Set up Python for the macOS wheel
+        if: runner.os == 'macOS'
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      # delocate copies the Homebrew libraries into the wheel, relinks the engine to them, and signs the result.
+      # Homebrew builds them for the runner's macOS version, so the deployment target must match the runner.
+      - name: Build self-contained macOS wheel
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment_target }}
+        run: |
+          python -m pip install --upgrade build delocate wheel
+          rm -f unidec/bin/*.exe unidec/bin/*.dll unidec/bin/*.lib
+          python -m build --wheel --outdir dist-macos
+          python -m wheel tags --platform-tag "macosx_${MACOSX_DEPLOYMENT_TARGET/./_}_arm64" --remove dist-macos/*.whl
+          delocate-wheel --require-archs arm64 --wheel-dir repaired-macos --verbose dist-macos/*.whl
+          delocate-listdeps --all repaired-macos/*.whl
+
+      - name: Build self-contained Linux wheel
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           docker run --rm --volume "$PWD:/io" --workdir /io \
-            quay.io/pypa/manylinux_2_28_aarch64 /bin/bash -euxo pipefail -c '
-              dnf install --assumeyes fftw-devel hdf5-devel
+            quay.io/pypa/manylinux_2_28_${{ matrix.manylinux }} /bin/bash -euxo pipefail -c '
+              dnf install --assumeyes hdf5-devel
               export PATH=/opt/python/cp310-cp310/bin:$PATH
               python -m pip install --upgrade build cmake wheel
-              rm -rf build/native dist-linux-arm64 repaired-linux-arm64
-              rm -f unidec/bin/unideclinux unidec/bin/libunideclib.so unidec/bin/h5repack
               bash ./build_native.sh
-              cp "$(command -v h5repack)" unidec/bin/h5repack
-              file unidec/bin/unideclinux unidec/bin/libunideclib.so unidec/bin/h5repack |
+              file unidec/bin/unideclinux unidec/bin/libunideclib.so |
                 tee /tmp/unidec-file-types
-              test "$(grep -c "ARM aarch64" /tmp/unidec-file-types)" -eq 3
+              test "$(grep -c "${{ matrix.file_type }}" /tmp/unidec-file-types)" -eq 2
               dependency_paths=$(
-                ldd unidec/bin/unideclinux unidec/bin/libunideclib.so unidec/bin/h5repack |
+                ldd unidec/bin/unideclinux unidec/bin/libunideclib.so |
                   awk "/=> \// { print \$3 }" |
                   sort -u
               )
               while IFS= read -r dependency; do
+                # Every Linux system that the wheel supports has the C++ runtime. A bundled older copy
+                # could replace the one that other Python packages need.
                 case "$(basename "$dependency")" in
-                  libc.so.*|libdl.so.*|libm.so.*|libpthread.so.*|librt.so.*|libutil.so.*)
+                  libstdc++.so.*|libgcc_s.so.*|libc.so.*|libdl.so.*|libm.so.*|libpthread.so.*|librt.so.*|libutil.so.*)
                     continue
                     ;;
                 esac
                 cp -L "$dependency" unidec/bin/
               done <<< "$dependency_paths"
-              for binary in unidec/bin/unideclinux unidec/bin/h5repack unidec/bin/*.so*; do
+              for binary in unidec/bin/unideclinux unidec/bin/*.so*; do
                 patchelf --force-rpath --set-rpath "\$ORIGIN" "$binary"
               done
-              rm -f unidec/bin/UniDec.exe unidec/bin/unidec.exe unidec/bin/unideclib.dll \
-                unidec/bin/unidecmac unidec/bin/libunideclib.dylib
-              python -m build --wheel --outdir dist-linux-arm64
-              python -m wheel tags --platform-tag linux_aarch64 --remove dist-linux-arm64/*.whl
-              mkdir repaired-linux-arm64
-              auditwheel show dist-linux-arm64/*.whl
-              auditwheel repair --plat manylinux_2_28_aarch64 \
-                --wheel-dir repaired-linux-arm64 dist-linux-arm64/*.whl
+              rm -f unidec/bin/*.exe unidec/bin/*.dll unidec/bin/*.lib
+              # setuptools-git lists the data files, and git refuses a folder that another user owns.
+              git config --global --add safe.directory /io
+              python -m build --wheel --outdir dist-linux
+              python -m wheel tags --platform-tag linux_${{ matrix.manylinux }} --remove dist-linux/*.whl
+              mkdir repaired-linux
+              auditwheel show dist-linux/*.whl
+              auditwheel repair --plat manylinux_2_28_${{ matrix.manylinux }} \
+                --wheel-dir repaired-linux dist-linux/*.whl
             '
 
       - name: Stage native outputs
@@ -136,8 +149,10 @@ jobs:
           staging_directory="$RUNNER_TEMP/unidec-native-artifact"
           mkdir -p "$staging_directory"
           cp "unidec/bin/${{ matrix.executable }}" "unidec/bin/${{ matrix.library }}" "$staging_directory/"
-          if [[ "${{ matrix.artifact }}" == "native-linux-arm64" ]]; then
-            cp repaired-linux-arm64/*.whl "$staging_directory/"
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cp repaired-linux/*.whl "$staging_directory/"
+          else
+            cp repaired-macos/*.whl "$staging_directory/"
           fi
 
       - name: Store native outputs
@@ -167,7 +182,7 @@ jobs:
             artifact: native-windows-arm64
     env:
       ONEAPI_WINDOWS_URL: https://registrationcenter-download.intel.com/akdlm/IRC_NAS/bae85ab1-cfcd-4251-8d42-a0c27949ea33/intel-oneapi-toolkit-2026.0.0.193_offline.exe
-      ONEAPI_WINDOWS_COMPONENTS: intel.oneapi.win.cpp-dpcpp-common
+      ONEAPI_WINDOWS_COMPONENTS: intel.oneapi.win.cpp-dpcpp-common:intel.oneapi.win.mkl.devel
 
     steps:
       - name: Check out the tagged source
@@ -186,7 +201,7 @@ jobs:
         shell: pwsh
         run: |
           $vcpkgRoot = (Resolve-Path -LiteralPath $env:VCPKG_INSTALLATION_ROOT).Path.Replace('\', '/')
-          & "$vcpkgRoot/vcpkg.exe" install "hdf5[hl]:${{ matrix.triplet }}" "fftw3:${{ matrix.triplet }}"
+          & "$vcpkgRoot/vcpkg.exe" install "hdf5[hl]:${{ matrix.triplet }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $hdf5Libraries = "$vcpkgRoot/installed/${{ matrix.triplet }}/lib"
           if (-not (Get-ChildItem -LiteralPath $hdf5Libraries -Filter '*hdf5*hl*.lib')) {
@@ -194,7 +209,7 @@ jobs:
           }
           "VCPKG_ROOT_PATH=$vcpkgRoot" >> $env:GITHUB_ENV
 
-      - name: Install Intel oneAPI C compiler
+      - name: Install Intel oneAPI C compiler and MKL
         if: matrix.compiler == 'IntelLLVM'
         shell: cmd
         run: |
@@ -240,12 +255,15 @@ jobs:
           if errorlevel 1 exit /b 1
           call "C:\Program Files (x86)\Intel\oneAPI\compiler\latest\env\vars.bat"
           if errorlevel 1 exit /b 1
+          call "C:\Program Files (x86)\Intel\oneAPI\mkl\latest\env\vars.bat"
+          if errorlevel 1 exit /b 1
           set "CC=icx-cl"
           set "CXX=icx-cl"
-          cmake -S unidec/src -B build/unidec-release-intel -G Ninja -DCMAKE_BUILD_TYPE=Release -DUNIDEC_REQUIRE_INTELLLVM=ON -DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT_PATH%/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DHDF5_ROOT=%VCPKG_ROOT_PATH%/installed/${{ matrix.triplet }} -DFFTW_ROOT=%VCPKG_ROOT_PATH%/installed/${{ matrix.triplet }}
+          cmake -S unidec/src -B build/unidec-release-intel -G Ninja -DCMAKE_BUILD_TYPE=Release -DUNIDEC_REQUIRE_INTELLLVM=ON -DUNIDEC_REQUIRE_MKL=ON -DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT_PATH%/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DHDF5_ROOT=%VCPKG_ROOT_PATH%/installed/${{ matrix.triplet }}
           if errorlevel 1 exit /b 1
+          rem A failed link can return a negative code. The older program in the source must not be used then.
           cmake --build build/unidec-release-intel --parallel
-          if errorlevel 1 exit /b 1
+          if not "%errorlevel%"=="0" exit /b 1
           for %%D in (libiomp5md.dll libmmd.dll svml_dispmd.dll) do (
             for /f "delims=" %%P in ('where %%D') do copy /y "%%P" "unidec\bin\%%D"
             if not exist "unidec\bin\%%D" (
@@ -262,7 +280,6 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT_PATH/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} `
             -DHDF5_ROOT="$env:VCPKG_ROOT_PATH/installed/${{ matrix.triplet }}" `
-            -DFFTW_ROOT="$env:VCPKG_ROOT_PATH/installed/${{ matrix.triplet }}" `
             -DUNIDEC_ENABLE_OPENMP=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build/unidec-windows-arm64 --config Release --parallel
@@ -320,8 +337,6 @@ jobs:
       - name: Remove tracked native binaries before assembly
         run: |
           rm -f unidec/bin/UniDec.exe unidec/bin/unidec.exe unidec/bin/unideclib.dll \
-            unidec/bin/unideclinux unidec/bin/libunideclib.so \
-            unidec/bin/unidecmac unidec/bin/libunideclib.dylib \
             unidec/bin/hdf5*.dll unidec/bin/mkl_*.dll unidec/bin/libiomp5md.dll \
             unidec/bin/libmmd.dll unidec/bin/svml_dispmd.dll \
             unidec/bin/fftw*.dll unidec/bin/libfftw*.dll
@@ -341,6 +356,7 @@ jobs:
       - name: Restore current Windows x64 native binaries
         run: cp native-artifacts/windows-x64/* unidec/bin/
 
+      # The Linux and macOS engines need their bundled libraries, so they ship only in their own wheels.
       - name: Download Linux x64 native binaries
         uses: actions/download-artifact@v8
         with:
@@ -353,30 +369,17 @@ jobs:
           name: native-linux-arm64
           path: native-artifacts/linux-arm64
 
-      - name: Restore current Linux x64 native binaries
-        run: cp native-artifacts/linux-x64/unideclinux native-artifacts/linux-x64/libunideclib.so unidec/bin/
-
-      - name: Download macOS Intel native binaries
-        uses: actions/download-artifact@v8
-        with:
-          name: native-macos-intel
-          path: native-artifacts/macos-intel
-
       - name: Download macOS ARM64 native binaries
         uses: actions/download-artifact@v8
         with:
           name: native-macos-arm64
           path: native-artifacts/macos-arm64
 
-      - name: Restore current macOS Intel native binaries
-        run: cp native-artifacts/macos-intel/* unidec/bin/
-
       - name: Verify assembled native binaries
         run: |
-          for name in unidec.exe unideclib.dll unideclinux libunideclib.so unidecmac libunideclib.dylib; do
+          for name in unidec.exe unideclib.dll; do
             test -s "unidec/bin/$name"
           done
-          chmod +x unidec/bin/unideclinux unidec/bin/unidecmac
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -392,24 +395,21 @@ jobs:
       - name: Build Windows ARM64 wheel
         run: |
           rm -rf build
+          # Only the x64 build uses these Intel libraries.
+          rm unidec/bin/libiomp5md.dll unidec/bin/libmmd.dll unidec/bin/svml_dispmd.dll
           cp native-artifacts/windows-arm64/* unidec/bin/
           python -m build --wheel --outdir dist-arm64
           python -m wheel tags --platform-tag win_arm64 --remove dist-arm64/*.whl
           mv dist-arm64/*.whl distpypi/
 
-      - name: Build macOS ARM64 wheel
+      - name: Add the Linux and macOS wheels
         run: |
-          rm -rf build
-          cp native-artifacts/windows-x64/* unidec/bin/
-          cp native-artifacts/macos-arm64/* unidec/bin/
-          chmod +x unidec/bin/unidecmac
-          python -m build --wheel --outdir dist-macos-arm64
-          python -m wheel tags --platform-tag macosx_11_0_arm64 --remove dist-macos-arm64/*.whl
-          mv dist-macos-arm64/*.whl distpypi/
-
-      - name: Build Linux ARM64 wheel
-        run: |
-          mapfile -t wheels < <(find native-artifacts/linux-arm64 -type f -name '*-none-manylinux_*_aarch64.whl')
+          for name in x64:x86_64 arm64:aarch64; do
+            mapfile -t wheels < <(find "native-artifacts/linux-${name%%:*}" -type f -name "*-none-manylinux_*_${name##*:}.whl")
+            test "${#wheels[@]}" -eq 1
+            mv "${wheels[0]}" distpypi/
+          done
+          mapfile -t wheels < <(find native-artifacts/macos-arm64 -type f -name '*-none-macosx_*_arm64.whl')
           test "${#wheels[@]}" -eq 1
           mv "${wheels[0]}" distpypi/
 
@@ -421,70 +421,73 @@ jobs:
           import zipfile
 
           linux_names = {'unideclinux', 'libunideclib.so'}
-          macos_names = {'unidecmac', 'libunideclib.dylib'}
           x64_names = {'unidec.exe', 'unideclib.dll'}
           x64_names.update(path.name for path in Path('native-artifacts/windows-x64').glob('*.dll'))
           arm_names = {'unidec.exe', 'unideclib.dll'}
           arm_names.update(path.name for path in Path('native-artifacts/windows-arm64').glob('*.dll'))
-          linux_x64_binaries = {
-              name: (Path('native-artifacts/linux-x64') / name).read_bytes() for name in linux_names
-          }
-          linux_arm_binaries = {
-              name: (Path('native-artifacts/linux-arm64') / name).read_bytes() for name in linux_names
-          }
-          macos_intel_binaries = {
-              name: (Path('native-artifacts/macos-intel') / name).read_bytes() for name in macos_names
-          }
-          macos_arm_binaries = {
-              name: (Path('native-artifacts/macos-arm64') / name).read_bytes() for name in macos_names
-          }
           x64_binaries = {name: (Path('native-artifacts/windows-x64') / name).read_bytes() for name in x64_names}
           arm_binaries = {name: (Path('native-artifacts/windows-arm64') / name).read_bytes() for name in arm_names}
           universal_wheel, = Path('distpypi').glob('*-none-any.whl')
           windows_arm_wheel, = Path('distpypi').glob('*-none-win_arm64.whl')
-          macos_arm_wheel, = Path('distpypi').glob('*-none-macosx_11_0_arm64.whl')
-          linux_arm_wheel, = Path('distpypi').glob('*-none-manylinux_*_aarch64.whl')
+          macos_arm_wheel, = Path('distpypi').glob('*-none-macosx_15_0_arm64.whl')
           sdist, = Path('distpypi').glob('*.tar.gz')
+          for path in sorted(Path('distpypi').iterdir()):
+              size = path.stat().st_size / 1e6
+              print(f'{path.name}: {size:.1f} MB')
+              if size > 100:
+                  raise RuntimeError(f'{path.name} is larger than the 100 MB that PyPI accepts.')
+          for wheel in Path('distpypi').glob('*.whl'):
+              with zipfile.ZipFile(wheel) as archive:
+                  names = set(archive.namelist())
+              for name in ('mass_table.csv', 'unimod.sqlite', 'Example Data/ADH.txt', 'Presets/CDMS/GroEL_CDMS_1_conf.dat'):
+                  if f'unidec/bin/{name}' not in names:
+                      raise RuntimeError(f'{wheel.name} does not contain {name}.')
+              # FFTW is GPL, so no wheel may bundle it.
+              if any('fftw' in Path(name).name.lower() and not name.endswith('.h') for name in names):
+                  raise RuntimeError(f'{wheel.name} bundles FFTW.')
+              if not any('.dist-info/' in name and name.endswith('pocketfft/LICENSE.md') for name in names):
+                  raise RuntimeError(f'{wheel.name} does not contain the PocketFFT license.')
           with zipfile.ZipFile(universal_wheel) as archive:
-              for name, source in (linux_x64_binaries | macos_intel_binaries | x64_binaries).items():
+              for name, source in x64_binaries.items():
                   packaged = archive.read(f'unidec/bin/{name}')
                   if packaged != source:
                       raise RuntimeError(f'Universal wheel has a stale native binary: {name}')
-              for name in ('unideclinux', 'unidecmac'):
-                  mode = archive.getinfo(f'unidec/bin/{name}').external_attr >> 16
-                  if not mode & 0o111:
-                      raise RuntimeError(f'Wheel executable bit is missing: {name}')
           with zipfile.ZipFile(windows_arm_wheel) as archive:
-              for name, source in (linux_x64_binaries | macos_intel_binaries | arm_binaries).items():
+              for name, source in arm_binaries.items():
                   packaged = archive.read(f'unidec/bin/{name}')
                   if packaged != source:
                       raise RuntimeError(f'Windows ARM64 wheel has a stale native binary: {name}')
+              for name in ('libiomp5md.dll', 'libmmd.dll', 'svml_dispmd.dll'):
+                  if f'unidec/bin/{name}' in archive.namelist():
+                      raise RuntimeError(f'Windows ARM64 wheel contains an Intel x64 library: {name}')
           with zipfile.ZipFile(macos_arm_wheel) as archive:
-              for name, source in (linux_x64_binaries | macos_arm_binaries | x64_binaries).items():
-                  packaged = archive.read(f'unidec/bin/{name}')
-                  if packaged != source:
-                      raise RuntimeError(f'macOS ARM64 wheel has a stale native binary: {name}')
-              for name in ('unideclinux', 'unidecmac'):
-                  mode = archive.getinfo(f'unidec/bin/{name}').external_attr >> 16
+              names = set(archive.namelist())
+              if 'unidec/bin/libunideclib.dylib' not in names:
+                  raise RuntimeError('macOS ARM64 wheel does not contain the UniDec library.')
+              for library in ('libhdf5', 'libomp'):
+                  if not any(name.startswith(f'unidec/.dylibs/{library}') for name in names):
+                      raise RuntimeError(f'macOS ARM64 wheel does not bundle {library}.')
+              mode = archive.getinfo('unidec/bin/unidecmac').external_attr >> 16
+              if not mode & 0o111:
+                  raise RuntimeError('macOS ARM64 wheel executable bit is missing.')
+          for label, machine in (('x64', 'x86_64'), ('arm64', 'aarch64')):
+              linux_wheel, = Path('distpypi').glob(f'*-none-manylinux_*_{machine}.whl')
+              with zipfile.ZipFile(linux_wheel) as archive:
+                  for name in linux_names:
+                      source = (Path(f'native-artifacts/linux-{label}') / name).read_bytes()
+                      if archive.read(f'unidec/bin/{name}') != source:
+                          raise RuntimeError(f'Linux {label} wheel has a stale native binary: {name}')
+                  bundled_libraries = [
+                      name for name in archive.namelist()
+                      if name.startswith('unidec/bin/') and '.so' in Path(name).name
+                  ]
+                  if len(bundled_libraries) < 3:
+                      raise RuntimeError(f'Linux {label} wheel does not bundle its runtime libraries.')
+                  mode = archive.getinfo('unidec/bin/unideclinux').external_attr >> 16
                   if not mode & 0o111:
-                      raise RuntimeError(f'Wheel executable bit is missing: {name}')
-          with zipfile.ZipFile(linux_arm_wheel) as archive:
-              for name, source in linux_arm_binaries.items():
-                  packaged = archive.read(f'unidec/bin/{name}')
-                  if packaged != source:
-                      raise RuntimeError(f'Linux ARM64 wheel has a stale native binary: {name}')
-              bundled_libraries = [
-                  name for name in archive.namelist()
-                  if name.startswith('unidec/bin/') and '.so' in Path(name).name
-              ]
-              if len(bundled_libraries) < 3:
-                  raise RuntimeError('Linux ARM64 wheel does not bundle its runtime libraries.')
-              for name in ('unideclinux',):
-                  mode = archive.getinfo(f'unidec/bin/{name}').external_attr >> 16
-                  if not mode & 0o111:
-                      raise RuntimeError(f'Wheel executable bit is missing: {name}')
+                      raise RuntimeError(f'Linux {label} wheel executable bit is missing.')
           with tarfile.open(sdist, 'r:gz') as archive:
-              for name, source in (linux_x64_binaries | macos_intel_binaries | x64_binaries).items():
+              for name, source in x64_binaries.items():
                   member, = (item for item in archive if item.name.endswith(f'/unidec/bin/{name}'))
                   if archive.extractfile(member).read() != source:
                       raise RuntimeError(f'Source distribution has a stale native binary: {name}')
@@ -647,10 +650,30 @@ jobs:
           '@ | & $testPython -I -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-  smoke-macos-arm64:
-    name: Smoke-test the wheel on macOS ARM64
+  smoke-unix:
+    name: Smoke-test the wheel on ${{ matrix.name }}
     needs: build
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            os: ubuntu-24.04
+            architecture: x64
+            platform: manylinux_*_x86_64
+          - name: Linux ARM64
+            os: ubuntu-24.04-arm
+            architecture: arm64
+            platform: manylinux_*_aarch64
+          - name: macOS 15 ARM64
+            os: macos-15
+            architecture: arm64
+            platform: macosx_*_arm64
+          - name: macOS 26 ARM64
+            os: macos-26
+            architecture: arm64
+            platform: macosx_*_arm64
 
     steps:
       - name: Download distributions
@@ -659,46 +682,25 @@ jobs:
           name: python-package-distributions
           path: distpypi/
 
-      - name: Inspect the packaged macOS ARM64 binaries
-        shell: bash
-        run: |
-          shopt -s nullglob
-          wheels=(distpypi/*-none-macosx_11_0_arm64.whl)
-          test "${#wheels[@]}" -eq 1
-          mkdir "$RUNNER_TEMP/unidec-macos-arm64"
-          unzip -q "${wheels[0]}" -d "$RUNNER_TEMP/unidec-macos-arm64"
-          binary_directory="$RUNNER_TEMP/unidec-macos-arm64/unidec/bin"
-          test -x "$binary_directory/unidecmac"
-          test -s "$binary_directory/libunideclib.dylib"
-          test "$(lipo -archs "$binary_directory/unidecmac")" = arm64
-          test "$(lipo -archs "$binary_directory/libunideclib.dylib")" = arm64
-
-  smoke-linux-arm64:
-    name: Smoke-test the wheel on Linux ARM64
-    needs: build
-    runs-on: ubuntu-24.04-arm
-
-    steps:
-      - name: Download distributions
-        uses: actions/download-artifact@v8
-        with:
-          name: python-package-distributions
-          path: distpypi/
-
-      - name: Set up native ARM64 Python
+      - name: Set up Python
         uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-          architecture: arm64
+          architecture: ${{ matrix.architecture }}
 
-      - name: Install and smoke-test the Linux ARM64 wheel
+      # The runners come with Homebrew; hide it so the wheel must work with only its bundled libraries.
+      - name: Hide Homebrew
+        if: runner.os == 'macOS'
+        run: sudo mv /opt/homebrew /opt/homebrew-hidden
+
+      - name: Install and smoke-test the wheel
         shell: bash
         run: |
           shopt -s nullglob
-          wheels=(distpypi/*-none-manylinux_*_aarch64.whl)
+          wheels=(distpypi/*-none-${{ matrix.platform }}.whl)
           test "${#wheels[@]}" -eq 1
-          python -m venv .venv-arm64
-          test_python=.venv-arm64/bin/python
+          python -m venv .venv-smoke
+          test_python=.venv-smoke/bin/python
           "$test_python" -m pip install --only-binary=:all: "${wheels[0]}"
           "$test_python" -I - <<'PY'
           from importlib.resources import files
@@ -710,10 +712,12 @@ jobs:
           import isogen
           import unidec
           from isodec.c_interface import IsoDecWrapper, example
+          from unidec.modules import unidecwrapper
 
           assert IsoDecWrapper().predict_charge(example) == 11
           assert isogen.isodist(1000, isolen=8).shape == (8, 2)
-          with tempfile.TemporaryDirectory(prefix="unidec-linux-arm64-") as directory:
+          assert Path(unidecwrapper.default_dll_path).is_relative_to(Path(unidec.__file__).parent)
+          with tempfile.TemporaryDirectory(prefix="unidec-wheel-") as directory:
               workdir = Path(directory)
               spectrum = files("unidec").joinpath("bin", "TestSpectra", "test_1.txt")
               (workdir / "test_1.txt").write_bytes(spectrum.read_bytes())
@@ -728,7 +732,8 @@ jobs:
 
   publish:
     name: Publish distributions
-    needs: [build, smoke-windows, smoke-windows-arm64, smoke-macos-arm64, smoke-linux-arm64]
+    if: inputs.repository != 'build-only'
+    needs: [build, smoke-windows, smoke-windows-arm64, smoke-unix]
     runs-on: ubuntu-24.04
     environment:
       name: ${{ inputs.repository }}
@@ -823,15 +828,15 @@ jobs:
           version="${RELEASE_TAG#v}"
           version="${version#.}"
           awk -v version="$version" '
-            { sub(/\r$/, "") }
-            $0 == "v." version || $0 == "v" version || $0 == "v. " version {
+            { sub(/\r$/, ""); heading = $0; sub(/^#+ */, "", heading) }
+            heading == "v." version || heading == "v" version || heading == "v. " version {
               found = 1
               next
             }
-            found && /^v\.? ?[0-9]/ { exit }
+            found && heading ~ /^v\.? ?[0-9]/ { exit }
             found { print }
             END { if (!found) exit 1 }
-          ' readme.md > release-notes.md
+          ' CHANGELOG.md > release-notes.md
           test -s release-notes.md
 
       - name: Create GitHub release

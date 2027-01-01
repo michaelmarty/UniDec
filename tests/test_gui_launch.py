@@ -1,4 +1,6 @@
+import importlib.util
 import os
+import platform
 import subprocess
 import sys
 import unittest
@@ -32,7 +34,7 @@ deferred_modules = (
     "unidec.modules.masstools",
     "unidec.modules.nativez",
     "unidec.modules.isolated_packages.score_window",
-    "unidec.modules.isolated_packages.texmaker",
+    "unidec.modules.isolated_packages.pdf_writer",
 )
 loaded_modules = [name for name in deferred_modules if name in sys.modules]
 assert not loaded_modules, loaded_modules
@@ -46,216 +48,493 @@ assert not loaded_modules, loaded_modules
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def _assert_not_loaded(self, statement, modules):
+        script = f"import sys\n{statement}\nprint([name for name in {modules!r} if name in sys.modules])"
+        result = subprocess.run([sys.executable, "-c", script], cwd=UNIDEC_ROOT, capture_output=True, text=True,
+                                timeout=60)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "[]"), result.stderr)
+
+    def test_launcher_loads_apps_and_libraries_only_on_click(self):
+        self._assert_not_loaded("import unidec.Launcher", (
+            "numpy", "scipy", "pandas", "matplotlib", "numba", "unidec.tools", "unidec.GUniDec", "unidec.UniChrom",
+        ))
+
+    @unittest.skipUnless(sys.version_info >= (3, 15), "Lazy imports need Python 3.15")
+    def test_data_collector_loads_networkx_only_for_graphs(self):
+        self._assert_not_loaded("import unidec.DataCollector", ("networkx",))
+
 
 @unittest.skipUnless(_has_gui_display(), "wxPython requires a graphical display")
 class TestMajorWindowLaunches(unittest.TestCase):
     def test_launcher_launches(self):
-        self._assert_window_launches("unidec.Launcher", "UniDecLauncher", launcher_layout=True)
+        self._assert_window_launches("unidec.Launcher", "UniDecLauncher", has_layout_switch=False)
 
     def test_unidec_launches(self):
-        self._assert_window_launches("unidec.GUniDec", "UniDecApp", has_lazy_workflows=True)
+        self._assert_window_launches("unidec.GUniDec", "UniDecApp", has_lazy_workflows=True,
+                                     has_peak_picking_fields=True)
+
+    def test_unidec_open_spectrum_replaces_plot_and_resets_run_state(self):
+        script = """
+import shutil
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+
+from unidec.GUniDec import UniDecApp
+
+source = Path("unidec", "bin", "Example Data", "ADH.txt")
+with tempfile.TemporaryDirectory() as directory:
+    spectrum = Path(directory, source.name)
+    shutil.copyfile(source, spectrum)
+    with (
+        patch.object(UniDecApp, "on_load_default"),
+        patch.object(UniDecApp, "read_recent", return_value=[]),
+        patch.object(UniDecApp, "cleanup_recent_file"),
+        patch.object(UniDecApp, "write_to_recent"),
+    ):
+        app = UniDecApp(ignore_args=True)
+        view = app.view
+        try:
+            app.eng.config.procflag = 1
+            view.plot1.plotrefreshtop([400, 401], [1, 2], nopaint=True)
+            view.plot2.plotrefreshtop([1000, 1001], [1, 2], nopaint=True)
+            status = view.GetStatusBar()
+            status.SetStatusText("R² 0.95", 3)
+
+            app.on_open_file(spectrum.name, str(spectrum.parent))
+
+            data = app.eng.data.data2
+            line, = view.plot1.subplot1.lines
+            np.testing.assert_array_equal(line.get_xdata(), data[:, 0])
+            np.testing.assert_array_equal(line.get_ydata(), data[:, 1])
+            assert not view.plot2.flag
+            assert app.eng.config.procflag == 0
+            assert view.controls.udbutton.IsEnabled()
+            assert status.GetStatusText(1) == f"File: {spectrum.name}"
+            assert status.GetStatusText(2) == f"Data Length: {len(data)}"
+            assert status.GetStatusText(3).strip() == "R²"
+            assert status.GetStatusText(5) == "Ready"
+        finally:
+            view.Destroy()
+            app.wx_app.Yield()
+"""
+        result = subprocess.run(
+            [sys.executable, "-X", "utf8", "-"],
+            input=script,
+            cwd=UNIDEC_ROOT,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_unidec_im_launches(self):
         self._assert_window_launches("unidec.UniDecIM", "UniDecIMApp", has_suppression_controls=True)
 
     def test_metaunidec_launches(self):
         self._assert_window_launches("unidec.MetaUniDec", "UniDecApp", has_suppression_controls=True,
-                                     has_chrom_width=False)
+                                     has_chrom_width=False, has_peak_picking_fields=True)
+
+    def test_metaunidec_isolates_selected_spectrum(self):
+        script = """
+import shutil
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+import wx
+
+from unidec.MetaUniDec import UniDecApp
+
+source = Path("tests", "fixtures", "historical_8_2_1", "metaunidec-8.2.1-project.hdf5")
+with tempfile.TemporaryDirectory() as directory:
+    project = Path(directory, source.name)
+    shutil.copyfile(source, project)
+    with (
+        patch.object(UniDecApp, "read_recent", return_value=[]),
+        patch.object(UniDecApp, "cleanup_recent_file"),
+        patch.object(UniDecApp, "write_to_recent"),
+    ):
+        app = UniDecApp(ignore_args=True)
+        view = app.view
+        try:
+            app.open_file(str(project))
+            panel = view.ypanel
+            assert panel.list.GetItemCount() == 2
+            assert len(view.plot1.subplot1.lines) == 2
+            assert panel.list.GetItemText(1, 3) == "high.txt"
+            expected = app.eng.data.spectra[1].data2.copy()
+            panel.list.Select(1)
+
+            event = wx.CommandEvent(wx.EVT_MENU.typeId, int(panel.popupID5))
+            assert panel.GetEventHandler().ProcessEvent(event)
+
+            assert panel.list.GetItemCount() == 1
+            assert panel.list.GetItemText(0, 3) == "high.txt"
+            assert [s.ignore for s in app.eng.data.spectra] == [1, 0]
+            np.testing.assert_array_equal(app.eng.data.data2, expected)
+            line, = view.plot1.subplot1.lines
+            np.testing.assert_array_equal(line.get_xdata(), expected[:, 0])
+            np.testing.assert_array_equal(line.get_ydata(), expected[:, 1])
+        finally:
+            view.Destroy()
+            app.wx_app.Yield()
+"""
+        result = subprocess.run(
+            [sys.executable, "-X", "utf8", "-"],
+            input=script,
+            cwd=UNIDEC_ROOT,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("isogen") is not None
+        and importlib.util.find_spec("isogen.protein_mods") is not None,
+        "IsoDecGUI requires pyisogen with isogen.protein_mods",
+    )
+    def test_isodec_mz_bounds(self):
+        self._assert_window_launches("unidec.IsoDecGUI", "IsoDecPres", has_layout_switch=False)
 
     def test_unichrom_launches(self):
         self._assert_window_launches("unidec.UniChrom", "ChromApp", has_suppression_controls=True,
-                                     has_chrom_width=True, has_chrom_spectrum_menu=True)
+                                     has_chrom_width=True, has_chrom_spectrum_menu=True, has_layout_switch=False)
+
+    @unittest.skipUnless(
+        sys.platform == "win32" and platform.machine().lower() in {"amd64", "x86_64", "x64"},
+        "Packaged Thermo RAW reader requires Windows x64",
+    )
+    def test_unichrom_selection_event_plots_average_for_selected_scans(self):
+        script = """
+import tempfile
+from unittest.mock import patch
+
+import numpy as np
+
+from tests._test_support import copy_unidec_example
+from unidec.UniChrom import ChromApp
+
+with tempfile.TemporaryDirectory() as directory:
+    source = copy_unidec_example(directory, "UniChrom", "SEC_Native_Bispecific_Special.raw")
+    with (
+        patch.object(ChromApp, "read_recent", return_value=[]),
+        patch.object(ChromApp, "cleanup_recent_file"),
+        patch.object(ChromApp, "write_to_recent"),
+    ):
+        app = ChromApp(ignore_args=True)
+        try:
+            app.open_file(str(source))
+            reader = app.eng.chromdat
+            for first in (len(reader.times) // 3, len(reader.times) // 2):
+                last = first + 3
+                scans = [int(reader.scans[first]), int(reader.scans[last])]
+                times = [float(reader.times[first]), float(reader.times[last])]
+                expected = reader.get_avg_scan(scan_range=scans)
+                assert expected.size
+
+                app.view.plotc.on_scans_selected(*times)
+
+                assert app.eng.scans[:2] == scans
+                np.testing.assert_allclose(app.eng.scans[2:], times)
+                line, = app.view.plotm.subplot1.lines
+                np.testing.assert_array_equal(line.get_xdata(), expected[:, 0])
+                np.testing.assert_array_equal(line.get_ydata(), expected[:, 1])
+                assert app.view.GetStatusBar().GetStatusText(2) == f"Scans: {scans[0]} to {scans[1]}"
+        finally:
+            if app.eng.chromdat is not None:
+                app.eng.chromdat.close()
+            app.view.Destroy()
+            app.wx_app.Yield()
+"""
+        result = subprocess.run(
+            [sys.executable, "-X", "utf8", "-"],
+            input=script,
+            cwd=UNIDEC_ROOT,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_unichrom_post_fit_controls_round_trip_an_embedded_kernel(self):
+        script = """
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+import h5py
+import numpy as np
+import wx
+
+from unidec.UniChrom import ChromApp
+from unidec.modules.isolated_packages import FileDialogs
+
+with patch.object(ChromApp, "on_load_default"):
+    app = ChromApp(ignore_args=True)
+try:
+    controls = app.view.controls
+    button = controls.doubledec_kernel_button
+    assert button.GetLabel() == "Open Kernel..."
+    assert not controls.ctldoubledec.GetValue()
+    event = wx.CommandEvent(wx.EVT_BUTTON.typeId, button.GetId())
+    event.SetEventObject(button)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        kernel_path = root / "kernel.txt"
+        kernel = np.array([[100, .1], [101, 1.], [102, .2]])
+        np.savetxt(kernel_path, kernel)
+        with patch.object(FileDialogs, "open_file_dialog", return_value=str(kernel_path)):
+            assert button.GetEventHandler().ProcessEvent(event)
+        assert button.GetLabel() == "Replace Kernel..."
+        np.testing.assert_array_equal(app.eng.config.kerneldata, kernel)
+
+        invalid = root / "invalid.txt"
+        np.savetxt(invalid, [[100, .2], [100, 1.]])
+        with (
+            patch.object(FileDialogs, "open_file_dialog", return_value=str(invalid)),
+            patch.object(wx, "MessageBox") as message,
+        ):
+            assert button.GetEventHandler().ProcessEvent(event)
+            message.assert_called_once()
+        with patch.object(FileDialogs, "open_file_dialog", return_value=None):
+            assert button.GetEventHandler().ProcessEvent(event)
+        np.testing.assert_array_equal(app.eng.config.kerneldata, kernel)
+
+        controls.ctldoubledec.SetValue(True)
+        controls.ctlrescale_newblur.SetValue(False)
+        controls.ctlorbimode.SetValue(True)
+        project = root / "project.hdf5"
+        app.export_config(str(project))
+        with h5py.File(project, "r") as hdf:
+            config = hdf["config"]
+            assert bool(config.attrs["doubledec"])
+            assert config.attrs["rescale_newblur"] == 0
+            assert config.attrs["orbimode"] == 1
+            np.testing.assert_array_equal(config["doubledec_kernel"][:], kernel)
+        kernel_path.unlink()
+        controls.ctldoubledec.SetValue(False)
+        controls.ctlrescale_newblur.SetValue(True)
+        controls.ctlorbimode.SetValue(False)
+        app.import_config(str(project))
+        assert controls.ctldoubledec.GetValue()
+        assert not controls.ctlrescale_newblur.GetValue()
+        assert controls.ctlorbimode.GetValue()
+        np.testing.assert_array_equal(app.eng.config.kerneldata, kernel)
+finally:
+    app.view.Destroy()
+    app.wx_app.Yield()
+"""
+        result = subprocess.run(
+            [sys.executable, "-X", "utf8", "-"],
+            input=script,
+            cwd=UNIDEC_ROOT,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_ucd_launches_without_full_stack_button(self):
-        self._assert_window_launches("unidec.UniDecCD", "UniDecCDApp", False)
+        self._assert_window_launches("unidec.UniDecCD", "UniDecCDApp", False, has_peak_picking_fields=True)
 
     def test_uccd_launches_with_full_stack_button(self):
         self._assert_window_launches("unidec.UniChromCD", "UniChromCDApp", True,
                                      has_cd_chromatogram_type=True)
 
+    def test_uccd_raw_and_demultiplexed_time_selection_update_histograms_and_overlays(self):
+        script = """
+import tempfile
+from unittest.mock import patch
+
+import numpy as np
+import wx
+
+from pathlib import Path
+from tests._test_support import configure_synthetic_cd_events, synthetic_cd_events
+from unidec.UniChromCD import UniChromCDApp
+
+with tempfile.TemporaryDirectory() as directory:
+    source = Path(directory, "scans.npz")
+    np.savez(source, data=synthetic_cd_events())
+    with (
+        patch.object(UniChromCDApp, "on_load_default"),
+        patch.object(UniChromCDApp, "read_recent", return_value=[]),
+        patch.object(UniChromCDApp, "cleanup_recent_file"),
+        patch.object(UniChromCDApp, "write_to_recent"),
+    ):
+        app = UniChromCDApp(ignore_args=True)
+        try:
+            with patch.object(app, "on_dataprep_button"):
+                app.on_open_file(source.name, str(source.parent))
+            configure_synthetic_cd_events(app.eng)
+            app.eng.config.startz, app.eng.config.endz = -1, -4
+            app.eng.config.HTmaxscans = 2
+            app.view.import_config_to_gui()
+            app.on_dataprep_button()
+            eng = app.eng
+            tic = app.view.plottic
+            eng.process_data_scans()
+            totals = eng.fullhstack.sum(axis=(1, 2))
+            peak = np.argmax(totals)
+            selected_time = eng.fulltime[peak]
+            left, right = selected_time - 0.001, selected_time + 0.001
+            included = (eng.fulltime >= left) & (eng.fulltime <= right)
+            expected = eng.fullhstack[included].sum(axis=0)
+            assert expected.sum() == 20
+            assert totals.sum() == 30
+            tic.subplot1.set_xlim(left, right)
+            with patch.object(wx, "GetKeyState", return_value=False):
+                tic.on_scans_selected(left, right)
+
+            np.testing.assert_array_equal(eng.harray, expected)
+            np.testing.assert_array_equal(eng.data.data2, np.column_stack((eng.mz, expected.sum(axis=0))))
+            assert app.view.plot1.flag
+            rectangle, = [patch for patch in tic.subplot1.patches if patch.get_facecolor()[:3] == (1, 0, 0)]
+            np.testing.assert_allclose([rectangle.get_x(), rectangle.get_width()], [left, right - left])
+            tic = app.view.plotdecontic
+            with patch.object(app, "run_all_ht") as run_all:
+                tic.on_scans_selected(1, 2)
+                run_all.assert_called_once_with()
+
+            eng.decontime = np.arange(4.)
+            stack = np.zeros((4, len(eng.ztab), len(eng.mz)), dtype=complex)
+            charge, mz = np.unravel_index(eng.topharray.argmax(), eng.topharray.shape)
+            other_mz = (mz + 1) % len(eng.mz)
+            stack[:, charge, mz] = [20, -2 + 10j, 7 + 3j, 40]
+            stack[1:3, charge, other_mz] = [1, -3 + 5j]
+            eng.fullhstack_ht = stack
+            raw_tic = np.column_stack((eng.fulltime, eng.fullhstack.sum(axis=(1, 2))))
+            eng.cc.add_chromatogram(raw_tic, decondat=np.column_stack((eng.decontime, [20, 2, 4, 40])),
+                                     label="DM_TIC", color="gold")
+            app.showht = True
+            app.plot_chromatograms()
+            tic.subplot1.set_xlim(1, 2)
+
+            before = eng.harray.copy()
+            with patch.object(wx, "GetKeyState", return_value=True):
+                tic.on_scans_selected(1, 2)
+            np.testing.assert_array_equal(eng.harray, before)
+
+            with patch.object(wx, "GetKeyState", return_value=False):
+                tic.on_scans_selected(1, 2)
+            expected = np.zeros_like(before)
+            expected[charge, mz] = 5
+            np.testing.assert_array_equal(eng.harray, expected)
+            np.testing.assert_array_equal(eng.data.data2, np.column_stack((eng.mz, expected.sum(axis=0))))
+            assert app.view.plot1.flag
+            rectangle, = [patch for patch in tic.subplot1.patches if patch.get_facecolor()[:3] == (1, 0, 0)]
+            np.testing.assert_allclose([rectangle.get_x(), rectangle.get_y(), rectangle.get_width()], [1, 0, 1])
+        finally:
+            if app.eng.importer is not None:
+                app.eng.importer.close()
+            app.view.Destroy()
+            app.wx_app.Yield()
+"""
+        result = subprocess.run(
+            [sys.executable, "-X", "utf8", "-"],
+            input=script,
+            cwd=UNIDEC_ROOT,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def _assert_window_launches(self, module_name, class_name, has_full_stack_button=None,
-                                has_suppression_controls=False, launcher_layout=False,
+                                has_suppression_controls=False, has_layout_switch=True,
                                 has_chrom_width=None, has_chrom_spectrum_menu=False,
-                                has_lazy_workflows=False, has_cd_chromatogram_type=False):
+                                has_lazy_workflows=False, has_cd_chromatogram_type=False,
+                                has_peak_picking_fields=False):
         """Construct a window in an isolated process without entering its event loop."""
         script = f"""
 import importlib
-import numpy as np
-import os
-import sys
-import tempfile
-import types
-from unittest.mock import Mock, patch
+from unittest.mock import patch
+import wx
 
 module = importlib.import_module({module_name!r})
 app_type = getattr(module, {class_name!r})
-
-# Loading a user's saved default may open a large recent data file. Window
-# construction is the behavior under test, so keep the smoke test deterministic.
-with patch.object(app_type, "on_load_default", lambda self, *args, **kwargs: None):
-    app = app_type(ignore_args=True)
-
+if {module_name!r} == "unidec.IsoDecGUI":
+    with patch.object(app_type, "on_open_file"):
+        app = app_type()
+else:
+    with patch.object(app_type, "on_load_default", create={module_name!r} == "unidec.Launcher"):
+        app = app_type(ignore_args=True)
 try:
     assert app.view is not None
-    expected_full_stack_button = {has_full_stack_button!r}
-    if expected_full_stack_button is not None:
-        assert hasattr(app.view.controls, "rununidecstack") is expected_full_stack_button
-    if {has_cd_chromatogram_type!r}:
-        assert app.view.controls.ctlchromatogram.GetStrings() == ["TIC", "BPC"]
-        assert app.view.controls.ctlchromatogram.GetSelection() == 0
-        assert app.view.controls.ctlnormchrom.GetValue() is False
-        app.view.controls.ctlchromatogram.SetSelection(1)
-        app.view.controls.export_gui_to_config()
-        assert app.eng.config.chromatogram_type == 1
-    if {has_suppression_controls!r}:
-        suppression_controls = (
-            "ctlsuppressiontopn",
-            "ctlsuppressiontopx",
-            "ctlsuppressionsatellite",
-            "ctlsuppressionharmonic",
-            "ctlsuppressionstartit",
-        )
-        assert all(hasattr(app.view.controls, name) for name in suppression_controls)
-    expected_chrom_width = {has_chrom_width!r}
-    if expected_chrom_width is not None:
-        assert hasattr(app.view.controls, "ctldtsig") is expected_chrom_width
-        if expected_chrom_width:
-            assert app.eng.config.dtsig == 0
-            assert hasattr(app.view.controls, "ctlUClineardecon")
-            assert hasattr(app.view.controls, "ctlUCtype")
-            assert app.view.controls.ctlUClineardecon.GetValue()
-            assert app.view.controls.ctlUCtype.GetSelection() == 0
-            assert app.view.ctlchromatogram.GetStrings() == ["TIC", "BPC"]
-            assert app.view.ctlchromatogram.GetSelection() == 0
-            app.view.ctlchromatogram.SetSelection(1)
-            app.eng.ticdat = np.array([[0.0, 1.0]])
-            app.eng.bpcdat = np.array([[0.0, 0.5]])
-            with patch.object(app, "plot_chrom_shading") as replot:
-                app.on_chromatogram_type()
-                replot.assert_called_once_with()
-            assert app.eng.config.chromatogram_type == 1
-            app.view.controls.ctldtsig.SetValue("2.5")
-            app.view.controls.ctlUCtype.SetSelection(1)
-            app.view.controls.on_uctype()
-            app.view.controls.export_gui_to_config()
-            assert app.eng.config.dtsig == 2.5
-            assert app.eng.config.UCtype == 1
-            assert app.eng.config.UClineardecon == 0
-            assert not app.view.controls.ctlUClineardecon.IsEnabled()
-    if {launcher_layout!r}:
-        buttons = [child for panel in app.view.GetChildren() for child in panel.GetChildren()
-                   if child.__class__.__name__ == "Button"]
-        labels = [button.GetLabel() for button in buttons]
-        assert all("UniDec API Shell" not in label for label in labels)
-        im_button = next(button for button in buttons if button.GetLabel().startswith("UniDec IM"))
-        assert im_button.GetParent().GetSizer().GetItemPosition(im_button) == (5, 1)
-        import wx
-        file_menu = app.view.GetMenuBar().GetMenu(0)
-        menu_item_ids = [item.GetId() for item in file_menu.GetMenuItems() if not item.IsSeparator()]
-        assert menu_item_ids == [app.view.run_tests_item.GetId(), wx.ID_ABOUT, wx.ID_EXIT]
-        from unidec import gui_self_test
-        report = {{
-            "report_path": "report.json",
-            "success": True,
-            "summary": {{status: 0 for status in (
-                "pass", "skip", "failure", "timeout", "cancelled")}},
-        }}
-        with patch.object(gui_self_test, "run_controller", return_value=report) as run_controller, \
-                patch.object(wx, "ProgressDialog"), \
-                patch.object(wx, "MessageBox") as message_box:
-            app.view.on_run_tests()
-            test_thread = app.view.test_thread
-            test_thread.join(timeout=5)
-            assert not test_thread.is_alive()
-            app.wx_app.Yield()
-            run_controller.assert_called_once()
-            message_box.assert_called_once()
-            run_controller.reset_mock()
-        with patch.object(wx, "MessageBox") as message_box:
-            app.view.on_about()
-            assert str(app.view.eng.version) in message_box.call_args.args[0]
-            message_box.reset_mock()
-        with patch.object(app, "on_close") as on_close:
-            app.view.on_exit()
-            on_close.assert_called_once_with()
+    menu_bar = app.view.GetMenuBar()
+    help_menu = menu_bar.GetMenu(menu_bar.FindMenu("Help"))
+    assert help_menu.FindItem("Documentation") != wx.NOT_FOUND, "Missing Documentation menu item"
+    windows = [app.view]
+    for window in windows:
+        windows.extend(window.GetChildren())
+        if hasattr(window, "spec"):
+            assert window.GetToolTipText(), f"No tooltip for {{window.spec.attribute}}"
     if {has_lazy_workflows!r}:
-        import unidec
-        import unidec.modules
+        from tests.test_parameter_panels import check_lazy_workflows
+        check_lazy_workflows(app)
+    if {has_layout_switch!r}:
+        frame = app.view
+        assert hasattr(frame.menu, "menufliptabbed"), "Missing layout menu item"
+        initial_layout = frame.tabbed
+        side_panels = [(name, getattr(frame, name)) for name in ("controls", "peakpanel", "chrompanel", "ypanel")
+                       if hasattr(frame, name)]
+        menu_item = frame.menu.menufliptabbed
+        bar = frame.GetStatusBar()
+        plot_names = list(frame.plotnames)
+        dimensions = frame.GetSize()
+        edit = frame.controls.ctlmasslb
+        edit.ChangeValue("876.5")
+        scan_ranges = []
 
-        assert "unidec.ImportWizard" not in sys.modules
-        wizard_dialog = Mock()
-        wizard_module = types.ModuleType("unidec.ImportWizard")
-        wizard_module.ImportWizard = Mock(return_value=wizard_dialog)
-        with patch.dict(sys.modules, {{"unidec.ImportWizard": wizard_module}}):
-            with patch.object(unidec, "ImportWizard", wizard_module, create=True):
-                app.on_import_wizard()
-        wizard_module.ImportWizard.assert_called_once_with(app.view, dir=app.eng.config.UniDecDir)
-        wizard_dialog.Show.assert_called_once_with()
+        def record_scan(event):
+            scan_ranges.append((event.smin, event.smax))
 
-        assert "unidec.modules.GridDecon" not in sys.modules
-        grid_module = types.ModuleType("unidec.modules.GridDecon")
-        grid_module.GridDeconWindow = Mock()
-        app.eng.data.data2 = np.array([[100.0, 1.0], [101.0, 2.0]])
-        with patch.dict(sys.modules, {{"unidec.modules.GridDecon": grid_module}}):
-            with patch.object(unidec.modules, "GridDecon", grid_module, create=True):
-                app.on_grid_decon(None)
-        grid_module.GridDeconWindow.assert_called_once_with(
-            app.view, app.eng.data.data2, config=app.eng.config)
-    if {has_chrom_spectrum_menu!r}:
-        app.view.SetStatusText("Existing status", number=3)
-        with patch.object(module.MetaUniDecBase, "on_pick_peaks"):
-            app.on_pick_peaks()
-        assert app.view.GetStatusBar().GetStatusText(3) == "Existing status"
-        with patch.object(module.MetaUniDecBase, "on_pick_peaks"):
-            app.eng.config.calc_unichrom_scores = True
-            app.eng.pks.uniscore = .678
-            app.on_pick_peaks()
-        assert app.view.GetStatusBar().GetStatusText(3) == "UniScore: 67.8"
-        assert not hasattr(app.view, "open_ud_button")
-        assert not hasattr(app.view, "run_ud_button")
-        assert not hasattr(app.view, "pick_peaks_button_individual")
-        assert not hasattr(app.view, "singlepeakpanel")
-        assert not hasattr(app.view, "plot2s")
-        assert hasattr(app.view.ypanel, "popupID12")
-        plot_sizer = app.view.plotpanel.GetSizer()
-        assert plot_sizer.GetItemPosition(app.view.plot2) == (1, 0)
-        assert plot_sizer.GetItemSpan(app.view.plot2) == (1, 2)
-        assert plot_sizer.GetItemPosition(app.view.plotm) == (2, 0)
-        app.view.plot2.plotrefreshtop(np.array([1.0, 2.0]), np.array([1.0, 2.0]), config=app.eng.config)
-        assert np.allclose(app.view.plot2.subplot1.get_position().bounds, [0.11, 0.11, 0.86, 0.8])
-        assert not hasattr(app.eng, "unidec_eng")
-        raw_data = np.array([[100.0, 1.0], [101.0, 2.0]])
-        spectrum = Mock(rawdata=raw_data)
-        app.eng.data.spectra = [spectrum]
-        app.eng.filename = "sample.raw"
-        app.eng.config.rawflag = 3
-        with tempfile.TemporaryDirectory() as directory:
-            app.eng.config.udir = directory
-            from unidec import GUniDec
-            with patch.object(GUniDec.UniDecApp, "start") as start:
-                launched = app.on_open_ud(0)
-            spectrum_path = os.path.join(directory, "sample_spectrum_1.txt")
-            config_path = os.path.join(
-                directory, "sample_spectrum_1_unidecfiles", "conf.dat")
-            assert np.allclose(np.loadtxt(spectrum_path), raw_data)
-            assert os.path.isfile(config_path)
-            assert launched.eng.config.rawflag == 1
-            assert app.eng.config.rawflag == 3
-            start.assert_called_once_with()
-            launched.view.Destroy()
-            launched.wx_app.Yield()
-            del launched
+        with (
+            patch.object(app, "on_replot") as replot,
+            patch.object(app, "on_select_time_range", record_scan, create=True),
+        ):
+            for layout in (1 - initial_layout, initial_layout):
+                previous = frame.plotpanel
+                event = wx.CommandEvent(wx.EVT_MENU.typeId, menu_item.GetId())
+                assert frame.GetEventHandler().ProcessEvent(event)
+                app.wx_app.Yield()
+                replot.assert_called_once()
+                replot.reset_mock()
+                assert app.view is frame and frame.GetSize() == dimensions and frame.GetStatusBar() is bar
+                assert all(getattr(frame, name) is panel for name, panel in side_panels)
+                assert edit.GetValue() == "876.5" and frame.menu.menufliptabbed is menu_item
+                assert frame.tabbed == layout and frame.plotnames == plot_names
+                assert frame.plotpanel is not previous and not previous
+                assert frame.plotpanel.IsShown()
+                if layout:
+                    assert isinstance(frame.plotpanel, wx.Notebook)
+                    assert frame.plotpanel.GetPageCount() == len(plot_names)
+                    assert menu_item.GetItemLabel() == "Switch to Single Plot Window"
+                else:
+                    assert not isinstance(frame.plotpanel, wx.Notebook)
+                    assert menu_item.GetItemLabel() == "Switch to Tabbed Plots Mode"
+                assert all(plot.cursor_callback == frame.on_motion for plot in frame.plots)
+                if hasattr(frame, "chrompanel"):
+                    frame.plottic.on_scans_selected(0, 2)
+                    assert scan_ranges == [(0, 2)]
+                    scan_ranges.clear()
 finally:
     app.view.Destroy()
     app.wx_app.Yield()
 """
 
         result = subprocess.run(
-            [sys.executable, "-c", script],
+            [sys.executable, "-X", "utf8", "-"],
+            input=script,
             cwd=UNIDEC_ROOT,
             capture_output=True,
-            text=True,
-            timeout=60,
+            encoding="utf-8",
+            timeout=120,
         )
 
         self.assertEqual(

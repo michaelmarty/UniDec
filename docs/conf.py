@@ -3,6 +3,7 @@
 # For the full list of built-in configuration values, see the documentation:
 # https://www.sphinx-doc.org/en/master/usage/configuration.html
 
+import re
 import sys
 from datetime import date
 from pathlib import Path
@@ -24,7 +25,8 @@ with (repository_root / 'pyproject.toml').open('rb') as pyproject_file:
     project_metadata = tomllib.load(pyproject_file)['project']
 
 project = project_metadata['name']
-copyright = f'{date.today().year}, University of Arizona'
+copyright = (f'2016-{date.today().year}, University of Oxford, Arizona Board of Regents on behalf of the '
+             'University of Arizona, and The University of Texas at Austin')
 author = 'Michael Marty'
 
 release = __version__
@@ -68,9 +70,23 @@ source_suffix = {
 }
 
 exclude_patterns = ['_build']
+myst_heading_anchors = 3
 
 # -- Options for HTML output -------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output
 
 html_theme = 'furo'
 html_baseurl = 'https://michaelmarty.github.io/UniDec/'
+
+
+def separate_field_list(app, what, name, obj, options, lines):
+    """Add the blank line that reST needs between a description and its first field, such as :param."""
+    for i, line in enumerate(lines):
+        if re.match(r':(param|type|returns?|rtype|raises?)\b', line):
+            if i > 0 and lines[i - 1].strip():
+                lines.insert(i, '')
+            return
+
+
+def setup(app):
+    app.connect('autodoc-process-docstring', separate_field_list)

@@ -5,6 +5,7 @@ import os
 
 class HelpDlg(wx.Frame):
     def __init__(self, num, *args, **kw):
+        kw.setdefault("title", "Help")
         super().__init__(*args, **kw)
         pathtofile = os.path.dirname(os.path.abspath(__file__))
         self.imagepath = os.path.join(pathtofile, "images")
@@ -52,10 +53,13 @@ class HelpDlg(wx.Frame):
             html = wx.html.HtmlWindow(self)
             html.SetPage("<html><body>You shouldn't see this!!! ERROR!!!!</body></html>")
 
-    def get_started(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(600, 400))
+    def _set_topic_page(self, page, size=(400, 400)):
+        self.SetSize(size)
         html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        html.SetPage(page)
+
+    def get_started(self):
+        self._set_topic_page(
             "<html><body>"
             "<h1>Welcome to MetaUniDec!</h1>"
             "<p>UniDec is a fast, robust, and flexible software package "
@@ -97,14 +101,13 @@ class HelpDlg(wx.Frame):
                                                  "<p>File->Load External Config will load the parameters from a previous run."
                                                  " This can be a conf.dat (or legacy _conf.dat) file from UniDec or an HDF5 file from MetaUniDec.  "
                                                  "Advanced->Reset Factory Default will restore all settings to the program defaults.<p>"
-                                                 "</body></html>"
+                                                 "</body></html>",
+            size=(600, 400),
         )
 
     # TODO: Figure out what Make top does
     def import_window(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(500, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body>"
             "<h1>The Spectra Table</h1><p>This page will teach you how to work with spectra within MetaUniDec, "
             "in the data table on the left side.</p>"
@@ -126,13 +129,12 @@ class HelpDlg(wx.Frame):
                                              "<p>Variable 1 and 2 can be manually adjusted from the table. "
                                              "File->Variables allows the variables to be renamed, imported, and exported.<p>  "
 
-                                             "</body></html>"
+                                             "</body></html>",
+            size=(500, 400),
         )
 
     def plot_window(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(400, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body>"
             "<h1>Plot Window</h1><p>This page will teach you what each plot shows and how to manipulate the plots. "
             "Note: The plot window relies heavily on the controls described in Help->UniDec Controls.</p>"
@@ -170,9 +172,7 @@ class HelpDlg(wx.Frame):
         )
 
     def peak_window(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(400, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body>"
             "<h1>Peak Window</h1><p>This page will teach you how to interact with the peak window.</p>"
             "<h2>Getting the window to appear</h2><p>The peak window is located to the right of the plot window. "
@@ -193,9 +193,7 @@ class HelpDlg(wx.Frame):
         )
 
     def data_processing(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(400, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body>"
             "<h1>Data Processing</h1><p>Note: Hovering over the buttons/text fields will show helpful tooltips.</p>"
             "<table style=\"width:100%\">"
@@ -213,9 +211,7 @@ class HelpDlg(wx.Frame):
         )
 
     def unidec_parameters(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(400, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body>"
             "<h1>UniDec Parameters</h1><p>Note: Hovering over the buttons/text fields will show helpful tooltips.</p>"
             "<table style=\"width:100%\">"
@@ -233,9 +229,7 @@ class HelpDlg(wx.Frame):
         )
 
     def additional_filters(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(400, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body>"
             "<h1>Additional Filters/Restraints</h1><p>Advanced parameters for UniDec. Note: Hovering over the "
             "buttons/text fields will show helpful tooltips.</p>"
@@ -260,9 +254,7 @@ class HelpDlg(wx.Frame):
         )
 
     def peak_selection(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(400, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body>"
             "<h1>Peak Selection, Extraction, and Plotting</h1><p>Note: Hovering over the buttons/text fields will show "
             "helpful tooltips.</p>"
@@ -285,9 +277,7 @@ class HelpDlg(wx.Frame):
         )
 
     def additional_plotting(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(400, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body>"
             "<h1>Additional Plotting Parameters</h1><p>Note: Hovering over the buttons/text fields will show "
             "helpful tooltips.</p>"
@@ -311,9 +301,7 @@ class HelpDlg(wx.Frame):
     # TODO: Finish these
 
     def auto_import_help(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(400, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body>"
             "<h1>Auto Import Chromatograms</h1><p>This function will turn 1 or more chromatograms into HDF5 files. "
             "Chromatograms needed to be in .raw or .mzml format. Files need to be "
@@ -339,9 +327,7 @@ class HelpDlg(wx.Frame):
         )
 
     def presets_help(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(400, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body><h1>Presets</h1>"
             "<p>The presets will change the Data Processing, UniDec Parameters, and Additional Filters/Restraints "
             "values to presets based on the type of mass spec being done. Additional adjustmets are likely necessary "
@@ -350,9 +336,7 @@ class HelpDlg(wx.Frame):
         )
 
     def batch_help(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(400, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body>There are several options for batch processing multiple HDF5 files with "
             "MetaUniDec. Batch Assign Configs simply applies the current config as defined by"
             " the controls on the right to all selected files. Batch Run will perform data processing "
@@ -362,9 +346,7 @@ class HelpDlg(wx.Frame):
         )
 
     def peak_width_tool_help(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(400, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body>The Peak Width Tool allows fitting of the \"top\" spectrum, which by default is"
             " the first on the list of spectra. You can right click a spectrum and select \"Make Top\""
             " to make it the spectrum applied. Hitting Ok will update the main controls with the"
@@ -372,9 +354,7 @@ class HelpDlg(wx.Frame):
         )
 
     def oligomer_help(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(400, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body><h1>Mass and Oligomer Tools</h1>"
             "<p>This tool allows you to match peaks to common species. Note: need to run Peak Detection/Extraction "
             "first. First, select the species you believe are in your "
@@ -391,9 +371,7 @@ class HelpDlg(wx.Frame):
         )
 
     def auto_match_help(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(400, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body>"
             "<h1>Auto Match Peak</h1>"
             "<p>This function automatically matches the peaks to oligomers from the Oligomer and Mass tools. Will fill "
@@ -402,9 +380,7 @@ class HelpDlg(wx.Frame):
         )
 
     def animate_help(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(400, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body>"
             "<h1>Animate</h1>"
             "<p>This function will show how the different plots change over Collision Voltage, timemid, etc. Can adjust"
@@ -414,23 +390,17 @@ class HelpDlg(wx.Frame):
         )
 
     def autocorr_help(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(400, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body>Performs an autocorrelation of the zero-charge mass spectrum to idenfity repeating mass units.</body></html>"
         )
 
     def fft_help(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(400, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body>Performs two sequential Fast Fourier Transforms on the m/z spectrum to identify repeating units.</body></html>"
         )
 
     def baseline_help(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(400, 400))
-        html = wx.html.HtmlWindow(self)
-        html.SetPage(
+        self._set_topic_page(
             "<html><body>Under the Advanced menu, an experimental feature can be activated to determine "
             "the baseline automatically during the course of deconvolution."
             "</body></html>"

@@ -1,8 +1,6 @@
 import os
-from copy import deepcopy
 import numpy as np
 import wx
-# import matplotlib.cm as cm
 import matplotlib as mpl
 
 from unidec.modules import unidecstructure
@@ -10,27 +8,15 @@ from unidec.modules.plotting import PlottingWindow
 from unidec.modules import miscwindows
 from unidec import tools as ud
 from unidec.modules.MassFitter import MassFitter
+from unidec.modules.mass_grid_tools import (
+    average_position, combination_masses, extract_mass_grids, get_kd, grid_to_triplets, scale_to_peak,
+)
 
 __author__ = 'Michael.Marty'
 
 """
 Window for extracting intensity values from data to make 2D plots and 1D plots.
 """
-
-
-def get_kd(mutant, wt, n=0, l=1, temp=25, units="kJ"):
-    if "kcal" in units:
-        R = 1.98720425864083 / 1000.
-    else:
-        R = 8.31446261815324 / 1000.
-    T = 273.15 + temp
-    a = wt[n]
-    al = wt[n + l]
-    b = mutant[n]
-    bl = mutant[n + l]
-    kd = a * bl / (al * b)
-    deltag = -R * T * np.log(kd)
-    return kd, deltag, deltag / l
 
 
 class Extract2DPlot(wx.Frame):
@@ -44,7 +30,7 @@ class Extract2DPlot(wx.Frame):
         For plots, these become the titles. For the Weighted-Average-of-Position (WAP) these are the position values.
         :param directory: Directory for saving files. Default is current working directory.
         :param header: Header for files that are written. Default is "Extract"
-        :param params: List of 8 values that define the parameters for extraction.
+        :param params: List of 9 values that define the parameters for extraction.
 
         0=mass 0
         1=mass 1
@@ -112,11 +98,9 @@ class Extract2DPlot(wx.Frame):
             self.header = header
 
         if params is None:
-            self.params = [98868, 760.076, 22044, 0, 90, 0, 2, 0, 1]
-            self.params = [0, 4493, 678, 1, 20, 0, 30, 10, 1]
             self.params = [98601, 1400, 352, 0, 7, 0, 1, 100, 1]
         else:
-            self.params = params
+            self.params = list(params)
 
         self.extractchoices = {0: "Height", 1: "Local Max", 2: "Area", 3: "Center of Mass", 4: "Local Max Position",
                                5: "Estimated Area", 6: "Area 10% Threshold"}
@@ -126,10 +110,9 @@ class Extract2DPlot(wx.Frame):
         self.datalist = data_list
         self.dlen = len(data_list)
         self.pos = -1
-        self.yvals = np.array(yvals).astype(float)
-        if ud.isempty(yvals):
-            self.yvals = np.arange(0, len(data_list))
-        self.storediscrete = deepcopy(self.config.discreteplot)
+        self.yvals = np.arange(self.dlen) if ud.isempty(yvals) else np.asarray(yvals, dtype=float)
+        self.storediscrete = self.config.discreteplot
+        self.normflag = 1
 
         # Setup GUI
         panel = wx.Panel(self)
@@ -208,47 +191,42 @@ class Extract2DPlot(wx.Frame):
         sizer.Add(controlsizer1, 0, wx.EXPAND)
         sizer.Add(controlsizer2, 0, wx.EXPAND)
 
-        self.Bind(wx.EVT_CLOSE, self.on_close, self)
+        self.Bind(wx.EVT_CLOSE, self.on_close)
 
         panel.SetSizer(sizer)
         sizer.Fit(self)
-        # Run initial extraction
-        try:
-            self.on_total(0)
-        except Exception as e:
-            try:
-                self.on_next(0)
-            except:
-                pass
-            print(e)
+        self.on_total()
         self.Centre()
         self.Show(True)
-        self.normflag = 1
 
     def getfromgui(self):
         """
         Extract parameters from GUI to self.params
-        :return:
+
+        :return: True if all of the values are valid, False if not
         """
         try:
-            self.params[0] = float(self.ctlm0.GetValue())
-            self.params[1] = float(self.ctlm1.GetValue())
-            self.params[2] = float(self.ctlm2.GetValue())
-            self.params[3] = int(self.ctlm1min.GetValue())
-            self.params[4] = int(self.ctlm1max.GetValue())
-            self.params[5] = int(self.ctlm2min.GetValue())
-            self.params[6] = int(self.ctlm2max.GetValue())
-            self.params[8] = int(self.ctlextract.GetSelection())
-            try:
-                self.params[7] = float(self.ctlwindow.GetValue())
-            except ValueError:
-                self.params[7] = 0
-            try:
-                self.normflag = int(self.ctlnorm.GetValue())
-            except (ValueError, AttributeError):
-                self.normflag = 1
+            masses = [float(control.GetValue()) for control in (self.ctlm0, self.ctlm1, self.ctlm2)]
+            bounds = [int(control.GetValue()) for control in
+                      (self.ctlm1min, self.ctlm1max, self.ctlm2min, self.ctlm2max)]
         except ValueError:
             print("Failed to get from gui")
+            return False
+        if bounds[0] > bounds[1] or bounds[2] > bounds[3]:
+            print("Minimum oligomer count must be no greater than the maximum")
+            return False
+        try:
+            window = float(self.ctlwindow.GetValue())
+        except ValueError:
+            window = 0
+        self.params[:] = [*masses, *bounds, window, self.ctlextract.GetSelection()]
+        self.normflag = int(self.ctlnorm.GetValue()) if self.dlen > 1 else 1
+        return True
+
+    def output_directory(self):
+        if isinstance(self.directory, (str, os.PathLike)):
+            return self.directory
+        return self.directory[self.pos]
 
     def makegrid(self):
         """
@@ -257,8 +235,8 @@ class Extract2DPlot(wx.Frame):
         """
         self.m1range = np.arange(self.params[3], self.params[4] + 1)
         self.m2range = np.arange(self.params[5], self.params[6] + 1)
-        self.m1grid, self.m2grid = np.meshgrid(self.m1range, self.m2range, indexing='ij')
-        self.massgrid = self.params[0] + self.m1grid * self.params[1] + self.m2grid * self.params[2]
+        self.m1grid, self.m2grid, self.massgrid = combination_masses(
+            self.params[0], self.params[1], self.params[2], self.m1range, self.m2range)
 
     def extractall(self):
         """
@@ -266,21 +244,15 @@ class Extract2DPlot(wx.Frame):
         :return: None
         """
         # TODO: Optimize function. It currently preforms the extraction on all every time but doesn't need to...
-        self.igrid = np.zeros((len(self.datalist), len(self.m1range), len(self.m2range)))
         method = self.extractdict[self.params[8]]
-        for i, data in enumerate(self.datalist):
-            self.igrid[i] = ud.data_extract_grid(data, self.massgrid, extract_method=method, window=self.params[7])
-        try:
-            self.igrid /= np.amax(self.igrid)
-        except Exception as e:
-            print(e)
+        self.igrid = extract_mass_grids(self.datalist, self.massgrid, method, self.params[7])
         self.makedataplot()
 
     def makedataplot(self):
         i = self.pos
         data = self.datalist[i]
-        data[:, 1] = data[:, 1] / np.amax(data[:, 1])
-        self.plot3.plotrefreshtop(data[:, 0], data[:, 1], "Data", "Mass", "Intensity", "", self.config, test_kda=True)
+        intensity = scale_to_peak(data[:, 1])
+        self.plot3.plotrefreshtop(data[:, 0], intensity, "Data", "Mass", "Intensity", "", self.config, test_kda=True)
         window = self.params[7]
         # max = np.amax(data[:, 1])
         for n, m in enumerate(self.massgrid.ravel()):
@@ -293,8 +265,11 @@ class Extract2DPlot(wx.Frame):
 
     def makebarchart(self):
         i = self.pos
-        mutant = self.igrid[i][:,0]
-        wt = self.igrid[i][:,1]
+        if len(self.m2range) < 2:
+            self.plot4.clear_plot()
+            return
+        mutant = scale_to_peak(self.igrid[i][:, 0])
+        wt = scale_to_peak(self.igrid[i][:, 1])
         lval = len(mutant)-1
         units="kJ/mol"
         x = []
@@ -302,18 +277,17 @@ class Extract2DPlot(wx.Frame):
         col = []
         lab = []
         for n in range(lval):
-            value = get_kd(mutant, wt, n, 1, units=units)
+            if min(mutant[n:n + 2].min(), wt[n:n + 2].min()) > 0:
+                print(n, " =", get_kd(mutant, wt, n, 1, units=units), units)
             x.append(2*n)
-            y.append(mutant[n] / np.amax(mutant))
+            y.append(mutant[n])
             lab.append(str(n))
             col.append("b")
             x.append(2*n+1)
-            y.append(wt[n] / np.amax(wt))
+            y.append(wt[n])
             lab.append(" ")
             col.append("g")
-            print(n, " =", value, units)
         self.plot4.barplottop(x, y, lab, col, "Number of Bound Lipids", "Intensity", repaint=True)
-        pass
 
     def makeplot(self):
         """
@@ -321,14 +295,11 @@ class Extract2DPlot(wx.Frame):
         :return: None
         """
         i = self.pos
-        dat = np.transpose([np.ravel(self.m1grid), np.ravel(self.m2grid), np.ravel(self.igrid[i])])
+        dat = grid_to_triplets(self.m1grid, self.m2grid, self.igrid[i])
         self.config.discreteplot = 1
         # self.config.cmap="jet"
         title = str(self.yvals[i])
-        if type(self.directory) is not str and type(self.directory) is not os.PathLike:
-            d = self.directory[i]
-        else:
-            d = self.directory
+        d = self.output_directory()
 
         try:
             self.plot2.contourplot(dat, self.config, xlab="mass 1", ylab="mass 2", title=title, normflag=self.normflag,
@@ -350,18 +321,14 @@ class Extract2DPlot(wx.Frame):
 
     def makeplottotal(self):
         """
-        Make the 2D and 1D plots for the sum of all arrays in data_list. Write outputs to _grid_2D_extract.txt and
-        _total_2D_extract.txt.
-        :return:
+        Make the 2D and 1D plots for the sum of all arrays in data_list. Write outputs to _grid_2D_Extract.txt and
+        _total_2D_Extract.txt.
         """
         grid = np.sum(self.igrid, axis=0)
-        dat = np.transpose([np.ravel(self.m1grid), np.ravel(self.m2grid), np.ravel(grid)])
+        dat = grid_to_triplets(self.m1grid, self.m2grid, grid)
         self.config.discreteplot = 1
         # self.config.cmap="jet"
-        if type(self.directory) is not str and type(self.directory) is not os.PathLike:
-            newdir = self.directory[self.pos]
-        else:
-            newdir = self.directory
+        newdir = self.output_directory()
 
 
         try:
@@ -374,19 +341,15 @@ class Extract2DPlot(wx.Frame):
             print("Failed Plot2", e)
 
         try:
-            self.plot1.plotrefreshtop(np.unique(self.m1grid), np.sum(grid, axis=1) / np.amax(np.sum(grid, axis=1)),
+            self.plot1.plotrefreshtop(np.unique(self.m1grid), scale_to_peak(np.sum(grid, axis=1)),
                                       "Total Projection", "mass 1",
                                       "Total Intensity", "", self.config, test_kda=False, nopaint=False)
             outputdata = np.transpose([np.unique(self.m1grid), np.sum(grid, axis=1)])
             self.data1d = outputdata
 
             for d in range(len(self.m2range)):
-                if np.amax(grid[:, d]) != 0:
-                    data = deepcopy(grid[:, d] / np.amax(grid[:, d]))
-                else:
-                    data = deepcopy(grid[:, d])
-                # color = cm.get_cmap("viridis")(float(d / len(self.m2range)))
-                color = mpl.colormaps["viridis"].resampled(float(d / len(self.m2range)))
+                data = scale_to_peak(grid[:, d])
+                color = mpl.colormaps["viridis"](d / len(self.m2range))
                 self.plot1.plotadd(np.unique(self.m1grid), data, colval=color)
             self.plot1.repaint()
 
@@ -403,11 +366,8 @@ class Extract2DPlot(wx.Frame):
         Writes 1D output to _WAP_2D_Extract.txt.
         :return: None
         """
-        grid = np.zeros((len(self.m1range), len(self.m2range)))
-        for j in range(0, len(self.m1range)):
-            for k in range(0, len(self.m2range)):
-                grid[j, k] = np.average(self.yvals, weights=self.igrid[:, j, k])
-        dat = np.transpose([np.ravel(self.m1grid), np.ravel(self.m2grid), np.ravel(grid)])
+        grid = average_position(self.igrid, self.yvals)
+        dat = grid_to_triplets(self.m1grid, self.m2grid, grid)
         try:
             self.plot2.contourplot(dat, self.config, xlab="mass 1", ylab="mass 2", title="Weighted Average of Position",
                                    normflag=0, normrange=[np.amin(grid), np.amax(grid)])
@@ -420,10 +380,7 @@ class Extract2DPlot(wx.Frame):
             outputdata = np.transpose([np.unique(self.m1grid), np.average(grid, axis=1)])
             self.data1d = outputdata
 
-            if type(self.directory) is not str and type(self.directory) is not os.PathLike:
-                d = self.directory[self.pos]
-            else:
-                d = self.directory
+            d = self.output_directory()
 
             outfile = os.path.join(d, self.header + "_WAP_2D_Extract.txt")
             np.savetxt(outfile, outputdata)
@@ -433,9 +390,7 @@ class Extract2DPlot(wx.Frame):
 
     def on_close(self, e=None):
         """
-        Close the window. Return self.config.discreteplot to its original value.
-        :param e:
-        :return:
+        Close the window and restore self.config.discreteplot to its original value.
         """
         print("Closing")
         self.config.discreteplot = self.storediscrete
@@ -443,35 +398,27 @@ class Extract2DPlot(wx.Frame):
 
     def on_back(self, e=None):
         """
-        PLot the extraction from the previous array in data_list.
+        Plot the extraction from the previous array in data_list.
         :param e: Unused event
-        :return:
         """
-        self.getfromgui()
-        self.pos += -1
-        self.pos %= len(self.datalist)
-        self.makegrid()
-        self.extractall()
-        self.makeplot()
+        self.move(-1)
 
     def on_next(self, e=None):
-        """
-        Plot the extraction from the next array in data_list.
-        :param e: Unused event
-        :return: None
-        """
-        self.getfromgui()
-        self.pos += 1
-        self.pos %= len(self.datalist)
-        self.makegrid()
-        self.extractall()
-        self.makeplot()
+        """Plot the next spectrum, wrapping at the end of the list."""
+        self.move(1)
+
+    def move(self, step):
+        if self.dlen and self.getfromgui():
+            self.pos = (self.pos + step) % self.dlen
+            self.makegrid()
+            self.extractall()
+            self.makeplot()
 
     def on_all_next(self, e=None):
-        self.getfromgui()
-        for self.pos in range(len(self.datalist)):
-            print(self.pos, self.params)
-            self.makegrid()
+        if not self.getfromgui():
+            return
+        self.makegrid()
+        for self.pos in range(self.dlen):
             self.extractall()
             self.makeplot()
 
@@ -481,10 +428,10 @@ class Extract2DPlot(wx.Frame):
         :param e: Unused event
         :return: None
         """
-        self.getfromgui()
-        self.makegrid()
-        self.extractall()
-        self.makeplottotal()
+        if self.dlen and self.getfromgui():
+            self.makegrid()
+            self.extractall()
+            self.makeplottotal()
 
     def on_wap(self, e):
         """
@@ -492,54 +439,27 @@ class Extract2DPlot(wx.Frame):
         :param e: Unused event
         :return: None
         """
-        self.getfromgui()
-        self.makegrid()
-        self.extractall()
-        self.makeplotwap()
+        if self.dlen and self.getfromgui():
+            self.makegrid()
+            self.extractall()
+            self.makeplotwap()
 
     def on_save_fig(self, e):
-        """
-        Save figures as a PNG in self.directory.
-        :param e: Unused event
-        :return: None
-        """
-        if type(self.directory) is not str and type(self.directory) is not os.PathLike:
-            d = self.directory[self.pos]
-        else:
-            d = self.directory
-        name1 = os.path.join(d, "Extract2DFigure1.png")
-        if self.plot1.flag:
-            self.plot1.on_save_fig(e, name1)
-            # print name1
-        name2 = os.path.join(d, "Extract2DFigure2.png")
-        if self.plot2.flag:
-            self.plot2.on_save_fig(e, name2)
-            # print name2
+        self.save_figures(e, "png")
 
-    # noinspection PyPep8Naming
     def on_save_figPDF(self, e):
-        """
-        Save figures as a PDF in self.directory.
-        :param e: Unused event
-        :return: None
-        """
-        if type(self.directory) is not str and type(self.directory) is not os.PathLike:
-            d = self.directory[self.pos]
-        else:
-            d = self.directory
-        name1 = os.path.join(d, "Extract2DFigure1.pdf")
-        if self.plot1.flag:
-            self.plot1.on_save_fig(e, name1)
-            # print name1
-        name2 = os.path.join(d, "Extract2DFigure2.pdf")
-        if self.plot2.flag:
-            self.plot2.on_save_fig(e, name2)
-            # print name2
+        self.save_figures(e, "pdf")
+
+    def save_figures(self, event, extension):
+        directory = self.output_directory()
+        for number, plot in enumerate((self.plot1, self.plot2), start=1):
+            if plot.flag:
+                filename = os.path.join(directory, f"Extract2DFigure{number}.{extension}")
+                plot.on_save_fig(event, filename)
 
     def on_fit(self, e):
         peaks = ud.peakdetect(self.data1d, window=2)
-        print("Peaks:", peaks[:, 0])
-        peaks = np.concatenate((peaks, [[0, np.amin(self.data1d[:, 1])]]))
+        peaks = np.concatenate((peaks.reshape(-1, 2), [[0, np.amin(self.data1d[:, 1])]]))
         fitdat, fits = MassFitter(self.data1d, peaks, 3, "microguess").perform_fit()
         print("Fits:", fits[:, 0])
 
@@ -561,8 +481,8 @@ class Extract2DPlot(wx.Frame):
     def on_fit4(self, e):
         dialog = miscwindows.SingleInputDialog(self)
         dialog.initialize_interface(title="Possible Oligomers", message="Potential Oligomers (comma separated): ")
-        dialog.ShowModal()
-        self.run_multip(dialog.value)
+        if dialog.ShowModal() == wx.ID_OK:
+            self.run_multip(dialog.value)
 
     def run_multip(self, string):
         try:
@@ -571,27 +491,20 @@ class Extract2DPlot(wx.Frame):
             fits, fitdat, i1, i2 = ud.complex_poisson(self.data1d, array, background=True)
             print("Fits:", fits)
             self.plot1.plotadd(self.data1d[:, 0], fitdat, "green", nopaint=False)
-            self.plot1.subplot1.bar(array, i2 / np.amax(i2) * np.amax(self.data1d[:, 1]))
+            self.plot1.subplot1.bar(array, scale_to_peak(i2) * np.amax(self.data1d[:, 1]))
             self.plot1.subplot1.set_ylim(0, np.amax(self.data1d[:, 1]))
             self.plot1.repaint()
         except Exception as e:
             print(e)
 
 
-# Main App Execution
 if __name__ == "__main__":
-    # data3 = np.loadtxt(
-    #    "C:\UniDecPastedSpectra\PastedSpectrum_2017_Dec_11_11_30_45_unidecfiles\PastedSpectrum_2017_Dec_11_11_30_45_mass.txt")
-    data3 = np.loadtxt(
-        "Z:\\mtmarty\\Data\\Others\\Miranda\\sample_data\\MC_20170904_1to1_aB_C137S_11000_520_HCD300_CAL_unidecfiles\\CorrectedMassData.txt")
-    #data3 = np.loadtxt("/TestSpectra/60_unidecfiles/60_mass.txt")
-    #file = "Z:\\Group Share\\Hiruni Jayasekera\\HSJ_MAE AqpZ CL Project\\Final\\WT_R224A Titrations\WT_R224A_25C\\rep3\\20220303_HSJ_MAE_AqpZWT_R224A_160CL_TS_25C_3_unidecfiles\\20220303_HSJ_MAE_AqpZWT_R224A_160CL_TS_25C_3_mass.txt"
-    #file = "Z:\\Group Share\\Hiruni Jayasekera\\HSJ_MAE AqpZ CL\WT_R224A Titrations\WT_R224A_25C\\rep3\\20220308_HSJ_MAE_AqpZWT_R224A_160CL_TS_25_3_unidecfiles\\20220308_HSJ_MAE_AqpZWT_R224A_160CL_TS_25_3_mass.txt"
-    # file = "Z:\Group Share\Hiruni Jayasekera\\HSJ_MAE AqpZ CL Project\\Final\\R224A_R224-75A Titrations All\\R224A_R224-75A_30C\\rep3\\20220317_HSJ_AqpZR224A_R224-75A_100CL_TS_30_3_unidecfiles\\20220317_HSJ_AqpZR224A_R224-75A_100CL_TS_30_3_mass.txt"
-    #data3 = np.loadtxt(file)
-    datalist = [data3]
+    import argparse
 
+    parser = argparse.ArgumentParser(description="Extract a 2D mass grid from a text spectrum.")
+    parser.add_argument("spectrum")
+    args = parser.parse_args()
+    data = np.loadtxt(args.spectrum, ndmin=2)
     app = wx.App(False)
-    frame = Extract2DPlot(None, datalist)
-    # frame.run_multip("1,2,3,4,5,6")
+    frame = Extract2DPlot(None, [data])
     app.MainLoop()

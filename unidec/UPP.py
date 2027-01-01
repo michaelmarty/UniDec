@@ -1,16 +1,25 @@
-import platform
-import wx
+import os
+import webbrowser
+
 import pandas as pd
-from copy import deepcopy
-from unidec.modules.isolated_packages.spreadsheet import *
+import wx
+import wx.html
+
 from unidec.batch import UniDecBatchProcessor as BPEngine
-from unidec.batch import *
-from unidec.modules.html_writer import *
+from unidec.batch import basic_parameters, config_parameters, recipe_d, recipe_w, set_row_merge
 from unidec.GUniDec import UniDecApp
+from unidec.modules.html_writer import array_to_html, gen_style_str
+from unidec.modules.isolated_packages.spreadsheet import SpreadsheetPanel
+from unidec.modules.matchtools import file_to_df
+from unidec.modules.gui_elements.help_menu import add_documentation_item
 
 
 class HelpDlg(wx.Frame):
     def __init__(self, num=1, *args, **kw):
+        if not args:
+            kw.setdefault("parent", None)
+        kw.setdefault("title", "Help")
+        kw.setdefault("size", (600, 600))
         super().__init__(*args, **kw)
         pathtofile = os.path.dirname(os.path.abspath(__file__))
         self.imagepath = os.path.join(pathtofile, "images")
@@ -24,8 +33,6 @@ class HelpDlg(wx.Frame):
             html.SetPage("<html><body>You shouldn't see this!!! ERROR!!!!</body></html>")
 
     def help_frame(self):
-        wx.Frame.__init__(self, None, wx.ID_ANY, title="Help", size=(600, 600))
-
         # Add a menu button to open in the web browser
         menu = wx.Menu()
         menu.Append(wx.ID_ANY, "Open in Browser")
@@ -218,16 +225,17 @@ class HelpDlg(wx.Frame):
 
     def open_in_browser(self, event):
         # Open in Browser
-        with open("help.html", "w") as f:
+        with open("help.html", "w", encoding="utf-8") as f:
             f.write(self.htmlstr)
         webbrowser.open("help.html")
 
 
 class MyFileDropTarget(wx.FileDropTarget):
-    """"""
+    """
+    Load the first file dropped on the UPP window.
+    """
 
     def __init__(self, window):
-        """Constructor"""
         wx.FileDropTarget.__init__(self)
         self.window = window
 
@@ -235,16 +243,15 @@ class MyFileDropTarget(wx.FileDropTarget):
         """
         When files are dropped, either open a single file or run in batch.
         """
-        path = filenames[0]
-        self.window.load_file(path)
-        return 0
+        return bool(filenames and self.window.load_file(filenames[0]))
 
 
 class UPPApp(wx.Frame):
-    """"""
+    """
+    Main window of the UniDec Processing Pipeline (UPP).
+    """
 
     def __init__(self, nrows=2, ncolumns=2, title="UniDec Processing Pipeline"):
-        """Constructor"""
         wx.Frame.__init__(self, parent=None, title=title, size=(1800, 600))
         self.use_decon = True
         self.use_converted = False
@@ -285,6 +292,7 @@ class UPPApp(wx.Frame):
         self.Bind(wx.EVT_MENU, self.clear_all, clear_everything_menu_item)
 
         help_menu = wx.Menu()
+        add_documentation_item(self, help_menu)
         # Open File Menu
         help_manu_item = help_menu.Append(wx.ID_ANY, "Help Me!", "Open a help page")
         self.Bind(wx.EVT_MENU, self.on_help_page, help_manu_item)
@@ -431,9 +439,12 @@ class UPPApp(wx.Frame):
         self.Show()
 
     def on_run(self, event=None):
+        self.get_from_gui()
+        if self.bpeng.rundf.empty:
+            self.SetStatusText("No samples to run", 2)
+            return
         self.SetStatusText("Running...", 2)
         self.runbtn.SetBackgroundColour("red")
-        self.get_from_gui()
         wx.Yield()
         self.bpeng.run_df(decon=self.use_decon, use_converted=self.use_converted,
                           write_peaks=self.make_combined_peaks, allpng=self.allpng,
@@ -447,32 +458,25 @@ class UPPApp(wx.Frame):
         self.SetStatusText("Completed: " + str(self.bpeng.runtime) + " seconds", 2)
 
     def on_run_selected(self, event=None, rows=None):
-        # Get from GUI
+        rows = list(self.ss.get_selected_rows()) if rows is None else rows
+        self.get_from_gui(preserve_rows=True)
+        topdf = self.bpeng.rundf
+        selected_rows = topdf.index.intersection(rows)
+        if selected_rows.empty:
+            self.SetStatusText("Select one or more sample rows", 2)
+            return
+
         self.SetStatusText("Running...", 2)
         self.runbtn2.SetBackgroundColour("red")
-        if rows is None:
-            # Get Selected Rows
-            selected_rows = list(self.ss.get_selected_rows())
-        else:
-            selected_rows = rows
-        print("Running Selected Rows:", selected_rows)
-        # Get Sub Dataframe with Selected Rows
-        self.get_from_gui()
         wx.Yield()
-
-        # RUN THE SELECTED ROWS
-        topdf = deepcopy(self.bpeng.rundf)
-        subdf = self.bpeng.rundf.iloc[selected_rows]
-        toppeaks = deepcopy(self.bpeng.pks)
-        # Run SubDF
-        subdf2 = self.bpeng.run_df(df=subdf, decon=self.use_decon, use_converted=self.use_converted,
+        toppeaks = self.bpeng.pks
+        subdf = topdf.loc[selected_rows].copy()
+        result = self.bpeng.run_df(df=subdf, decon=self.use_decon, use_converted=self.use_converted,
                                    write_xlsx=False, write_html=False,
                                    write_peaks=False, allpng=self.allpng,
                                    individual_html=self.make_individual_reports)
 
-        # Update the main dataframe
-        # topdf.iloc[selected_rows] = subdf2
-        topdf = set_row_merge(topdf, subdf, selected_rows)
+        topdf = set_row_merge(topdf, result, selected_rows)
         self.bpeng.rundf = topdf
 
         # Write the results
@@ -480,14 +484,10 @@ class UPPApp(wx.Frame):
 
         if self.make_combined_peaks:
             if toppeaks is not None:
-                # Merge in the new peaks
-                toppeaks = toppeaks.merge_in_peaks(self.bpeng.pks)
-                # Write the peaks
-                self.bpeng.pks = toppeaks
-                self.bpeng.write_peaks()
+                self.bpeng.pks = toppeaks.merge_in_peaks(self.bpeng.pks)
             else:
                 print("Missing peaks for the whole data set. Outputting only the selected peaks.")
-                self.bpeng.write_peaks()
+            self.bpeng.write_peaks()
 
         # Load to GUI
         self.load_to_gui()
@@ -504,20 +504,25 @@ class UPPApp(wx.Frame):
         self.ss.set_col_headers(["Sample name", "Data Directory"])
 
     def load_file(self, filename):
+        filename = os.fspath(filename)
         print("Loading File:", filename)
-        # Set status
-        self.SetStatusText("Inputs: " + filename, 0)
         try:
-            self.ss.delete_all()
-        except Exception:
-            pass
+            table = file_to_df(filename)
+        except (OSError, ValueError) as error:
+            self.SetStatusText(f"Could not load {filename}: {error}", 2)
+            return False
+        if table is None:
+            self.SetStatusText(f"Unsupported batch file: {filename}", 2)
+            return False
+
         self.bpeng.top_dir = os.path.dirname(filename)
         self.bpeng.filename = filename
-        self.bpeng.rundf = file_to_df(filename)
+        self.bpeng.rundf = table
+        self.SetStatusText("Inputs: " + filename, 0)
+        self.SetStatusText("", 2)
         self.load_to_gui()
-        # dirname = os.path.dirname(filename)
-        # self.set_dir_tet_box(dirname)
         self.reset_hidden_columns()
+        return True
 
     def on_load_file(self, event):
         print("Load button pressed")
@@ -554,7 +559,7 @@ class UPPApp(wx.Frame):
     # def set_dir_tet_box(self, dirname):
     #    self.dirtxtbox.SetValue(dirname)
 
-    def get_from_gui(self):
+    def get_from_gui(self, preserve_rows=False):
         self.use_converted = self.useconvbox.GetValue()
         self.use_decon = self.usedeconbox.GetValue()
         self.make_combined_peaks = self.peaklistbox.GetValue()
@@ -562,9 +567,13 @@ class UPPApp(wx.Frame):
         self.make_combined_report = self.combinedbox.GetValue()
         self.make_individual_reports = self.individualbox.GetValue()
 
-        self.ss.remove_empty()
-        ssdf = self.ss.get_df()
-        self.bpeng.rundf = ssdf
+        # Spreadsheet cells arrive as text, and batch results can replace them with numbers.
+        table = pd.DataFrame(self.ss.get_list(), columns=self.ss.get_col_headers(), dtype=object)
+        table = table.loc[table.ne("").any(axis=1)].copy()
+        # Leave empty sequences empty, so that pairs do not count them as a mass of zero.
+        others = [c for c in table.columns if "Sequence" not in str(c)]
+        table[others] = table[others].replace("", "0")
+        self.bpeng.rundf = table if preserve_rows else table.reset_index(drop=True)
 
     def load_to_gui(self):
         self.ss.set_df(self.bpeng.rundf)
@@ -574,23 +583,25 @@ class UPPApp(wx.Frame):
         print("Open Results button pressed")
         # Open Results File in Explorer
         if os.path.isfile(self.bpeng.outfile):
-            os.startfile(self.bpeng.outfile)
+            wx.LaunchDefaultApplication(self.bpeng.outfile)
 
     def on_open_all_html(self, event):
         print("Open All HTML Reports button pressed")
-        self.bpeng.open_all_html()
+        if self.bpeng.rundf is not None and "Reports" in self.bpeng.rundf:
+            self.bpeng.open_all_html()
 
     def on_open_global_html(self, event):
         print("Open Global HTML Report button pressed")
         self.bpeng.open_global_html()
 
     def on_open_unidec(self, event):
-        ssdf = self.ss.get_df()
-        self.bpeng.rundf = ssdf
-        selected_rows = list(self.ss.get_selected_rows())
-        print(selected_rows)
-        row = self.bpeng.rundf.iloc[selected_rows[0]]
-        self.open_unidec(row)
+        rows = list(self.ss.get_selected_rows())
+        self.get_from_gui(preserve_rows=True)
+        selected_rows = self.bpeng.rundf.index.intersection(rows)
+        if selected_rows.empty:
+            self.SetStatusText("Select a sample row to open", 2)
+            return
+        self.open_unidec(self.bpeng.rundf.loc[selected_rows[0]])
 
     def open_unidec(self, row):
         print("Opening in UniDec:", row)
@@ -699,10 +710,7 @@ class UPPApp(wx.Frame):
                 self.ss.color_columns_by_keyword(row[0], "#D6EAF8")
 
         for row in config_parameters:
-            if row[1]:
-                self.ss.color_columns_by_keyword(row[0], "#FEF9E7")
-            else:
-                self.ss.color_columns_by_keyword(row[0], "#FEF9E7")
+            self.ss.color_columns_by_keyword(row[0], "#FEF9E7")
 
         for row in recipe_w:
             if row[1]:
@@ -747,29 +755,4 @@ class UPPApp(wx.Frame):
 if __name__ == "__main__":
     app = wx.App()
     frame = UPPApp()
-    #frame.usedeconbox.SetValue(False)
-    path = "C:\\Data\\Wilson_Genentech\\sequences_short.xlsx"
-    path = "C:\\Data\\Wilson_Genentech\\BsAb\\BsAb test short.xlsx"
-    path = "C:\\Data\\UPPDemo\\BsAb\\BsAb test - Copy.xlsx"
-    # path = "C:\\Data\\UPPDemo\\DAR\\Biotin UPP template WP_MTM_DoubleDec.xlsx"
-    # path = "C:\\Data\\Wilson_Genentech\\BsAb\\BsAb test.xlsx"
-    # path = "C:\\Data\\Wilson_Genentech\\DAR\\Biotin UPP template test.xlsx"
-    # path = "C:\\Data\\UPPDemo\\BsAb\\outliers.xlsx"
-    # path = "C:\\Data\\UPPDemo\\BsAb\\BsAb test short.xlsx"
-    path = "C:\\Data\\UPPDemo\\DAR\\Biotin UPP template WP_MTM.xlsx"
-    path = "C:\\Data\\UPPDemo\\FileOpening\\filetest.xlsx"
-    path = "C:\\Data\\Wilson_Genentech\\BsAb\\BsAb test short_repeat.xlsx"
-    # frame.on_help_page()
-    # exit()
-    if False and platform.node() == 'MTM-VOSTRO':
-        frame.useconvbox.SetValue(False)
-        frame.usedeconbox.SetValue(True)
-        frame.load_file(path)
-        # frame.set_dir_tet_box("C:\\Data\\Wilson_Genentech\\Data")
-        # print(df)
-        frame.on_run()
-        # frame.on_run_selected(rows=[1])
-        # frame.on_run_selected(rows=[0])
-        # frame.on_add_files()
-
     app.MainLoop()

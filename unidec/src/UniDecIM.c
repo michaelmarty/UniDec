@@ -5,89 +5,6 @@
 #include "UniDecIM.h"
 
 
-void fftconvolve2D(float *corr, const float *list1, const float *list2, const int *size)
-{
-	const int length = size[0] * size[1];
-	fftwf_complex *in1 = (fftwf_complex *) fftwf_malloc(sizeof(fftwf_complex) * length);
-	fftwf_complex *in2 = (fftwf_complex *) fftwf_malloc(sizeof(fftwf_complex) * length);
-	fftwf_complex *out1 = (fftwf_complex *) fftwf_malloc(sizeof(fftwf_complex) * length);
-	fftwf_complex *out2 = (fftwf_complex *) fftwf_malloc(sizeof(fftwf_complex) * length);
-	#pragma omp parallel for schedule(dynamic)
-	for (int i = 0; i<length; i++)
-	{
-		in1[i][0] = list1[i];
-		in1[i][1] = 0;
-		in2[i][0] = list2[i];
-		in2[i][1] = 0;
-	}
-	fftwf_plan p1 = fftwf_plan_dft_2d(size[0], size[1], in1, out1, FFTW_FORWARD, FFTW_ESTIMATE);
-	fftwf_plan p2 = fftwf_plan_dft_2d(size[0], size[1], in2, out2, FFTW_FORWARD, FFTW_ESTIMATE);
-	fftwf_execute(p1);
-	fftwf_execute(p2);
-	#pragma omp parallel for schedule(dynamic)
-	for (int i = 0; i<length; i++)
-	{
-		const float a = out1[i][0];
-		const float b = out1[i][1];
-		const float c = out2[i][0];
-		const float d = out2[i][1];
-		in1[i][0] = a*c - b*d;
-		in1[i][1] = b*c + a*d;
-	}
-
-	fftwf_plan p3 = fftwf_plan_dft_2d(size[0], size[1], in1, out1, FFTW_BACKWARD, FFTW_ESTIMATE);
-	fftwf_execute(p3);
-	#pragma omp parallel for schedule(dynamic)
-	for (int i = 0; i<length; i++)
-	{
-		corr[i] = out1[i][0] / (float) length;
-	}
-	//
-	fftwf_destroy_plan(p1);
-	fftwf_destroy_plan(p2);
-	fftwf_destroy_plan(p3);
-	fftwf_free(in1); fftwf_free(in2); fftwf_free(out1); fftwf_free(out2);
-}
-
-void convolve3D(float *out, const float *in, const float *peakshape, const int *size)
-{
-	//Initialize memory
-	const int l = size[0] * size[1];
-	float *temp = calloc(l, sizeof(float));
-	float *tempout = calloc(l, sizeof(float));
-	if (temp == NULL || tempout == NULL) {
-		fprintf(stderr, "Memory allocation failed in convolve3D\n");
-		exit(EXIT_FAILURE);
-	}
-	//Convolve for each charge slice
-	for (int k = 0; k<size[2]; k++)
-	{
-		//Cut out a slice
-		#pragma omp parallel for schedule(dynamic)
-		for (int i = 0; i<size[0]; i++)
-		{
-			for (int j = 0; j<size[1]; j++)
-			{
-				temp[index2D(size[1], i, j)] = in[index3D(size[1], size[2], i, j, k)];
-			}
-		}
-		//Convolve it
-		fftconvolve2D(tempout, temp, peakshape, size);
-		//Repack slice into output array
-		#pragma omp parallel for schedule(dynamic)
-		for (int i = 0; i<size[0]; i++)
-		{
-			for (int j = 0; j<size[1]; j++)
-			{
-				out[index3D(size[1], size[2], i, j, k)] = tempout[index2D(size[1], i, j)];
-			}
-		}
-	}
-	//Free Memory
-	free(temp);
-	free(tempout);
-}
-
 float calcCCS(const float mass, const int z, const float dt, const float ccsconst, const float hmass, const float to, const int type)
 {
 	const float ac = 1.6605389E-27f;
@@ -282,9 +199,8 @@ float calcDtSLIMpoly2(const float mass, const int z, const float ccs, const floa
 void blur_it_IM(const int *size, float *blur, float *newblur, const int *closetab, const int *barr, const float csig)
 {
 	if (csig < 0) {
-		const int l = size[0] * size[2];
-		float *mzzsumgrid = calloc(l, sizeof(float));
-		Sum2D(size, mzzsumgrid, blur, 1);
+		// Reuse the output buffer for the sums until preprocessing is complete.
+		Sum2D(size, newblur, blur, 1);
 		#pragma omp parallel for
 		for (int i = 0; i < size[0]; i++)
 		{
@@ -294,7 +210,7 @@ void blur_it_IM(const int *size, float *blur, float *newblur, const int *closeta
 				{
 					if (barr[index3D(size[1], size[2], i, j, k)] == 1)
 					{
-						blur[index3D(size[1], size[2], i, j, k)] = mzzsumgrid[index2D(size[2], i, k)];
+						blur[index3D(size[1], size[2], i, j, k)] = newblur[index2D(size[2], i, k)];
 					}
 					else {
 						blur[index3D(size[1], size[2], i, j, k)] = 0;
@@ -302,77 +218,36 @@ void blur_it_IM(const int *size, float *blur, float *newblur, const int *closeta
 				}
 			}
 		}
-		free(mzzsumgrid);
-
-		#pragma omp parallel for
-		for (int i = 0; i<size[0]; i++)
-		{
-			for (int j = 0; j<size[1]; j++)
-			{
-				for (int k = 0; k<size[2]; k++)
-				{
-					if (barr[index3D(size[1], size[2], i, j, k)] == 1)
-					{
-						float junk2 = 0;
-						for (int h = 0; h<size[3]; h++)
-						{
-							const int index = closetab[index4D(size, i, j, k, h)];
-							if (index == -1) {
-								junk2 += -12;
-							}
-							else
-							{
-								const float junk = blur[index];
-								if (junk>0) { junk2 += logf(junk); }
-								else { junk2 += -12; }
-							}
-						}
-						newblur[index3D(size[1], size[2], i, j, k)] = expf(junk2 / (float) size[3]);
-					}
-					else
-					{
-						newblur[index3D(size[1], size[2], i, j, k)] = 0;
-					}
-				}
-			}
-		}
 	}
 
-	else {
-		#pragma omp parallel for
-		for (int i = 0; i < size[0]; i++)
+	#pragma omp parallel for
+	for (int i = 0; i<size[0]; i++)
+	{
+		for (int j = 0; j<size[1]; j++)
 		{
-			for (int j = 0; j < size[1]; j++)
+			for (int k = 0; k<size[2]; k++)
 			{
-				for (int k = 0; k < size[2]; k++)
+				if (barr[index3D(size[1], size[2], i, j, k)] == 1)
 				{
-					if (barr[index3D(size[1], size[2], i, j, k)] == 1)
+					float junk2 = 0;
+					for (int h = 0; h<size[3]; h++)
 					{
-						float junk2 = 0;
-						for (int l = 0; l < size[3]; l++)
-						{
-							const int index = closetab[index4D(size, i, j, k, l)];
-							if (index == -1) {
-								junk2 += -12;
-								// else { junk2 += 0; }
-							}
-							else
-							{
-								const float junk = blur[index];
-								// if (logswitch == 0) { junk2 += junk; }
-								// else {
-								if (junk > 0) { junk2 += logf(junk); }
-								else { junk2 += -12; }
-
-							}
+						const int index = closetab[index4D(size, i, j, k, h)];
+						if (index == -1) {
+							junk2 += -12;
 						}
-						// if (logswitch == 0) { newblur[index3D(size[1], size[2], i, j, k)] = junk2 / size[3]; }
-						newblur[index3D(size[1], size[2], i, j, k)] = expf(junk2 / (float) size[3]);
+						else
+						{
+							const float junk = blur[index];
+							if (junk>0) { junk2 += logf(junk); }
+							else { junk2 += -12; }
+						}
 					}
-					else
-					{
-						newblur[index3D(size[1], size[2], i, j, k)] = 0;
-					}
+					newblur[index3D(size[1], size[2], i, j, k)] = expf(junk2 / (float) size[3]);
+				}
+				else
+				{
+					newblur[index3D(size[1], size[2], i, j, k)] = 0;
 				}
 			}
 		}
@@ -457,116 +332,70 @@ void makeaxis(float *axis, const int length, const float min, const float binsiz
 
 void readfilemanual(char *infile, const int lengthmz, float *array1, float *array2, float *array3, float *array4, float *array5)
 {
-	char a[500];
-	char b[500];
-	char c[500];
-	char d[500];
-	char e[500];
-	FILE *file_ptr = fopen(infile, "r");
-	if (file_ptr == 0)
-	{
-		printf("Could not open %s file\n", infile);
-		exit(1);
-	}
+	float *const columns[] = {array1, array2, array3, array4, array5};
+	read_text_columns(infile, lengthmz, 5, columns);
+}
 
-	for (int i = 0; i<lengthmz; i++)
-	{
-		// replacement for the fscanf line in `UniDecIM.c`
-		const int ret = fscanf(file_ptr, "%499s %499s %499s %499s %499s", a, b, c, d, e);
-		if (ret != 5) {
-			if (ret == EOF) {
-				fprintf(stderr, "Unexpected end of file while reading `infile` at entry %d\n", i);
-				break; // or handle EOF appropriately
-			}
-			else {
-				fprintf(stderr, "Parse error in `infile` at entry %d (fields read: %d)\n", i, ret);
-				a[0]=b[0]=c[0]=d[0]=e[0]='\0'; // set defaults so strtof yields 0.0f
-			}
+int writemfileres(char *outfile, char *suffix, const float *array1, const float *array2,
+	const float *array3, const float *array4, const float *array5, const float *array6, const int length)
+{
+	char path[1024];
+	snprintf(path, sizeof(path), "%s%s%s.txt", outfile, output_suffix(outfile, "_"), suffix);
+	FILE *file = fopen(path, "w");
+	if (file == NULL) {
+		UD_EPRINTF("Error opening output %s\n", path);
+		return 0;
+	}
+	for (int i = 0; i < length; i++) {
+		if (fprintf(file, "%f\t%f\t%f\t%f\t%f\t%f\n", array1[i], array2[i], array3[i],
+				array4[i], array5[i], array6[i]) < 0) {
+			return finish_output_file(file, path, 1);
 		}
-		char * endptr;
-		array1[i] = strtof(a, &endptr);
-		array2[i] = strtof(b, &endptr);
-		array3[i] = strtof(c, &endptr);
-		array4[i] = strtof(d, &endptr);
-		array5[i] = strtof(e, &endptr);
 	}
-
-	fclose(file_ptr);
-}
-
-
-void writemfileres(char *outfile, char *suffix, const float *array1, const float *array2, const float *array3, const float *array4, const float *array5, const float *array6, const int length)
-{
-	char outstring[500];
-	sprintf(outstring, "%s%s%s.txt", outfile, output_suffix(outfile, "_"), suffix);
-	FILE *out_ptr = fopen(outstring, "w");
-	if (out_ptr == 0) { printf("Error Opening %s\n", outstring); exit(1); }
-	//fprintf(out_ptr,"Mass\tIntensity\tCCS Avg.\tCCS Std. Dev.\tZ avg.\tZ Std. Dev.\n");
-	for (int i = 0; i<length; i++)
-	{
-		fprintf(out_ptr, "%f\t%f\t%f\t%f\t%f\t%f\n", array1[i], array2[i], array3[i], array4[i], array5[i], array6[i]);
-	}
-	fclose(out_ptr);
-	printf("File written to: %s\n", outstring);
-}
-
-void writemzgrid(char *outfile, char *suffix, const float *blur, const int *size)
-{
-	char outstring[500];
-	FILE *out_ptr = NULL;
-	sprintf(outstring, "%s%s%s.bin", outfile, output_suffix(outfile, "_"), suffix);
-	//printf("%s\n",outstring);
-	out_ptr = fopen(outstring, "wb");
-	if (out_ptr == 0) { printf("Error Opening %s\n", outstring); exit(1); }
-	const int l = size[0] * size[1] * size[2];
-	fwrite(blur, sizeof(float), l, out_ptr);
-	fclose(out_ptr);
-	printf("File written to: %s\n", outstring);
+	if (!finish_output_file(file, path, 0)) { return 0; }
+	printf("File written to: %s\n", path);
+	return 1;
 }
 
 float errfun(const int length, const float *dataInt, const float *fitdat)
 {
-	float tot = 0;
+	double tot = 0;
 	for (int i = 0; i<length; i++)
 	{
-		tot += fitdat[i];
+		tot += dataInt[i];
 	}
-	const float mean = tot / ((float)length);
+	const double mean = tot / length;
 
-	float error = 0;
-	float error2 = 0;
+	double error = 0;
+	double error2 = 0;
 	for (int i = 0; i<length; i++)
 	{
-		error += powf((fitdat[i] - dataInt[i]), 2);
-		error2 += powf((mean - dataInt[i]), 2);
+		const double residual = (double)fitdat[i] - dataInt[i];
+		const double centered = (double)dataInt[i] - mean;
+		error += residual * residual;
+		error2 += centered * centered;
 	}
-	if (error2 == 0) { printf("Error function divide by 0!"); error2 = 1; }
-	return 1.0f - error / error2;
+	return error2 > 0 ? (float)(1.0 - error / error2) : NAN;
 }
 
-void writezslice(const int *size, char *outfile, char *suffix, const int *ztab, const float *array, const int k)
+int writezslice(const int *size, char *outfile, char *suffix, const int *ztab, const float *array, const int k)
 {
-	char outstring[500];
-	sprintf(outstring, "%s%s%s_%d.bin", outfile, output_suffix(outfile, "_"), suffix, ztab[k]);
-	FILE *out_ptr = fopen(outstring, "wb");
-	if (out_ptr == 0) { printf("Error Opening %s\n", outstring); exit(1); }
-	const int newlen = size[0] * size[1];
-	float *temp = calloc(newlen, sizeof(float));
-	for (int i = 0; i<size[0]; i++)
-	{
-		for (int j = 0; j<size[1]; j++)
-		{
-			//fprintf(out_ptr,"%f %f %f\n",massaxis[i],ccsaxis[j],array[index3D(size[1],size[2],i,j,k)]);
-			temp[index2D(size[1], i, j)] = array[index3D(size[1], size[2], i, j, k)];
-		}
+	char path[1024];
+	snprintf(path, sizeof(path), "%s%s%s_%d.bin", outfile, output_suffix(outfile, "_"), suffix, ztab[k]);
+	const int length = size[0] * size[1];
+	float *slice = malloc((size_t)length * sizeof(float));
+	if (slice == NULL) {
+		UD_EPRINTF("Unable to allocate IM charge slice for %s\n", path);
+		return 0;
 	}
-	const int l = size[0] * size[1];
-	fwrite(temp, sizeof(float), l, out_ptr);
-	fclose(out_ptr);
-	free(temp);
-	printf("File written to: %s\n", outstring);
+	for (int i = 0; i < length; i++) {
+		slice[i] = array[(size_t)i * size[2] + k];
+	}
+	const int success = writefile1bin(path, length, slice);
+	free(slice);
+	if (success) { printf("File written to: %s\n", path); }
+	return success;
 }
-
 
 float nativeCCS(const float mass, const float fudge, const float gasmass)
 {
@@ -584,31 +413,32 @@ float nativeCCS(const float mass, const float fudge, const float gasmass)
 	return a*powf(mass, b) + fudge;
 }
 
-float bilinearinterpolation(const int *size, const int indm, const int indc, const int k, const float *mzext,
-	const float *dtext, const float tempmz, const float tempdt, const int rawflag, const float *newblur, const float *blur)
-{
-	float y11, y12, y21, y22;
-	int im1, im2, ic1, ic2;
-	if (mzext[indm]>tempmz) { im2 = indm; im1 = indm - 1; }
-	else { im1 = indm; im2 = indm + 1; }
-	if (dtext[indc]>tempdt) { ic2 = indc; ic1 = indc - 1; }
-	else { ic1 = indc; ic2 = indc + 1; }
-	const float mu1 = (tempmz - mzext[im1]) / (mzext[im2] - mzext[im1]);
-	const float mu2 = (tempdt - dtext[ic1]) / (dtext[ic2] - dtext[ic1]);
-	if (rawflag == 0) {
-		y11 = newblur[index3D(size[1], size[2], im1, ic1, k)];
-		y12 = newblur[index3D(size[1], size[2], im1, ic2, k)];
-		y21 = newblur[index3D(size[1], size[2], im2, ic1, k)];
-		y22 = newblur[index3D(size[1], size[2], im2, ic2, k)];
-	}
-	else {
-		y11 = blur[index3D(size[1], size[2], im1, ic1, k)];
-		y12 = blur[index3D(size[1], size[2], im1, ic2, k)];
-		y21 = blur[index3D(size[1], size[2], im2, ic1, k)];
-		y22 = blur[index3D(size[1], size[2], im2, ic2, k)];
-	}
-	return clip(y11*(1 - mu1)*(1 - mu2) + y12*mu1*(1 - mu2) + y21*mu2*(1 - mu1) + y22*mu1*mu2, 0);
-}
+// Unused. Commented out in case it is needed again.
+// float bilinearinterpolation(const int *size, const int indm, const int indc, const int k, const float *mzext,
+// 	const float *dtext, const float tempmz, const float tempdt, const int rawflag, const float *newblur, const float *blur)
+// {
+// 	float y11, y12, y21, y22;
+// 	int im1, im2, ic1, ic2;
+// 	if (mzext[indm]>tempmz) { im2 = indm; im1 = indm - 1; }
+// 	else { im1 = indm; im2 = indm + 1; }
+// 	if (dtext[indc]>tempdt) { ic2 = indc; ic1 = indc - 1; }
+// 	else { ic1 = indc; ic2 = indc + 1; }
+// 	const float mu1 = (tempmz - mzext[im1]) / (mzext[im2] - mzext[im1]);
+// 	const float mu2 = (tempdt - dtext[ic1]) / (dtext[ic2] - dtext[ic1]);
+// 	if (rawflag == 0) {
+// 		y11 = newblur[index3D(size[1], size[2], im1, ic1, k)];
+// 		y12 = newblur[index3D(size[1], size[2], im1, ic2, k)];
+// 		y21 = newblur[index3D(size[1], size[2], im2, ic1, k)];
+// 		y22 = newblur[index3D(size[1], size[2], im2, ic2, k)];
+// 	}
+// 	else {
+// 		y11 = blur[index3D(size[1], size[2], im1, ic1, k)];
+// 		y12 = blur[index3D(size[1], size[2], im1, ic2, k)];
+// 		y21 = blur[index3D(size[1], size[2], im2, ic1, k)];
+// 		y22 = blur[index3D(size[1], size[2], im2, ic2, k)];
+// 	}
+// 	return clip(y11*(1 - mu1)*(1 - mu2) + y12*mu1*(1 - mu2) + y21*mu2*(1 - mu1) + y22*mu1*mu2, 0);
+// }
 
 //cubicInterpolate_IM and bicubicInterpolate_IM were taken from http://www.paulinternet.nl/?page=bicubic
 float cubicInterpolate_IM(float p[4], const float x) {
@@ -757,8 +587,9 @@ void ManualAssign_IM(char *manualfile, const int * size, const float *mzdat, con
 	printf("Using Manual Assignments for Some Peaks\n");
 }
 
-void TwaveError(const int twaveflag)
-{
-	printf("Error: Undefined twaveflag. Value was %d. Aborting.", twaveflag);
-	exit(20);
-}
+// Unused. Commented out in case it is needed again.
+// void TwaveError(const int twaveflag)
+// {
+// 	printf("Error: Undefined twaveflag. Value was %d. Aborting.", twaveflag);
+// 	exit(20);
+// }

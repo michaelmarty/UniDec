@@ -18,11 +18,10 @@ if [[ "$(uname -s)" == "Linux" ]]; then
     cmake_args+=("-DHDF5_ROOT=${UNIDEC_HDF5_ROOT:-/usr}")
 elif [[ "$(uname -s)" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
     hdf5_prefix="$(brew --prefix hdf5)"
-    fftw_prefix="$(brew --prefix fftw)"
     libomp_prefix="$(brew --prefix libomp)"
-    export PKG_CONFIG_PATH="${fftw_prefix}/lib/pkgconfig:${hdf5_prefix}/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+    export PKG_CONFIG_PATH="${hdf5_prefix}/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
     cmake_args+=(
-        "-DCMAKE_PREFIX_PATH=${hdf5_prefix};${fftw_prefix};${libomp_prefix}"
+        "-DCMAKE_PREFIX_PATH=${hdf5_prefix};${libomp_prefix}"
         "-DOpenMP_C_FLAGS=-Xpreprocessor -fopenmp"
         "-DOpenMP_C_LIB_NAMES=omp"
         "-DOpenMP_omp_LIBRARY=${libomp_prefix}/lib/libomp.dylib"
@@ -30,7 +29,19 @@ elif [[ "$(uname -s)" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
     )
 fi
 
-cmake "${cmake_args[@]}"
+show_dependencies() {
+    cat >&2 <<'EOF'
+Could not configure the UniDec build. It needs C and C++ compilers, CMake 3.25 or
+later, pkg-config, and HDF5. To install them:
+  Debian/Ubuntu: sudo apt install build-essential cmake pkg-config libhdf5-dev
+  Fedora/RHEL:   sudo dnf install gcc-c++ cmake pkgconf-pkg-config hdf5-devel
+  macOS:         brew install cmake pkg-config hdf5 libomp
+EOF
+    exit 1
+}
+
+command -v cmake >/dev/null 2>&1 || show_dependencies
+cmake "${cmake_args[@]}" || show_dependencies
 cmake --build "${build_dir}" --config "${build_type}" --parallel
 
 case "$(uname -s)" in

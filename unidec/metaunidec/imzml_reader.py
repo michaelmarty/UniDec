@@ -1,7 +1,6 @@
 import numpy as np
 import os
 from pyimzml.ImzMLParser import ImzMLParser
-from pyimzml.ImzMLWriter import ImzMLWriter
 import h5py
 import unidec.tools as ud
 from unidec.modules.hdf5_tools import replace_dataset
@@ -43,7 +42,6 @@ class Imzml_Reader:
         msdataset.attrs["v2name"] = "ypos"
 
         config = hdf.require_group("config")
-        config.attrs["metamode"] = -1
 
         if len(self.data)==0:
             self.get_data()
@@ -67,26 +65,13 @@ def hdf5_to_imzml(path, outpath):
     from unidec.metaunidec.mudeng import MetaUniDec
     eng = MetaUniDec()
     eng.open(path)
-
-    with ImzMLWriter(outpath) as w:
-        for i, s in enumerate(eng.data.spectra):
-            mzs = s.massdat[:,0]
-            intensities = s.massdat[:,1]
-            if len(mzs)<2:
-                mzs = [eng.config.masslb, eng.config.massub]
-                intensities = [0, 0]
-            x = s.attrs['xpos']
-            y = s.attrs['ypos']
-            z = s.attrs['zpos']
-            coords = tuple(np.array([int(x), int(y), int(z)]).astype(int))
-            print(coords)
-            print(i, coords)
-            w.addSpectrum(mzs, intensities, coords)
+    eng.write_to_imzML(outpath)
 
 def imzml_to_hdf5(infile, outfile):
-    r = Imzml_Reader(infile)
-    data = r.get_data()
-    r.write_to_hdf5(outfile)
+    reader = Imzml_Reader(infile)
+    with reader.msrun:
+        reader.get_data()
+    reader.write_to_hdf5(outfile)
 
 
 if __name__ == '__main__':
