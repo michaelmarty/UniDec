@@ -1,3 +1,5 @@
+"""Reading, writing, and compacting of HDF5 project files."""
+
 import ctypes
 import os
 import shutil

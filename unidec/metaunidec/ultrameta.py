@@ -1,3 +1,5 @@
+"""UltraMeta Data Collector window for comparing many MetaUniDec HDF5 projects."""
+
 import json
 import os
 import time

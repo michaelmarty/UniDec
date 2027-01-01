@@ -1,3 +1,5 @@
+"""Cube plots that show three 2D projections together."""
+
 import numpy as np
 from copy import deepcopy
 from matplotlib.ticker import MaxNLocator
@@ -128,7 +130,7 @@ class CubePlot(PlottingWindowBase):
     def isogrids(self):
         """
         Sets jsometric projections of X, Y, and Z axis grids
-        :return: None
+        :return: x and y position arrays for each of the three faces
         """
         xlen = self.xlen
         ylen = self.ylen

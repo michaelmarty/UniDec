@@ -1,3 +1,5 @@
+"""Subtract and Divide window for finding the mass of a repeating unit."""
+
 import numpy as np
 import wx
 import unidec.tools as ud

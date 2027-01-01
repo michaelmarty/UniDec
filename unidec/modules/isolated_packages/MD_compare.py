@@ -1,3 +1,5 @@
+"""Window for comparing the mass defects of two data sets."""
+
 import numpy as np
 import wx
 from unidec.modules import unidecstructure

@@ -1,3 +1,5 @@
+"""Import wizard and data conversion for Waters files."""
+
 __author__ = 'michael.marty'
 
 import os

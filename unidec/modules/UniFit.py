@@ -1,3 +1,5 @@
+"""Fitting of binding constants (KDs) to protein and ligand titration data."""
+
 # Python 3.15 and later load networkx only when a graph is drawn. Older versions ignore this list.
 __lazy_modules__ = ["networkx"]
 

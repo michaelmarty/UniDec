@@ -1,3 +1,5 @@
+"""Built-in help windows for MetaUniDec."""
+
 import wx
 import wx.html
 import os

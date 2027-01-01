@@ -1,3 +1,5 @@
+"""Menu bar for the UniDecCD window."""
+
 import wx
 
 import unidec.modules.isolated_packages.preset_manager as pm

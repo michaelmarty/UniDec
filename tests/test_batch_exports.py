@@ -131,6 +131,33 @@ class TestBatchExports(unittest.TestCase):
             self.assertEqual(exported["NumPeaks"].tolist(), [1, 0])
             self.assertEqual(exported["Reports"].tolist(), [str(root / "first.html"), ""])
 
+    def test_relative_batch_keeps_the_callers_working_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            folder = root / "runs"
+            folder.mkdir()
+            (folder / "first.txt").touch()
+            pd.DataFrame({"Sample name": ["first.txt"]}).to_csv(folder / "batch.csv", index=False)
+            previous_directory = os.getcwd()
+            os.chdir(root)
+            try:
+                processor = batch.UniDecBatchProcessor()
+                processor.eng = ExportRecordingEngine()
+                processor.run_file(os.path.join("runs", "batch.csv"))
+                self.assertEqual(Path.cwd(), root)
+                self.assertEqual(processor.rundf["NumPeaks"].tolist(), [1])
+                self.assertTrue((folder / "batch_results.xlsx").is_file())
+                # Rows still resolve against the table's folder after the run.
+                self.assertEqual(processor.get_file_path(processor.rundf.iloc[0]), str(folder / "first.txt"))
+                self.assertEqual(Path.cwd(), root)
+
+                with patch.object(processor, "check_duplicate_filenames", side_effect=RuntimeError("stop")), \
+                        self.assertRaisesRegex(RuntimeError, "stop"):
+                    processor.run_df()
+                self.assertEqual(Path.cwd(), root)
+            finally:
+                os.chdir(previous_directory)
+
     def test_console_batch_without_input_prints_usage(self):
         with patch.object(sys, "argv", [batch.__file__]), self.assertRaises(SystemExit) as raised:
             runpy.run_path(batch.__file__, run_name="__main__")

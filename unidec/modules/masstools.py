@@ -1,3 +1,5 @@
+"""Oligomer and Mass Tools window for building mass lists and matching peaks."""
+
 import csv
 import string
 import wx.lib.mixins.listctrl as listmix

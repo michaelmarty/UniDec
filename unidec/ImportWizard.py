@@ -1,3 +1,5 @@
+"""Import wizard for converting batches of Waters raw data to text files."""
+
 import os
 import multiprocessing
 import wx

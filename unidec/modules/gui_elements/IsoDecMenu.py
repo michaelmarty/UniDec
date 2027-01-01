@@ -1,3 +1,5 @@
+"""Menu bar for the IsoDec window."""
+
 import os
 
 import wx

@@ -1,3 +1,5 @@
+"""IsoDec application for isotopically resolved mass spectra."""
+
 from unidec.modules import isodec_paths  # Before anything that loads IsoDec.
 from pathlib import Path
 import unidec.tools as ud

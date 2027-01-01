@@ -1,3 +1,5 @@
+"""Windows for assigning charge states by hand and removing regions of a spectrum."""
+
 from itertools import combinations
 import sys
 import wx.lib.mixins.listctrl as listmix

@@ -1,3 +1,5 @@
+"""FFT analysis window for a single spectrum."""
+
 import os
 import numpy as np
 import wx

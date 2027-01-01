@@ -264,6 +264,27 @@ class TestMetaUniDecWorkflows(unittest.TestCase):
                     self.assertEqual(group.attrs["num"], 2)
                     self.assertEqual([group[str(i)].attrs["name"] for i in range(2)], ["first", "third"])
 
+    def test_saving_variables_with_a_hidden_row_updates_the_matching_spectrum(self):
+        path = Path(self.tempdir.name, "variables-while-filtered.hdf5")
+        self.app.new_file(str(path))
+        dataset = self.app.eng.data
+        for index, name in enumerate(("first", "second", "third")):
+            dataset.add_data(np.array([[100., index + 1.], [101., 4.]]), name=name, export=False)
+            dataset.spectra[index].var1 = 10. * (index + 1)
+        dataset.export_hdf5()
+        panel = self.app.view.ypanel
+        panel.list.populate(dataset)
+        with patch.object(self.app, "on_replot"):
+            panel.list.Select(0)
+            panel.on_popup_four(None)
+            panel.list.SetItem(0, 1, "25")
+            self.app.export_vars()
+
+        self.assertEqual([s.var1 for s in dataset.spectra], [10., 25., 30.])
+        with h5py.File(path, "r") as hdf:
+            group = hdf["ms_dataset"]
+            self.assertEqual([group[str(i)].attrs[dataset.v1name] for i in range(3)], [10., 25., 30.])
+
     def test_new_project_carries_gui_settings_and_reopen_restores_saved_values(self):
         first = Path(self.tempdir.name, "first-settings.hdf5")
         second = Path(self.tempdir.name, "second-settings.hdf5")

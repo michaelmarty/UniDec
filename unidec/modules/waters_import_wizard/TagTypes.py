@@ -1,4 +1,5 @@
-# the available tag types
+"""Column names and labels for the Waters import wizard."""
+
 # usage:
 # import TagTypes as tt
 # tt.SAMPLE

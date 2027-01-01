@@ -1,3 +1,5 @@
+"""Data Collector window for extracting and fitting peak trends across text spectra."""
+
 import os
 import json
 import time

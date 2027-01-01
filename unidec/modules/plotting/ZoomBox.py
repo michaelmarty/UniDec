@@ -1,3 +1,5 @@
+"""Plot tool for zooming to a rectangle."""
+
 from matplotlib.patches import Rectangle
 import numpy as np
 import wx

@@ -264,7 +264,7 @@ class TestMetaDataSetIO(unittest.TestCase):
             np.testing.assert_array_equal(reopened.spectra[0].rawdata, [[100, 1], [101, 2]])
             np.testing.assert_array_equal(reopened.spectra[0].data2, [[100, 1], [101, 2]])
 
-    def test_export_vars_leaves_all_saved_metadata_untouched_if_a_spectrum_is_ignored(self):
+    def test_export_vars_saves_every_spectrum_when_some_are_ignored(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, "ignored.hdf5")
             dataset = MetaDataSet(self._engine())
@@ -283,8 +283,8 @@ class TestMetaDataSetIO(unittest.TestCase):
 
             reopened = MetaDataSet(self._engine())
             reopened.import_hdf5(str(path))
-            self.assertEqual(reopened.v1name, "Variable 1")
-            np.testing.assert_array_equal(reopened.var1, [10, 20])
+            self.assertEqual(reopened.v1name, "Edited axis")
+            np.testing.assert_array_equal(reopened.var1, [99, 20])
 
     def test_import_vars_uses_legacy_numeric_text_and_missing_attributes(self):
         with tempfile.TemporaryDirectory() as directory:

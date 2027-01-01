@@ -1,3 +1,5 @@
+"""Matching of peaks to candidate masses, modifications, and sequence pairs."""
+
 import numpy as np
 import pandas as pd
 from unidec.modules.biopolymertools import calc_pep_mass

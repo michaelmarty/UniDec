@@ -1,3 +1,5 @@
+"""UniChrom application for chromatography data."""
+
 import os
 from copy import deepcopy
 import numpy as np

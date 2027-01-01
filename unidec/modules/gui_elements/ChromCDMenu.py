@@ -1,3 +1,5 @@
+"""Menu bar for the UniChromCD window."""
+
 from unidec.modules.gui_elements import CDMenu
 
 

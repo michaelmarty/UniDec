@@ -1,3 +1,5 @@
+"""File parsing and project creation for the MetaUniDec import wizard."""
+
 from UniDecImporter.ImporterFactory import ImporterFactory
 from unidec.metaunidec.meta_import_wizard import MetaTagTypes as tt
 from unidec.metaunidec import mudeng

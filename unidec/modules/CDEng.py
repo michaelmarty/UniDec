@@ -1,3 +1,5 @@
+"""CD-MS engine for filtering ions, building m/z vs. charge histograms, and deconvolution."""
+
 import io
 import platform
 import struct
@@ -134,6 +136,12 @@ def read_uccd_binary(filename, expected_axes=None, sum_mz=False):
 
 
 def Gmax2(darray):
+    """Estimate the noise intensity from the histogram of weak ions.
+
+    Only ions below twice the median intensity are used. Return the intensity above the most common one
+    where the histogram curves upward most strongly, which marks the end of the noise peak.
+    ``darray`` holds one ion per row, with intensity in the second column.
+    """
     ints = darray[:, 1]
     boo1 = ints < np.median(ints) * 2
 
@@ -175,6 +183,10 @@ def ndis(x, y, s):
 
 
 def cconv2D_preB(a, B):
+    """Circularly convolve a 2D array ``a`` with a kernel whose transform ``B`` is already known.
+
+    Get ``B`` from ``fft_fun`` on a kernel with the same shape as ``a``.
+    """
     A = fft_fun(a)
     C = A * B
     c = ifft_fun(C, a.shape)
@@ -427,6 +439,7 @@ class UniDecCD(engine.UniDec):
                                      * self.config.error)
 
     def get_zstack(self, xfwhm=1):
+        """Collect the charge distribution of each peak, falling back to the nearest mass bin if none is found."""
         super().get_zstack(xfwhm=xfwhm)
         for p in self.pks.peaks:
             if p.zstack.shape[1] == 0:
@@ -725,6 +738,11 @@ class UniDecCD(engine.UniDec):
             return 0
 
     def harray_process(self, transform=True):
+        """Sum the histogram into an m/z spectrum, and transform it to mass if requested.
+
+        Sets ``data.data2`` and writes it to ``config.infname``. With ``transform=True``, also sets the mass
+        data, writes the mass spectrum to ``config.massdatfile``, and keeps a copy in ``unprocessed``.
+        """
         self.data.data2 = np.transpose([self.mz, np.sum(self.harray, axis=0)])
         np.savetxt(self.config.infname, self.data.data2)
 
@@ -739,7 +757,7 @@ class UniDecCD(engine.UniDec):
         Filter the self.farray to include only intensities within the int_range.
 
         :param int_range: list or array with int_range[0] as the minimum intensity and int_range[1] as the maximum
-        :return: None
+        :return: self.farray, the filtered data array
         """
         if int_range is not None:
             boo1 = self.farray[:, 1] > int_range[0]
@@ -791,7 +809,7 @@ class UniDecCD(engine.UniDec):
         Removed all the resolution settings of Worner et Al in favor of a simple single mz_threshold.
 
         :param mz_threshold: Distance cutoff. Two points in the same scan closer than this will be removed.
-        :return: None
+        :return: self.farray, the filtered data array
         """
         if mz_threshold > 0:
             self.farray = filter_centroid_const(self.farray, mz_threshold=mz_threshold)
@@ -801,6 +819,11 @@ class UniDecCD(engine.UniDec):
         return self.importer.get_scan_range()
 
     def simp_convert(self, y):
+        """Convert an intensity or array of intensities to charge with the current calibration.
+
+        ``CDcalmode`` 1 with a positive ``CDslope`` divides by the slope. Otherwise, divides by the slope
+        times the noise level.
+        """
         if self.config.CDslope > 0 and self.config.CDcalmode == 1:
             y = y / self.config.CDslope
         elif self.config.CDslope < 0 or self.config.CDcalmode == 0:
@@ -808,6 +831,10 @@ class UniDecCD(engine.UniDec):
         return y
 
     def convert(self, slope=None):
+        """Convert the filtered ion intensities to charge and store them in ``zarray``.
+
+        A ``slope`` given here replaces ``config.CDslope``. See ``simp_convert`` for the calibration modes.
+        """
         if slope is not None:
             self.config.CDslope = slope
         else:
@@ -819,6 +846,11 @@ class UniDecCD(engine.UniDec):
             self.zarray = self.farray[:, 1] / (np.abs(slope) * self.noise)
 
     def set_up_hist_axes(self, x=None, y=None, mzbins=1, zbins=1, mzrange=None, zrange=None):
+        """Return the m/z and charge bin edges for the histogram.
+
+        ``x`` and ``y`` default to the m/z and charge of the filtered ions. Without explicit ranges, the
+        edges cover the data. Return two empty lists if there are no ions.
+        """
         if x is None:
             x = self.farray[:, 0]
 
@@ -854,6 +886,15 @@ class UniDecCD(engine.UniDec):
         return bin_edges(x, mzbins, mzrange, include_upper=fixed_mz), bin_edges(y, zbins, zrange)
 
     def histogram(self, mzbins=1, zbins=1, x=None, y=None, mzrange=None, zrange=None):
+        """Count ions in m/z and charge bins.
+
+        ``x`` and ``y`` default to the m/z and charge of the filtered ions. Sets ``harray`` with shape
+        (charge, m/z), the bin centers ``mz`` and ``ztab``, the grids ``X``, ``Y``, and ``mass``, and the
+        three-column ``data.data3``. The bin sizes are saved in the settings. With ``CDiitflag`` on, ions
+        are weighted by the fourth column of ``farray``, the inverse injection time.
+
+        Return 0 if there are no ions, otherwise None.
+        """
         if mzbins < 0.001:
             print("Error, mzbins too small. Changing to 1", mzbins)
             mzbins = 1
@@ -900,6 +941,11 @@ class UniDecCD(engine.UniDec):
                                         np.ravel(self.harray, order="F")])
 
     def hist_data_prep(self, harray=None):
+        """Apply the smoothing, threshold, background, and range settings to a histogram.
+
+        ``harray`` has shape (charge, m/z) and defaults to the current histogram. It may be changed in
+        place, so use the returned array.
+        """
         if harray is None:
             harray = self.harray
         if self.config.smooth > 0 or self.config.smoothz > 0:
@@ -935,6 +981,7 @@ class UniDecCD(engine.UniDec):
         return harray
 
     def hist_datareduction(self, harray, red_per):
+        """Set the weakest ``red_per`` percent of the nonzero bins to 0, in place, and return the histogram."""
         sdat = np.sort(harray[harray > 0])
         remove_count = min(max(round(len(sdat) * red_per / 100.), 0), len(sdat))
         if remove_count == 0:
@@ -944,6 +991,10 @@ class UniDecCD(engine.UniDec):
         return harray
 
     def hist_mass_filter(self, harray, massrange=None):
+        """Set bins outside the mass range (Da) to 0, in place, and return the histogram.
+
+        ``massrange`` defaults to the mass limits in the settings.
+        """
         # Get values from config if not supplied
         if massrange is None:
             massrange = [abs(self.config.masslb), abs(self.config.massub)]
@@ -959,7 +1010,7 @@ class UniDecCD(engine.UniDec):
     def hist_filter_smash(self, harray, smashrange=None):
         """
         Smashes the range region to 0. Used to eliminate unwanted peaks.
-        :return: None
+        :return: harray, changed in place
         """
         if smashrange is None:
             smashrange = self.config.smashrange
@@ -996,6 +1047,11 @@ class UniDecCD(engine.UniDec):
         return harray
 
     def hist_nativeZ_filter(self, nativeZrange=None, harray=None):
+        """Set bins too far from the predicted native charge to 0, in place, and return the histogram.
+
+        ``nativeZrange`` gives the lowest and highest allowed charge offsets, and defaults to the limits in
+        the settings. The range [-1000, 1000] turns the filter off.
+        """
         if harray is None:
             harray = self.harray
         # Get values from config if not supplied
@@ -1017,6 +1073,10 @@ class UniDecCD(engine.UniDec):
         return harray
 
     def create_mass_axis(self, harray=None, mass=None):
+        """Return an evenly spaced mass axis (Da) covering the nonzero bins, within the mass limits.
+
+        The spacing is ``config.massbins``. Return 0 if the histogram has no signal.
+        """
         if harray is None:
             harray = self.harray
         if mass is None:
@@ -1044,6 +1104,12 @@ class UniDecCD(engine.UniDec):
         return np.sum(intensity[inside])
 
     def transform(self, harray=None, dataobj=None, ztab=None, mass=None, mz=None):
+        """Transform the m/z vs. charge histogram to mass.
+
+        Fills ``massdat``, ``massgrid`` (flattened from mass x charge), ``data2``, ``zdat``, and ``mzgrid`` on
+        ``dataobj`` and returns it. Inputs default to the current histogram, its axes, and ``self.data``.
+        ``harray`` has shape (charge, m/z). Return 0 if the histogram is empty.
+        """
         if harray is None:
             harray = self.harray
         if dataobj is None:
@@ -1110,6 +1176,11 @@ class UniDecCD(engine.UniDec):
         return dataobj
 
     def transform_mzmass(self):
+        """Build the m/z vs. mass grid from the current histogram.
+
+        Run ``transform`` first, because this uses its mass axis. Sets ``data.mzmassgrid`` with shape
+        (mass, m/z).
+        """
         # Test for if array is empty and error if so
         if len(self.harray) == 0:
             print("ERROR: Empty histogram array on transform")
@@ -1217,6 +1288,12 @@ class UniDecCD(engine.UniDec):
         np.savetxt(self.config.massdatfile, self.data.massdat)
 
     def decon_external_call(self):
+        """Deconvolve the current histogram with the native engine.
+
+        Writes the settings and input files, then replaces ``harray`` with the result, scaled to keep the
+        total signal, and stores the fit for scoring. Return the exit code, or None if charge smoothing is
+        on while the charge bins are not 1. Raises RuntimeError if the engine fails.
+        """
         self._clear_scores()
         self.config.cdmsflag = 1
         self.export_config()
@@ -1253,6 +1330,12 @@ class UniDecCD(engine.UniDec):
         return result
 
     def decon_external_call_sequential(self, harray):
+        """Deconvolve one histogram from a series and return the result.
+
+        ``harray`` has shape (charge, m/z). Writes the input file but not the settings, so export them
+        first. Does not change ``self.harray``. Return None if charge smoothing is on while the charge bins
+        are not 1. Raises RuntimeError if the engine fails.
+        """
         # Check for this
         if self.config.CDzbins != 1 and self.config.cdzsig != 0:
             print("ERROR: Charge smoothing is only define for when charges are binned to unit charge")
@@ -1342,6 +1425,15 @@ class UniDecCD(engine.UniDec):
         return decon
 
     def extract_intensities(self, mass, minz, maxz, window=25, sdmult=2, noise_mult=0):
+        """Collect ion intensities at each charge state of a known mass, for charge calibration.
+
+        For each charge from ``minz`` to ``maxz``, take ions within ``window`` m/z of the expected position
+        and above ``noise_mult`` times the noise, then keep those within ``sdmult`` standard deviations of
+        the median. ``mass`` is in Da. This replaces ``self.farray``, so process the data again afterward.
+
+        Return two N x 2 arrays: charge with intensity, and charge with signal-to-noise. Both are empty
+        lists if no ions are found.
+        """
         ztab = np.arange(minz, maxz + 1)
         mztab = (mass + ztab * self.config.adductmass) / ztab
         extracts = []
@@ -1367,18 +1459,30 @@ class UniDecCD(engine.UniDec):
         return extracts, snextracts
 
     def get_fit(self, extracts):
+        """Fit intensity = slope * charge to an N x 2 array of charge and intensity.
+
+        Return the fit parameters and an N x 2 array of the fit at each charge.
+        """
         fits = curve_fit(slopefunc, extracts[:, 0], extracts[:, 1])[0]
         x = np.unique(extracts[:, 0])
         fitdat = x * fits[0]
         return fits, np.transpose([x, fitdat])
 
     def get_fit_linear(self, extracts):
+        """Fit a line with an intercept to an N x 2 array of charge and intensity.
+
+        Return [slope, intercept] and an N x 2 array of the fit at each charge.
+        """
         fits = curve_fit(linearmodel, extracts[:, 0], extracts[:, 1])[0]
         x = np.unique(extracts[:, 0])
         fitdat = linearmodel(x, *fits)
         return fits, np.transpose([x, fitdat])
 
     def get_fit_quadratic(self, extracts):
+        """Fit a quadratic to an N x 2 array of charge and intensity.
+
+        Return the coefficients from the highest power down and an N x 2 array of the fit at each charge.
+        """
         fits = curve_fit(quadraticmodel, extracts[:, 0], extracts[:, 1])[0]
         x = np.unique(extracts[:, 0])
         fitdat = quadraticmodel(x, *fits)
@@ -1410,6 +1514,10 @@ class UniDecCD(engine.UniDec):
         plt.show()
 
     def sim_dist(self):
+        """Replace the histogram with one simulated peak at the center of its axes.
+
+        Also changes the m/z and charge peak widths in the settings.
+        """
         self.config.mzsig = 1000
         self.config.zsig = 0.2
         self.config.rawflag = 1

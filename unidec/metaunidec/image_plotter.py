@@ -1,3 +1,5 @@
+"""Imaging window that maps peak intensities by position."""
+
 import time
 import os
 import numpy as np

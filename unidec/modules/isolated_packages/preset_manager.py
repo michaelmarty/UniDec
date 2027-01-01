@@ -1,3 +1,5 @@
+"""Menus built from folders of preset files."""
+
 import wx
 import os
 import numpy as np

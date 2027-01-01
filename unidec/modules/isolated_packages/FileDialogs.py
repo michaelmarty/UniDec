@@ -1,4 +1,5 @@
-# provides file dialog functions
+"""File and folder selection dialogs."""
+
 # uses "module as a singleton" approach to remember the default directory
 
 import os

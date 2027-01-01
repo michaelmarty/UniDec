@@ -1,3 +1,5 @@
+"""Menu bar for the main UniDec window."""
+
 import os
 import unittest
 

@@ -1,3 +1,5 @@
+"""DoubleDec deconvolution of a mass spectrum with a measured kernel."""
+
 import numpy as np
 import os
 import matplotlib.pyplot as plt

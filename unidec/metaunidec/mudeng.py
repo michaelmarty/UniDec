@@ -1,3 +1,5 @@
+"""MetaUniDec engine for processing collections of spectra in HDF5 projects."""
+
 import os
 import numpy as np
 
@@ -18,6 +20,12 @@ __author__ = 'Michael.Marty'
 
 
 def metaunidec_call(config, *args, **kwargs):
+    """Run the native engine on an HDF5 file and return its exit code.
+
+    The file is ``config.hdf_file`` unless ``path`` is given. Other positional arguments are passed on as
+    they are, and keyword arguments as ``-name value``. The settings are read from the HDF5 file, so
+    write them there first.
+    """
     if "path" in kwargs:
         path = kwargs["path"]
         del kwargs["path"]
@@ -75,10 +83,12 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         print("Opening Time:", time.perf_counter()-st)
 
     def clear(self):
+        """Forget the loaded spectra and peaks. The HDF5 file is not changed."""
         self.data = MetaDataSet(self)
         self.pks = peakstructure.Peaks()
 
     def setup_filenames(self, path):
+        """Set the HDF5 path and create its ``_unidecfiles`` folder for exported files."""
         self.config.hdf_file = path
         self.config.dirname, self.config.filename = os.path.split(path)
         legacy_directory = os.path.join(self.config.dirname, "UniDec_Figures_and_Files")
@@ -146,9 +156,11 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         return result
 
     def make_grids(self):
+        """Have the native engine combine the spectra into the shared grids in the HDF5 file."""
         self.out = metaunidec_call(self.config, "-grids")
 
     def sum_masses(self, refresh=True):
+        """Load the combined grids and peaks, first recalculating them if ``refresh`` is True."""
         self.data.import_grids_and_peaks(refresh=refresh)
 
     def pick_peaks(self, refresh=True):
@@ -186,6 +198,10 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
 
 
     def pick_scanpeaks(self):
+        """Pick peaks in each spectrum, then merge them into one peak list.
+
+        Updates the HDF5 file, replaces ``pks`` and the extracts, and writes the peak text files.
+        """
         self.config.write_hdf5()
         self.out = metaunidec_call(self.config, "-scanpeaks")
         self.data.import_hdf5()
@@ -206,6 +222,11 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         pass
 
     def filter_peaks(self, minscore=0.4):
+        """Keep only peaks with a DScore above ``minscore``.
+
+        Renormalizes the extracts and rewrites the peak text files. If no peaks pass, the list is emptied
+        and the files are left alone.
+        """
         newpeaks = []
         indexes = []
         for i, p in enumerate(self.pks.peaks):
@@ -232,6 +253,12 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
             self.pks = peakstructure.Peaks()
 
     def combine_scanpeaks(self):
+        """Merge peaks from all spectra that are within two mass bins of each other.
+
+        Masses and scores are averaged by height, and heights are added and then normalized by
+        ``config.peaknorm``. Each peak in a spectrum gets the ``index`` of its merged peak. Return an N x 3
+        array of mass (Da), height, and score.
+        """
         allpeaks = np.array([])
         merged = set()
         window = self.config.massbins * 2
@@ -271,6 +298,10 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         return allpeaks
 
     def scanpeaks_extracts(self):
+        """Rebuild the extracts from the peaks picked in each spectrum.
+
+        Sets ``data.exgrid`` with shape (peaks, spectra), then normalizes it.
+        """
         if ud.isempty(self.data.exgrid):
             print("Empty extract grid, running UniDec...")
             self.sum_masses()
@@ -291,6 +322,11 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         self.normalize_exgrid()
 
     def normalize_exgrid(self):
+        """Normalize the extracts in place, and copy them to the peaks.
+
+        ``config.exnorm`` 1 and 2 scale each spectrum by its maximum or sum, 3 and 4 scale each peak by its
+        maximum or sum, and 0 does nothing.
+        """
         print(self.config.exnorm)
         if self.config.exnorm == 3:
             for i in range(0, len(self.data.exgrid)):
@@ -316,6 +352,11 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
             p.extracts = self.data.exgrid[i]
 
     def peaks_heights(self):
+        """Collect the height of every charge state of each peak in each spectrum.
+
+        Sets ``mztab`` and ``mztab2`` on the peaks. Needs the full charge-resolved outputs; see
+        ``ensure_full_outputs``.
+        """
         self.sum_masses()
         for p in self.pks.peaks:
             p.mztab = []
@@ -334,11 +375,17 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
             p.mztab2 = np.array(p.mztab2)
 
     def peaks_eic_integrate(self):
+        """Integrate each peak extract over the first variable and write ``peaks_apexes.txt``."""
         xvalues = self.data.var1
         self.pks.extract_integrate(xvalues)
         self.export_peaks_2d_apex()
 
     def peaks_error_replicates(self, pks, spectra, config):
+        """Set ``errorreplicate`` on each peak: the spread of its mass (Da) across the spectra.
+
+        This is the standard deviation, weighted by intensity, of the tallest point within
+        ``config.peakwindow`` of the peak in each spectrum.
+        """
         peakvals = []
         for x in range(0, len(pks.peaks)):
             peakvals.append([])
@@ -359,6 +406,10 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
                 print("Error in error replicates:", e)
 
     def export_params(self, e=None):
+        """Write the peak list to ``peaks.txt`` and the extracts to ``extracts.txt``.
+
+        ``extracts.txt`` has the first variable in the top row and the peak masses in the first column.
+        """
         peakparams = []
         for p in self.pks.peaks:
             peakparams.append([str(p.mass), str(p.height), str(p.area), str(p.label)])
@@ -376,6 +427,10 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         print("Peak info saved to:", outfile)
 
     def export_3column(self, e=None):
+        """Write the mass grid and the peak extracts as tab-separated variable, mass, and intensity.
+
+        The files are ``2D_decon_3col.txt`` and ``extracts_3col_peaks.txt``.
+        """
         self.export_2D_decon_3column()
         if len(self.pks.peaks) > 0:
             var1 = self.data.var1
@@ -390,6 +445,10 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
             print("No peaks to export extracts. Try picking peaks first.")
 
     def export_2D_decon_3column(self, e=None):
+        """Write nonzero points of the mass grid to ``2D_decon_3col.txt``.
+
+        The tab-separated columns are the first variable, mass (Da), and intensity.
+        """
         if ud.isempty(self.data.massgrid):
             print("No 2D Decon data to export, trying to sum masses first.")
             self.sum_masses(refresh=True)
@@ -425,6 +484,10 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         pass
 
     def export_spectra(self, e=None):
+        """Write each raw spectrum to a text file named for its first variable.
+
+        Spectra that share a value get a number added to the name. Also writes the settings file.
+        """
         names = [str(s.var1) for s in self.data.spectra]
         # File names that differ only by case are the same file on Windows
         lowered = [name.lower() for name in names]
@@ -444,6 +507,10 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
             self.config.config_export(self.config.confname)
 
     def export_peaks_2d_apex(self, e=None):
+        """Write the height, score, area, and apex position of each peak to ``peaks_apexes.txt``.
+
+        Run ``peaks_eic_integrate`` to calculate the areas and positions first.
+        """
         if len(self.pks.peaks) == 0:
             print("No peaks to export. Try picking peaks first.")
             return
@@ -458,6 +525,7 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         print("Writing peak apexes to text file:", outfile)
 
     def batch_set_config(self, paths):
+        """Write the current settings into each HDF5 file. Print errors and continue."""
         for p in paths:
             try:
                 self.config.write_hdf5(p)
@@ -466,6 +534,10 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
                 print(e)
 
     def batch_run_unidec(self, paths):
+        """Process and deconvolve each HDF5 file with its own saved settings.
+
+        Return the number of files that failed.
+        """
         failed = 0
         for p in paths:
             try:
@@ -482,6 +554,10 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         return failed
 
     def batch_extract(self, paths):
+        """Open each HDF5 file, pick peaks, and write the peak text files.
+
+        Print errors and continue. The last file stays open.
+        """
         for p in paths:
             try:
                 print("Extracting:", p)
@@ -491,6 +567,11 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
                 print(e)
 
     def fit_data(self, fit="sig"):
+        """Fit each peak extract against the first variable.
+
+        ``fit`` is "exp" for exponential decay, "lin" for a line, or "sig" for a sigmoid. Saves the
+        parameters and curves in the HDF5 file and in text files.
+        """
         print("Fitting: ", fit)
         xvals = self.data.var1
         self.data.fitgrid = []
@@ -520,6 +601,10 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         self.export_fits()
 
     def export_fits(self, e=None):
+        """Write ``fits.txt``, ``fitgrid.txt``, and ``exgrid.txt``.
+
+        These hold the fit parameters, the fitted curves, and the extracts with the first variable on top.
+        """
         outfile = self.config.output_file("fits.txt")
         np.savetxt(outfile, np.array(self.data.fits))
         print("Writing Fit to text file:", outfile)
@@ -573,6 +658,7 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
                 print("Errors:", errors)
 
     def should_import_dia_ptcr(self, path):
+        """Return True if the file is DIA-PTCR data and this engine handles it."""
         return self.dia_ptcr_enabled and dia_ptcr.is_dia_ptcr(path)
 
     def parse_file(self, p, timestep=None, scanstep=None):
@@ -597,6 +683,11 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
 
     def parse_multiple_files(self, paths, starttp=None, endtp=None, timestep=1.0, name=None,
                              startscan=None, endscan=None, scanstep=None):
+        """Combine one time or scan window from each file into a single HDF5 file.
+
+        Times are in minutes. If ``startscan`` is set, the scan window is used in place of the times. Return
+        the HDF5 path, or None if any file holds DIA-PTCR data.
+        """
         if any(self.should_import_dia_ptcr(path) for path in paths):
             print("Import DIA-PTCR files as individual RAW projects to group scans by isolation setpoint.")
             return None
@@ -613,6 +704,12 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         return self.outpath
 
     def csv_reader(self, csvpath):
+        """Combine the files listed in a CSV file into a single HDF5 file.
+
+        The first line is skipped and the second has the column names. "File Name" gives the name without
+        ".raw" and "Path" gives the folder. Files not found there are looked for next to the CSV file. The
+        other columns are saved with each spectrum. Return the HDF5 path, or None if a file is missing.
+        """
         # Read the CSV file
         print("Reading CSV: ", csvpath)
         # Paths and filenames can grow when resolved below.
@@ -655,6 +752,11 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         return self.outpath
 
     def write_to_imzML(self, outpath):
+        """Write the deconvolved mass spectra to an imzML file.
+
+        Each spectrum needs ``xpos``, ``ypos``, and ``zpos`` attributes. Masses in Da are stored in the m/z
+        field.
+        """
         print("Writing to imzml:", outpath)
         with ImzMLWriter(outpath) as w:
             for i, s in enumerate(self.data.spectra):
@@ -673,12 +775,17 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
         print("Done Writing to imzml:", outpath)
 
     def imzml_to_hdf5(self, infile, outfile):
+        """Convert the imzML file ``infile`` to the HDF5 project ``outfile``."""
         print("Writing imzML file", infile)
         print("to HDF5 file: ", outfile)
         imzml_to_hdf5(infile, outfile)
         print("Done Writing")
 
     def generate_image(self, peak_index=0):
+        """Return an N x 3 array of the two variables and the extract for one peak.
+
+        For imaging data, the variables are the x and y positions.
+        """
         p = self.pks.peaks[peak_index]
         ex = p.extracts
         x = np.array(self.data.var1)

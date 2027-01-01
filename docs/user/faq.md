@@ -4,7 +4,7 @@
 This page was moved from the UniDec wiki and has not been updated yet. Some details may not match the current version.
 ```
 
-If you have any questions, please email mtmarty@email.arizona.edu, and I'll do my best to add it here. 
+If you have any questions, please email michael.marty@austin.utexas.edu, and I'll do my best to add it here.
 
 ## What settings are best for low resolution spectra?
 

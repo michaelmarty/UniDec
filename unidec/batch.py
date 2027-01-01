@@ -1,3 +1,5 @@
+"""Batch processing of spectra listed in a table, as used by UPP."""
+
 from unidec.engine import UniDec
 from unidec.modules.biopolymertools import calc_pep_mass
 from unidec.modules.matchtools import (
@@ -10,6 +12,7 @@ from unidec.modules.matchtools import (
 )
 from unidec.modules import peakstructure
 from unidec.tools import get_unidec_output_path, strip_char_from_string
+import functools
 import math
 import os
 import numpy as np
@@ -351,6 +354,11 @@ recipe_d = [
 
 
 def find_file(fname, folder, use_converted=True):
+    """Find a data file in ``folder``, adding or changing the extension if needed.
+
+    With ``use_converted=True``, any supported file with the same base name can be used, and converted
+    files are tried first. Return the path, or ``fname`` unchanged if nothing is found.
+    """
     # If use_converted is true, it will look for the converted file first, then the original.
     if use_converted:
         extensions = recognized_types[::-1]
@@ -385,6 +393,10 @@ def find_file(fname, folder, use_converted=True):
 
 
 def find_kernel_file(kernel_path):
+    """Return the mass file to use as a DoubleDec kernel, or None if there is none.
+
+    ``kernel_path`` can be a mass output file or the data file it came from.
+    """
     if not os.path.isfile(kernel_path):
         return None
     kernel_name = os.path.basename(kernel_path)
@@ -414,6 +426,7 @@ def find_kernel_file(kernel_path):
 
 
 def check_for_word_in_keys(df, word="Correct"):
+    """Return True if any column name contains ``word``."""
     for k in df.keys():
         if word in k:
             return True
@@ -421,6 +434,11 @@ def check_for_word_in_keys(df, word="Correct"):
 
 
 def set_param_from_row(eng, row, dirname=""):
+    """Copy the settings in a batch row onto ``eng.config`` and return ``eng``.
+
+    Empty cells are skipped, and values that cannot be read are reported and skipped. ``dirname`` is the
+    folder to search for kernel and smash files. ``config_parameters`` lists the columns.
+    """
     eng.config.smashflag = 0
     for k in row.keys():
         val = row[k]
@@ -574,6 +592,7 @@ def set_param_from_row(eng, row, dirname=""):
 
 
 def check_for_value(row, key, correcttypetuple):
+    """Return True if the row has ``key`` and its value is one of the given types."""
     if key in row:
         if isinstance(row[key], correcttypetuple):
             return True
@@ -581,6 +600,7 @@ def check_for_value(row, key, correcttypetuple):
 
 
 def check_for_floatable(row, key):
+    """Return True if the row has ``key`` with a value that can be read as a number."""
     try:
         val = float(row[key])
         if math.isnan(val):
@@ -591,6 +611,7 @@ def check_for_floatable(row, key):
 
 
 def get_time_range(row):
+    """Return [start, end] in minutes from a batch row, or None if neither is given or readable."""
     # Look for the time range
     starttime = 0
     endtime = 1e12
@@ -612,6 +633,10 @@ def get_time_range(row):
 
 
 def set_row_merge(topdf, subdf, indexes):
+    """Copy the columns of ``subdf`` into the matching rows of ``topdf``.
+
+    ``topdf`` is changed in place and returned. ``indexes`` lists the rows to copy.
+    """
     if subdf.ndim == 1:
         subdf = subdf.to_frame().transpose()
 
@@ -626,6 +651,7 @@ def set_row_merge(topdf, subdf, indexes):
 
 
 def remove_columns(df, key):
+    """Return a copy of ``df`` without the columns whose names contain ``key``."""
     for k in df.keys():
         if key in k:
             df = df.drop(k, axis=1)
@@ -633,7 +659,30 @@ def remove_columns(df, key):
     return df
 
 
+def _in_top_dir(method):
+    """Run a method from ``top_dir``, so relative paths in the table work, then restore the working directory."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        previous = os.getcwd()
+        if os.path.isdir(self.top_dir):
+            # Keep the full path, so it still points to the same folder after the directory changes
+            self.top_dir = os.path.abspath(self.top_dir)
+            os.chdir(self.top_dir)
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            os.chdir(previous)
+
+    return wrapper
+
+
 class UniDecBatchProcessor(object):
+    """Run UniDec on each row of a table, as in the UniDec Processing Pipeline (UPP).
+
+    The lists at the top of this module describe the columns that the table can have.
+    """
+
     def __init__(self, parent=None):
         self.eng = UniDec()
         self.tolerance = 50
@@ -662,6 +711,10 @@ class UniDecBatchProcessor(object):
         self, file=None, decon=True, use_converted=True, interactive=False, allpng=False, write_html=True,
             individual_html=True
     ):
+        """Load a table from an Excel or CSV file and run every row.
+
+        Results are written next to the file. See ``run_df`` for the options.
+        """
         self.filename = file
         self.top_dir = os.path.dirname(file)
         self.rundf = file_to_df(file)
@@ -675,6 +728,7 @@ class UniDecBatchProcessor(object):
             individual_html=individual_html
         )
 
+    @_in_top_dir
     def run_df(
         self,
         df=None,
@@ -687,6 +741,22 @@ class UniDecBatchProcessor(object):
         allpng=False,
         individual_html=True
     ):
+        """Run every row of a table and return it with the results added.
+
+        Each row needs a "Sample name". A row that fails is reported in "Batch Error", and the rest still
+        run. Missing files only print a message. Relative paths start from ``top_dir`` if it is set.
+
+        :param df: Table to run. Defaults to ``rundf``. Result columns may be added to it in place.
+        :param decon: Run the deconvolution. If False, load earlier results where they exist.
+        :param use_converted: Use converted files and saved data. If False, read the original data again.
+        :param interactive: No longer used. Reports always have static figures.
+        :param write_html: Write all reports to one ``_report.html`` file.
+        :param write_xlsx: Write the table to ``_results.xlsx``.
+        :param write_peaks: Write the peaks from all rows to ``_peaks.xlsx``.
+        :param allpng: Save all report figures as PNG.
+        :param individual_html: List the report of each row in the "Reports" column.
+        :return: DataFrame
+        """
         self.global_html_str = ""
         self.pks = peakstructure.Peaks()
         # Print the data directory and start the clock
@@ -694,10 +764,6 @@ class UniDecBatchProcessor(object):
         # Set the Pandas DataFrame
         if df is not None:
             self.rundf = df
-
-        # Get into the right relative directory
-        if os.path.isdir(self.top_dir):
-            os.chdir(self.top_dir)
 
         # Set up the lists for the results
         htmlfiles = []
@@ -942,6 +1008,7 @@ class UniDecBatchProcessor(object):
         return self.rundf
 
     def write_peaks(self, outfile=None):
+        """Write the peaks from all rows to an Excel file, by default ``<outbase>_peaks.xlsx``."""
         # Write the peaks to a file
         if outfile is None:
             outfile = self.outbase + "_peaks.xlsx"
@@ -950,6 +1017,7 @@ class UniDecBatchProcessor(object):
         print("Write Peaks to: ", outfile)
 
     def write_xlsx(self, outfile=None):
+        """Write the table to an Excel file, by default ``<outbase>_results.xlsx``."""
         # Write the results to an Excel file to the top directory
         if outfile is None:
             self.outfile = self.outbase + "_results.xlsx"
@@ -960,15 +1028,22 @@ class UniDecBatchProcessor(object):
         # print(self.rundf)
 
     def open_all_html(self):
+        """Open the report of each row in the web browser."""
         for i, row in self.rundf.iterrows():
             if os.path.isfile(row["Reports"]):
                 webbrowser.open(row["Reports"])
 
     def open_global_html(self):
+        """Open the combined report in the web browser."""
         if os.path.isfile(self.global_html_file):
             webbrowser.open(self.global_html_file)
 
+    @_in_top_dir
     def get_file_path(self, row, use_converted=True):
+        """Return the absolute path of the data file for a row.
+
+        Also sets ``data_dir`` from the "Data Directory" column. The file may not exist.
+        """
         # Read the file name
         file = strip_char_from_string(str(row["Sample name"]), '"')
 
@@ -985,6 +1060,7 @@ class UniDecBatchProcessor(object):
         return os.path.abspath(outpath)
 
     def check_duplicate_filenames(self, use_converted=True):
+        """Return the paths that are used by more than one row."""
         paths = []
         duplicate_paths = []
         for i, row in self.rundf.iterrows():
@@ -1001,6 +1077,7 @@ class UniDecBatchProcessor(object):
         return duplicate_paths
 
     def get_tol(self, row):
+        """Set ``tolerance`` from the "Tolerance (Da)" column if it has a number."""
         # Extract the tolerance for peak matching
         if "Tolerance (Da)" in row:
             try:
@@ -1008,7 +1085,12 @@ class UniDecBatchProcessor(object):
             except Exception:
                 pass
 
+    @_in_top_dir
     def get_mod_files(self, row):
+        """Load the variable and fixed modification tables named in a row.
+
+        Sets ``vmoddf`` and ``fmoddf``, which are None if the files are not given or not found.
+        """
         self.vmoddf = None
         # Get and read the mod file
         if "Variable Mod File" in row:

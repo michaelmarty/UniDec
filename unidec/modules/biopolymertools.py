@@ -1,3 +1,5 @@
+"""Mass calculations for protein, RNA, and DNA sequences."""
+
 import numpy as np
 import math
 import re

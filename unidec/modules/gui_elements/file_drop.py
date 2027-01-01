@@ -1,3 +1,5 @@
+"""Drag-and-drop file handling for the application windows."""
+
 import os
 
 import wx

@@ -1,3 +1,5 @@
+"""General functions for spectra: loading, processing, peak detection, fitting, and mass defects."""
+
 import os
 import platform
 import sys
@@ -168,6 +170,7 @@ luminance_cutoff = 135
 # ..................................
 
 def smartdecode(string):
+    """Decode bytes to a string. Return any other value unchanged."""
     try:
         string = string.decode()
     except:
@@ -243,6 +246,10 @@ def strip_char_from_string(s, char):
 
 
 def decimal_formatter(a, template):
+    """Format ``a`` with as many decimal places as ``template`` uses.
+
+    Whole-number templates drop the decimals of ``a`` and add thousands separators.
+    """
     dec = decimal.Decimal(str(template).rstrip("0"))
     dec2 = dec.as_tuple().exponent
     if dec2 == 0:
@@ -253,6 +260,7 @@ def decimal_formatter(a, template):
 
 
 def round_to_nearest(n, m):
+    """Round ``n`` to the nearest multiple of ``m``. Halfway values round up."""
     r = n % m
     return n + m - r if r + r >= m else n - r
 
@@ -281,6 +289,7 @@ def count_repeats(masses, intensities, repeat):
 
 
 def safedivide1(a, b):
+    """Divide two scalars, returning 0 when ``b`` is 0. Use ``safedivide`` for arrays."""
     if b != 0:
         return a / b
     else:
@@ -288,16 +297,19 @@ def safedivide1(a, b):
 
 
 def weighted_avg(values, weights):
+    """Return the weighted average of ``values``, or 0 when the weights sum to 0."""
     if np.sum(weights) == 0:
         return 0
     return np.average(values, weights=weights)
 
 
 def mass_weighted_average(value, weights):
+    """Return sum(w * m^2) / sum(w * m), the mass-average molar mass (Mw) for masses m and intensities w."""
     return np.sum(weights * np.power(value, 2)) / np.sum(weights * value)
 
 
 def polydispersity_index(massdat):
+    """Return Mw / Mn for an N x 2 array of mass (Da) and intensity."""
     number_average_molar_mass = weighted_avg(massdat[:, 0], massdat[:, 1])
     mass_average_molar_mass = mass_weighted_average(massdat[:, 0], massdat[:, 1])
     pdi = mass_average_molar_mass / number_average_molar_mass
@@ -356,6 +368,7 @@ def predict_charge(mass):
 
 
 def simchargefit(x2):
+    """Return the predicted average native charge for each mass (Da) in ``x2``."""
     fit = [predict_charge(i) for i in x2]
     return np.array(fit)
 
@@ -424,6 +437,7 @@ def get_zvalue(ci=0.99):
 
 
 def limit_data(data, start, end):
+    """Return a copy of the rows with ``start <= x < end``, where x is the first column."""
     boo1 = data[:, 0] < end
     boo2 = data[:, 0] >= start
     intdat = data[np.all([boo1, boo2], axis=0)]
@@ -581,6 +595,11 @@ def mergedata2d(x1, y1, x2, y2, z2, method="linear"):
 
 
 def auto_noise_level(datatop, buffer=10):
+    """Estimate a noise cutoff from the ends of a spectrum.
+
+    Return the mean plus five standard deviations of the first and last ``buffer`` intensities.
+    ``datatop`` is an N x 2 array of x and intensity.
+    """
     ndat = np.ravel([datatop[:buffer, 1], datatop[-buffer:, 1]])
     std = np.std(ndat)
     mean = np.mean(ndat)
@@ -588,6 +607,11 @@ def auto_noise_level(datatop, buffer=10):
 
 
 def noise_level2(ticdat, percent=0.75, number_stddevs=3):
+    """Estimate a noise cutoff from the weakest points of an N x 2 array.
+
+    Return the mean plus ``number_stddevs`` standard deviations of the intensities at or below the
+    ``percent`` quantile, given as a fraction from 0 to 1.
+    """
     sdat = np.sort(ticdat[:, 1])
     index = round(len(sdat) * percent)
     cutoff = sdat[index]
@@ -598,11 +622,17 @@ def noise_level2(ticdat, percent=0.75, number_stddevs=3):
 
 
 def average_bin_size(datatop):
+    """Return the average spacing between neighboring x values of an N x 2 array."""
     diffs = np.diff(datatop[:, 0])
     return np.average(diffs)
 
 
 def cal_data(datatop, poly_coeff=None):
+    """Recalibrate the first column of ``datatop`` in place and return the same array.
+
+    ``poly_coeff`` lists polynomial coefficients from the highest power down, as used by ``np.polyval``.
+    The default is a fixed correction made for one negative-mode data set, so supply your own.
+    """
     if poly_coeff is None:
         poly_coeff = [1.54101412e-08, 1.00077531e+00, 1.86397570e-02]
         # This is a default value for when our neg mode went crazy
@@ -612,6 +642,11 @@ def cal_data(datatop, poly_coeff=None):
 
 
 def linear_axis(raw_data):
+    """Build an evenly spaced axis that covers ``raw_data``, using its smallest spacing.
+
+    Return the new axis, the unique values of ``raw_data`` snapped to that spacing, and all of
+    ``raw_data`` snapped to it. The input is not changed.
+    """
     # Get the sparse data
     sparse_data = np.unique(raw_data)
     # Find the sample rate
@@ -627,6 +662,11 @@ def linear_axis(raw_data):
 
 
 def mergedata2dexact(x1, y1, x2, y2, z2):
+    """Place the intensities ``z2`` onto a larger set of points, filling the rest with 0.
+
+    All inputs are flat arrays. Each (x2, y2) point must appear exactly in (x1, y1), and both sets
+    must list their shared points in the same order. Return an array the length of ``x1``.
+    """
     p1 = np.vectorize(complex)(x1, y1)
     p2 = np.vectorize(complex)(x2, y2)
     boo3 = np.isin(p1, p2)
@@ -637,6 +677,12 @@ def mergedata2dexact(x1, y1, x2, y2, z2):
 
 
 def unsparse(rawdata):
+    """Expand sparse ion mobility data into a full, evenly spaced grid.
+
+    ``rawdata`` is an N x 3 array of m/z, arrival time, and intensity, ordered by m/z and then arrival
+    time. Its first two columns are changed in place to match the new axes. Return the full grid in
+    the same three-column form and an N x 2 spectrum summed over arrival time.
+    """
     # Create new axes
     mzaxis2, mzaxis, rawdata[:, 0] = linear_axis(rawdata[:, 0])
     dtaxis2, dtaxis, rawdata[:, 1] = linear_axis(rawdata[:, 1])
@@ -658,11 +704,17 @@ def unsparse(rawdata):
 
 
 def sparse(rawdata):
+    """Return the rows of an N x 3 array with nonzero intensity in the third column."""
     boo1 = rawdata[:, 2] != 0
     return rawdata[boo1]
 
 
 def fake_log(data, percent=50):
+    """Return log10 of ``data`` shifted to start at 0, for display.
+
+    Values below the ``percent`` percentile of the positive intensities are raised to that value
+    first, which avoids the log of 0. The input is not changed.
+    """
     nonzerodata = data[data > 0]
     l1 = len(nonzerodata)
     sdat = np.sort(np.ravel(nonzerodata))
@@ -674,6 +726,11 @@ def fake_log(data, percent=50):
 
 
 def smash2d(data, midpoint, window, ymidpoint, ywindow):
+    """Set intensities to 0 inside a rectangle, and return the same array.
+
+    ``data`` is an N x 3 array of x, y, and intensity, and is changed in place. The rectangle extends
+    ``window`` and ``ywindow`` to each side of the midpoints, not including the edges.
+    """
     # Set all the data from midpoint-window to midpoint+window to zero
     b1 = data[:, 0] > midpoint - window
     b2 = data[:, 0] < midpoint + window
@@ -826,6 +883,11 @@ def make_peaks_mztab_spectrum(mzgrid, pks, data2, mztab, index=None):
 
 
 def get_autocorr_ratio(data):
+    """Return the normalized autocorrelation of the intensities at a shift of one point.
+
+    Profile data change slowly from point to point and give values near 1. Centroided data give
+    low values. ``data`` is an N x 2 array.
+    """
     # evaluate a 1 dimensional merged array ratio to check if a dataset is centroided
     # If ratio >= 0.5, it is more than likely NOT centroided
     # otherwise it probably is
@@ -846,11 +908,18 @@ def get_autocorr_ratio(data):
 
 
 def is_centroided(data, cutoff=0.5):
+    """Return True if ``get_autocorr_ratio`` is below ``cutoff``, which suggests centroided data."""
     ratio = get_autocorr_ratio(data)
     return ratio < cutoff
 
 
 def calc_FWHM(peak, data, factor=0.5):
+    """Measure the width of a peak at ``factor`` times its height.
+
+    Use the data point nearest to ``peak`` as the apex, and move outward to the first point at or below
+    the cutoff on each side, or to the end of the data. Points are not interpolated. ``data`` is an
+    N x 2 array sorted by x. Return the width and the [lower, upper] x values.
+    """
     index = nearest(data[:, 0], peak)
     int = data[index, 1]
     leftwidth = 0
@@ -1025,6 +1094,15 @@ def peaks_error_mean(pks, data, ztab, massdat, config):
 
 
 def subtract_and_divide(pks, basemass, refguess, outputall=False):
+    """Estimate the repeat mass from peaks that share a base mass.
+
+    Subtract ``basemass`` from each peak mass, then divide by the nearest whole number of ``refguess``
+    units. All masses are in Da. Ignored peaks and peaks with no repeats are skipped. Each peak used
+    gets its repeat count in ``sdnum`` and its repeat mass in ``sdval``.
+
+    Return the average repeat mass weighted by peak height. With ``outputall=True``, also return lists
+    of the repeat masses, heights, counts, and peak masses.
+    """
     avgmass = []
     ints = []
     nums = []
@@ -1049,6 +1127,11 @@ def subtract_and_divide(pks, basemass, refguess, outputall=False):
 
 
 def calc_swoop(sarray, adduct_mass=1):
+    """Calculate the m/z and charge outline of one mass in an m/z vs. charge plot.
+
+    ``sarray`` holds the middle m/z, middle charge, charge spread, and number of charge states to
+    include on each side. Return arrays of m/z, charge, upper charge limit, and lower charge limit.
+    """
     mz_mid, z_mid, z_spread, z_width = sarray
     z_mid = np.round(z_mid)
     z_width = np.round(z_width)
@@ -1065,6 +1148,10 @@ def calc_swoop(sarray, adduct_mass=1):
 
 
 def get_swoop_mz_minmax(mz, i):
+    """Return the lower and upper m/z limits for entry ``i``, halfway to its neighbors.
+
+    ``mz`` must be in descending order, as returned by ``calc_swoop``.
+    """
     if i == 0:
         mzmax = mz[i]
     else:
@@ -1078,6 +1165,7 @@ def get_swoop_mz_minmax(mz, i):
 
 @njit(fastmath=True)
 def within_ppm(theo, exp, ppmtol):
+    """Return True where ``exp`` is within ``ppmtol`` ppm of ``theo``."""
     # ppm_error = np.abs(((theo - exp) / theo) * 1e6)
     # print("Within ppm ppm-error: " + str(ppm_error))
     return np.abs(((theo - exp) / theo) * 1e6) <= ppmtol
@@ -1085,4 +1173,5 @@ def within_ppm(theo, exp, ppmtol):
 
 @njit(fastmath=True)
 def within_abs(theo, exp, tol):
+    """Return True where ``exp`` is within ``tol`` of ``theo``, in the same units."""
     return np.abs(theo - exp) <= tol

@@ -1,3 +1,5 @@
+"""Main window layout for IsoDec."""
+
 from unidec.modules.gui_elements.mainwindow_base import MainwindowBase
 import wx
 import wx.lib.scrolledpanel as scrolled

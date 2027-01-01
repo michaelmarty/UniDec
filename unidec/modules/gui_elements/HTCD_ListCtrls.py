@@ -1,3 +1,5 @@
+"""List of extracted chromatograms for the UniChromCD window."""
+
 import wx
 import numpy as np
 import matplotlib as mpl

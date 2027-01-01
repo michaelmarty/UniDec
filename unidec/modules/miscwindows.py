@@ -1,3 +1,5 @@
+"""Small input, settings, and figure-saving dialogs."""
+
 import os
 import wx
 from unidec import tools as ud

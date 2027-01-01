@@ -1,3 +1,5 @@
+"""2D grid deconvolution window for masses made of a base and repeating monomers."""
+
 import os
 from copy import deepcopy
 import numpy as np

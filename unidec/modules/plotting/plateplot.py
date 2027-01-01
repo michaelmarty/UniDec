@@ -1,3 +1,5 @@
+"""Plot and window for spectra arranged by well on a plate."""
+
 from matplotlib import colors as mcolors
 import numpy as np
 import wx

@@ -1,3 +1,5 @@
+"""Containers for detected peaks and their measurements."""
+
 from __future__ import unicode_literals
 import string
 import math

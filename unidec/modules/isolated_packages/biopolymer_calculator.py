@@ -1,3 +1,5 @@
+"""Dialog for calculating masses from biopolymer sequences."""
+
 import wx
 from unidec.modules.biopolymertools import calc_dna_mass, calc_pep_mass, calc_rna_mass
 

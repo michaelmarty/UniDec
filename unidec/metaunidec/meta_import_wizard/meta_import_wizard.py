@@ -1,3 +1,5 @@
+"""MetaUniDec import wizard window."""
+
 import csv
 import os
 import multiprocessing

@@ -1,3 +1,5 @@
+"""List of spectra and their variables for the MetaUniDec and UniChrom windows."""
+
 import wx
 import numpy as np
 import matplotlib as mpl

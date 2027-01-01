@@ -1,3 +1,5 @@
+"""Direct calls to the UniDec native library through ctypes."""
+
 import ctypes
 import os
 import numpy as np

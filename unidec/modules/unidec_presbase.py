@@ -1,3 +1,5 @@
+"""Base class with the actions shared by the UniDec applications."""
+
 import wx
 from unidec.modules.isolated_packages import FileDialogs, biopolymer_calculator
 from unidec.modules import peakwidthtools

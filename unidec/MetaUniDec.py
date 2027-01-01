@@ -1,3 +1,5 @@
+"""MetaUniDec application for collections of spectra in an HDF5 project."""
+
 import wx.html
 import numpy as np
 import time
@@ -356,7 +358,9 @@ class MetaUniDecBase(UniDecPres):
         Copy variables 1 and 2 from the spectrum list to the spectra and save them to the HDF5 file.
         """
         listdat = self.view.ypanel.list.get_list()
-        for i, l in enumerate(listdat):
+        for row, l in enumerate(listdat):
+            # Hidden spectra have no row, so rows and spectra can be numbered differently
+            i = self.view.ypanel.list.GetItemData(row)
             self.eng.data.var1[i] = l[1]
             self.eng.data.var2[i] = l[2]
             self.eng.data.spectra[i].var1 = l[1]

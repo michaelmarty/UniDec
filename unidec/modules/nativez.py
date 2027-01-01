@@ -1,3 +1,5 @@
+"""Native Charge Tools window for comparing charge with the predicted native charge."""
+
 import sys
 import time
 import wx

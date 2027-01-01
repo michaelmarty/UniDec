@@ -1,3 +1,5 @@
+"""Settings, history, matching, and reports shared by the UniDec engines."""
+
 from unidec.modules import peakstructure
 from unidec.modules.plotting import plot1d, plot2d
 from unidec._version import __version__
@@ -26,10 +28,13 @@ from unidec.modules.html_writer import (
 version = __version__
 
 def copy_config(config):
+    """Return an independent copy of the settings."""
     return deepcopy(config)
 
 
 class UniDecEngine:
+    """Shared settings, undo history, peak matching, and reports for the UniDec engines."""
+
     def __init__(self, *args, **kwargs):
         """
         UniDec Engine Base
@@ -123,16 +128,19 @@ class UniDecEngine:
         self.config.config_import(self.config.defaultconfig)
 
     def write_hdf5(self):
+        """Save the settings to ``config.hdf_file``. Spectra and results are not written."""
         self.update_history()
         self.config.write_hdf5(self.config.hdf_file)
         # self.data.write_hdf5(self.config.hdf_file)
 
     def read_hdf5(self):
+        """Load the settings from ``config.hdf_file``. Spectra and results are not read."""
         self.config.read_hdf5(self.config.hdf_file)
         self.update_history()
         # self.data.read_hdf5(self.config.hdf_file)
 
     def update_history(self):
+        """Add the settings to the undo history if they have changed. This drops any redo steps."""
         # print "Update"
         try:
             current = self.config_history[self.config_count - 1]
@@ -151,11 +159,13 @@ class UniDecEngine:
         pass
 
     def clear_history(self):
+        """Restart the undo history from the current settings."""
         self.config_history = [copy_config(self.config)]
         self.config_count = 1
         pass
 
     def undo(self):
+        """Go back one step in the settings history. Results are not recalculated."""
         if self.config_count > 1:
             self.config_count -= 1
             new = self.config_history[self.config_count - 1]
@@ -168,6 +178,7 @@ class UniDecEngine:
         pass
 
     def redo(self):
+        """Go forward one step in the settings history. Results are not recalculated."""
         # print(self.config_count, len(self.config_history))
         if self.config_count < len(self.config_history):
             self.config_count += 1
@@ -216,6 +227,7 @@ class UniDecEngine:
         return badness
 
     def check_isomode(self):
+        """Return True and print a warning if isotope mode is on."""
         if self.config.isotopemode != 0:
             print("\nIsotope mode is on!!! If you are seeing errors, try turning this off.\n")
             return True
@@ -223,6 +235,10 @@ class UniDecEngine:
             return False
 
     def auto_polarity(self, importer):
+        """Set the polarity from the importer, and the sign of the adduct mass to match.
+
+        Uses positive mode if ``importer`` is None.
+        """
         if importer is not None:
             self.config.polarity = importer.polarity
         else:
@@ -235,6 +251,16 @@ class UniDecEngine:
             print("Adduct Mass:", self.config.adductmass)
 
     def linear_regression_peaks(self):
+        """Fit the peak masses against their number of repeat units.
+
+        The starting repeat mass is ``config.molig`` in Da. Peaks are weighted by height squared, ignored
+        peaks are skipped, and the fit is repeated without peaks that miss it by more than 10% of
+        ``config.molig``.
+
+        Return [slope, intercept] in Da and R squared, or [0, 0] and 0 if a fit is not possible. The
+        intercept can be off by a multiple of the repeat mass, because only the difference in repeats
+        between peaks is known.
+        """
         print("Starting Linear Regression using a repeating mass of:", self.config.molig)
         fit = [0, 0]
         rsquared = 0
@@ -293,7 +319,7 @@ class UniDecEngine:
         :param limits: [min,max] list of lower and upper bounds on integration
         :param data: N x 2 array of data (mass, intensity)
             If data is None (default), self.data.massdat is used.
-        :return: None
+        :return: the integral, and the N x 2 data inside the limits
         """
         if data is None:
             massdat = self.data.massdat
@@ -303,10 +329,17 @@ class UniDecEngine:
         return integral, intdat
 
     def polydispersity_index(self, e=None):
+        """Print the polydispersity index (Mw / Mn) of the deconvolved mass spectrum."""
         pdi = ud.polydispersity_index(self.data.massdat)
         print(pdi)
 
     def oxidation_analysis(self, e=None):
+        """Measure zero to three oxidations on the tallest peak.
+
+        Integrates at steps of 16 Da with the integration limits in the settings, or uses the intensity at
+        each mass if there are none. Return five values: the four signals relative to the largest, then the
+        average number of oxidations.
+        """
         data = self.data.massdat
         bounds = self.config.resolved_integration_bounds()
 
@@ -341,6 +374,7 @@ class UniDecEngine:
         return np.append(areas, totox)
 
     def load_ofile(self, file=None):
+        """Load the oligomer list from ``file``, or from ``config.ofile`` by default."""
         if file is None:
             file = self.config.ofile
 
@@ -350,11 +384,22 @@ class UniDecEngine:
             print("Ofile Not Found: ", file)
 
     def make_oligomers(self, isolated=False, oligomerlist=None, minsites=None, maxsites=None):
+        """Calculate the candidate masses from the oligomer list.
+
+        With ``isolated=True``, oligomers are not combined with each other. ``minsites`` and ``maxsites``
+        limit the total number of units beyond the minimum counts in the list.
+        """
         if oligomerlist is None:
             oligomerlist = self.config.oligomerlist
         self.olg.make_oligomers(isolated=isolated, oligomerlist=oligomerlist, minsites=minsites, maxsites=maxsites)
 
     def match(self, tolerance=100, isolated=False, glyco=False, minsites=None, maxsites=None):
+        """Match the peaks to the candidate masses within ``tolerance`` in Da.
+
+        Calculates the candidates first if there are none. The other options are passed to
+        ``make_oligomers``, except ``glyco``, which pairs glycoforms. Sets the matches on the peaks,
+        ``matchlist``, and ``matchindexes``.
+        """
         if ud.isempty(self.olg.oligomasslist):
             self.make_oligomers(minsites=minsites, maxsites=maxsites, isolated=isolated)
         if glyco:
@@ -364,9 +409,23 @@ class UniDecEngine:
                                                      self.config.oligomerlist, tolerance=tolerance, return_numbers=True)
 
     def get_alts(self, tolerance=100):
+        """Find every candidate within ``tolerance`` (Da) of each peak, not only the closest.
+
+        Sets ``altmasses``, ``altindexes``, and ``matchcounts``. Run ``match`` or ``make_oligomers`` first.
+        """
         self.altmasses, self.altindexes, self.matchcounts = self.olg.get_alts(self.pks, tolerance)
 
     def get_summed_match_intensities(self, index, alts=True, normmode=0, probarray=None, get_2d=False):
+        """Sum the peak heights for each count of one oligomer.
+
+        ``index`` is the row of the oligomer list. With ``alts=True``, each peak height is divided among all
+        its possible matches, either equally or by ``probarray``, an N x 2 array of count and probability. Run
+        ``get_alts`` first. With ``alts=False``, only the best matches from ``match`` are used.
+
+        ``normmode`` 1 normalizes to the sum and 2 to the maximum. Return an N x 2 array of count and
+        intensity. With ``get_2d=True``, also return an array with shape (counts, peaks) scaled to a maximum
+        of 1.
+        """
         # To translate the index into oligomer number
         basenumber = int(self.config.oligomerlist[index, 2])
 
@@ -459,6 +518,7 @@ class UniDecEngine:
             return np.transpose([sunique + basenumber, sint])
 
     def load_peaks(self, pfile):
+        """Replace the peaks with those in a comma-separated file of mass and height."""
         pdata = np.loadtxt(pfile, delimiter=",", usecols=(0, 1))
         self.pks = peakstructure.Peaks()
         self.pks.add_peaks(pdata)
@@ -662,7 +722,7 @@ class UniDecEngine:
         :param del_columns: List of columns to delete from the report. Default is None.
         :param findex: Number added to the end of the file name. Default is None, which adds nothing.
         :param allpng: Whether to save all plots as PNG. If False, 1D plots are saved as SVG.
-        :return: None
+        :return: path of the report file
         """
         if outfile is None:
             outfile = self.config.reportfile

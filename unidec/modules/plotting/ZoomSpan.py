@@ -1,3 +1,5 @@
+"""Plot tool for zooming to a horizontal range."""
+
 from matplotlib.transforms import blended_transform_factory
 from matplotlib.patches import Rectangle
 

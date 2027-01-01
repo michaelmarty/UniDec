@@ -1,3 +1,5 @@
+"""Conversion of chromatography files into spectra in HDF5 or text files."""
+
 __author__ = 'Michael.Marty'
 
 import numpy as np

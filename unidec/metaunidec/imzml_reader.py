@@ -1,3 +1,5 @@
+"""Conversion between imzML imaging files and MetaUniDec HDF5 projects."""
+
 import numpy as np
 import os
 from pyimzml.ImzMLParser import ImzMLParser

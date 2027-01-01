@@ -1,3 +1,5 @@
+"""2D plot that overlays several data sets in different colors."""
+
 import math
 
 import numpy as np

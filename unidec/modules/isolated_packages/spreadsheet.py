@@ -1,3 +1,5 @@
+"""Spreadsheet grid used for batch tables."""
+
 import wx.grid as gridlib
 import wx
 import unidec.modules.miscwindows as misc

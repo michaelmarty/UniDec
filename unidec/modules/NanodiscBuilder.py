@@ -1,3 +1,5 @@
+"""Simulation of Nanodisc mass spectra."""
+
 import numpy as np
 import matplotlib.pyplot as plt
 import unidec.modules.MassSpecBuilder as msb

@@ -1,3 +1,5 @@
+"""File and x-value lists for the UltraMeta Data Collector."""
+
 import wx
 import numpy as np
 import matplotlib as mpl

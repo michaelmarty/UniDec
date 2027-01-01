@@ -1,3 +1,5 @@
+"""Folder tree for the MetaUniDec import wizard."""
+
 import wx
 
 from unidec.modules.gui_elements.import_wizard import TreeCtrlPanel as TreeCtrlPanelBase

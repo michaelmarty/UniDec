@@ -1,3 +1,5 @@
+"""UniDec settings, file names, and configuration file reading and writing."""
+
 import os
 import ntpath
 import platform

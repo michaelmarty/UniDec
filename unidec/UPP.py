@@ -1,3 +1,5 @@
+"""UniDec Processing Pipeline (UPP) application for running batches from a table."""
+
 import os
 import webbrowser
 

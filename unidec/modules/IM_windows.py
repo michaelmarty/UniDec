@@ -1,3 +1,5 @@
+"""Ion mobility windows for setting calibration parameters and extracting data."""
+
 import os
 import wx
 # noinspection PyUnresolvedReferences

@@ -1,3 +1,5 @@
+"""Main UniDec application for conventional and ion mobility mass spectra."""
+
 import time
 import os
 import _thread

@@ -1,3 +1,5 @@
+"""Main window layout for UniChromCD."""
+
 from unidec.modules.gui_elements import CDWindow, ChromCDMenu, ChromCD_controls
 
 

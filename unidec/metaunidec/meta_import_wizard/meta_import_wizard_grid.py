@@ -1,3 +1,5 @@
+"""Table of files for the MetaUniDec import wizard."""
+
 from unidec.metaunidec.meta_import_wizard import MetaTagTypes as tt
 from unidec.modules.gui_elements.import_wizard import WizardGrid as WizardGridBase
 

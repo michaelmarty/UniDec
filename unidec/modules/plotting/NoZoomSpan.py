@@ -1,3 +1,5 @@
+"""Plot tool for selecting a horizontal range without zooming."""
+
 from unidec.modules.plotting.ZoomSpan import _SpanSelector
 
 

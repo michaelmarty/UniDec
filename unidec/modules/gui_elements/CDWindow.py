@@ -1,3 +1,5 @@
+"""Main window layout for UniDecCD."""
+
 import wx
 import wx.lib.scrolledpanel as scrolled
 

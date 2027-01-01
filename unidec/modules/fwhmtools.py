@@ -1,3 +1,5 @@
+"""Peak width measurement and isolated-peak removal for high-resolution spectra."""
+
 import numpy as np
 from numba import njit
 import unidec.tools as ud

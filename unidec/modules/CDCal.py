@@ -1,3 +1,5 @@
+"""Charge calibration window for CD-MS."""
+
 import wx
 from unidec.modules.plotting import PlottingWindow
 from unidec.modules.CDEng import UniDecCD

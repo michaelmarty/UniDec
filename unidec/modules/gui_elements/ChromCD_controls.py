@@ -1,3 +1,5 @@
+"""Settings panel for the UniChromCD window."""
+
 from unidec.modules.gui_elements import CD_controls
 
 

@@ -1,3 +1,5 @@
+"""Launcher window that opens each UniDec application."""
+
 import warnings
 import os
 import sys

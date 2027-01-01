@@ -1,3 +1,5 @@
+"""Chromatography engine for turning time or scan ranges into a MetaUniDec project."""
+
 import os
 import numpy as np
 import unidec.tools as ud
@@ -10,6 +12,7 @@ chrom_file_exts = [".raw", ".Raw", ".RAW", ".d", ".mzML.gz", ".mzML"]
 
 
 def plot_intensity(data, normalize=False):
+    """Return the intensity column of an N x 2 array, scaled to a maximum of 1 if ``normalize`` is set."""
     intensity = data[:, 1]
     if normalize:
         maximum = np.amax(intensity)
@@ -205,6 +208,11 @@ class ChromEngine(MetaUniDec):
             return load_hdf5
 
     def open_hdf5_file(self, path):
+        """Open a UniChrom HDF5 project together with its raw data.
+
+        The raw data must be in the same folder with a matching name. Return True and the raw data path.
+        Raises FileNotFoundError if no matching raw data can be opened.
+        """
         print("Opening HDF5 File: ", path)
         header = os.path.splitext(path)[0]
         is_dia_project = header.endswith(dia_ptcr.PROJECT_SUFFIX)
@@ -228,6 +236,11 @@ class ChromEngine(MetaUniDec):
 
     def load_mzml(self, path, load_hdf5=True, refresh=False, output_path=None, *args, carry_config=False,
                   dia_ptcr_mode=None, **kwargs):
+        """Open a chromatography file in any supported format and its HDF5 project.
+
+        The project is created if it does not exist. Sets the total ion and base peak chromatograms.
+        Return True if spectra were loaded from an existing project. ``open_chrom`` describes the options.
+        """
         self.path = path
         self.dia_ptcr = None
         name = os.path.splitext(path)[0]
@@ -285,6 +298,7 @@ class ChromEngine(MetaUniDec):
         return hdf5
 
     def add_isolation_groups(self, spectra=None):
+        """Replace the spectra with one per DIA-PTCR isolation group, without saving the project."""
         if spectra is None:
             spectra = list(self.dia_ptcr.spectra())
         self.data.spectra = []
@@ -303,6 +317,11 @@ class ChromEngine(MetaUniDec):
         return self.ticdat, "Total Ion Chromatogram"
 
     def get_data_from_scans(self, scan_range=None):
+        """Average the scans in a range and return an N x 2 spectrum.
+
+        ``scan_range`` is [first, last], including both. Also sets ``mzdata``, and the scan and time limits
+        in ``scans`` and ``attrs``.
+        """
         self.mzdata = self.chromdat.get_avg_scan(scan_range=scan_range)
         self.procdata = None
 
@@ -321,6 +340,11 @@ class ChromEngine(MetaUniDec):
         return self.mzdata
 
     def get_data_from_times(self, minval, maxval):
+        """Average the scans between two times in minutes and return an N x 2 spectrum.
+
+        If no scan falls between the times, the nearest scans are used. For DIA-PTCR data, the limits are
+        isolation m/z values that must select exactly one group; otherwise, return None.
+        """
         if self.dia_ptcr is not None:
             selected = [(mz, entries) for (mz, _), entries in self.dia_ptcr.groups if minval <= mz <= maxval]
             if len(selected) != 1:
@@ -347,10 +371,12 @@ class ChromEngine(MetaUniDec):
         return [scans[0], scans[-1]] if len(scans) else None
 
     def get_minmax_times(self):
+        """Return the first and last x values of the selected chromatogram, in minutes for most data."""
         chromatogram, _ = self.get_selected_chromatogram()
         return np.amin(chromatogram[:, 0]), np.amax(chromatogram[:, 0])
 
     def get_times(self):
+        """Return arrays of the start and end times (min) of the spectra."""
         starts = []
         ends = []
         for s in self.data.spectra:
@@ -359,6 +385,10 @@ class ChromEngine(MetaUniDec):
         return np.array(starts), np.array(ends)
 
     def reset_vars(self, export=True):
+        """Use time and scan as the two variables of the project, or isolation m/z and width for DIA-PTCR.
+
+        With ``export=True``, first rewrites the spectra in the HDF5 file.
+        """
         if self.dia_ptcr is not None:
             self.data.v1name = dia_ptcr.SETPOINT
             self.data.v2name = dia_ptcr.WIDTH
@@ -374,6 +404,12 @@ class ChromEngine(MetaUniDec):
         self.data.import_vars(get_vnames=False)
 
     def get_chrom_peaks(self, window=None):
+        """Find peaks in the selected chromatogram.
+
+        ``window`` is in minutes and defaults to ``config.chrom_peak_width``. Peaks that are too wide, too
+        narrow, or cut off by the ends are dropped. Return a list of peaks and a list of their [start, end]
+        times at half height. Also stored in ``chrompeaks`` and ``chrompeaks_tranges``.
+        """
         # Clean up the selected TIC or BPC data.
         chromatogram, _ = self.get_selected_chromatogram()
         self.chrompeaks = []
@@ -424,9 +460,16 @@ class ChromEngine(MetaUniDec):
         return goodpeaks, tranges
 
     def add_manual_selection(self):
+        """Add the last extracted spectrum to the collection, without saving the project."""
         self.data.add_data(self.mzdata, name=str(self.scans[2]), attrs=self.attrs, export=False)
 
     def add_regular_times(self):
+        """Replace the spectra with one for each time window.
+
+        Uses the time limits and ``config.time_window``, in minutes. Windows without scans are skipped.
+        The old spectra are deleted from the HDF5 file right away. The new ones are not saved until the
+        project is exported, such as with ``reset_vars``. Not available for DIA-PTCR data.
+        """
         if self.dia_ptcr is not None:
             raise ValueError("DIA-PTCR projects are grouped by isolation setpoint.")
         chromatogram, _ = self.get_selected_chromatogram()
@@ -448,6 +491,10 @@ class ChromEngine(MetaUniDec):
             self.data.add_data(data, name=str(t), attrs=self.attrs, export=False)
 
     def add_regular_scans(self):
+        """Replace the spectra with one for each group of ``config.scan_window`` scans.
+
+        Saving works as in ``add_regular_times``. For DIA-PTCR data, makes one spectrum per isolation group.
+        """
         if self.dia_ptcr is not None:
             self.add_isolation_groups()
             return
@@ -471,6 +518,10 @@ class ChromEngine(MetaUniDec):
             self.data.add_data(data, name=str(t), attrs=self.attrs, export=False)
 
     def add_chrom_peaks(self):
+        """Replace the spectra with one for each chromatogram peak inside the time limits.
+
+        Saving works as in ``add_regular_times``.
+        """
         self.get_chrom_peaks()
         times = np.asarray(self.chrompeaks_tranges).reshape(-1, 2)
 
@@ -486,6 +537,11 @@ class ChromEngine(MetaUniDec):
             self.data.add_data(data, name=str(t[0]), attrs=self.attrs, export=False)
 
     def add_sliding_window(self):
+        """Replace the spectra with overlapping time windows.
+
+        A window of ``config.sw_time_window`` minutes starts at every ``config.sw_scan_offset`` points of the
+        chromatogram. Saving works as in ``add_regular_times``.
+        """
         if self.config.sw_scan_offset < 1:
             self.config.sw_scan_offset = 1
         chromatogram, _ = self.get_selected_chromatogram()
@@ -506,6 +562,10 @@ class ChromEngine(MetaUniDec):
         pass
 
     def add_list_times(self, starts, ends):
+        """Replace the spectra with one for each pair of start and end times, in minutes.
+
+        Saving works as in ``add_regular_times``.
+        """
         self.data.clear()
         for i, t in enumerate(starts):
             data = self.get_data_from_times(t, ends[i])

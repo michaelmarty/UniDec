@@ -1,3 +1,5 @@
+"""Windows for fitting peak widths and shapes."""
+
 import wx
 import numpy as np
 from unidec.modules.plotting import PlottingWindow

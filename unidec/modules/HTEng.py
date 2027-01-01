@@ -1,3 +1,5 @@
+"""Engines for Hadamard and Fourier transform multiplexing and chromatography CD-MS."""
+
 import os
 import time
 from copy import deepcopy
@@ -1637,7 +1639,7 @@ class UniChromCDEng(HTEng, UniDecCD):
     def ccs_transform_stacks(self):
         """
         Transform the histogram stacks from drift time to CCS.
-        :return: None
+        :return: N x 2 array of CCS and total signal
         """
         if self.fullmstack_ht is None:
             self.run_all_ht()

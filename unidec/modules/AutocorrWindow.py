@@ -1,3 +1,5 @@
+"""Autocorrelation window for finding repeating mass differences."""
+
 import numpy as np
 import wx.lib.mixins.listctrl as listmix
 import wx

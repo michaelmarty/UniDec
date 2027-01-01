@@ -1,3 +1,5 @@
+"""2D contour plots."""
+
 import numpy as np
 
 import matplotlib.cm as cm

@@ -1,3 +1,5 @@
+"""Containers for the spectra and combined results in a MetaUniDec HDF5 project."""
+
 import numpy as np
 
 from UniDecImporter.ImporterFactory import ImporterFactory
@@ -11,6 +13,12 @@ from unidec.modules.peakstructure import Peaks
 
 
 class MetaDataSet:
+    """The spectra in a MetaUniDec HDF5 project, with their combined grids and peaks.
+
+    ``var1`` and ``var2`` hold one value per spectrum, such as time or collision voltage, and ``v1name``
+    and ``v2name`` name them.
+    """
+
     def __init__(self, engine):
         self.names = []
         self.indexes = []
@@ -38,6 +46,11 @@ class MetaDataSet:
         pass
 
     def import_hdf5(self, file=None, speedy=False):
+        """Load every spectrum from an HDF5 file, or from the current file by default.
+
+        With ``speedy=True``, load only the attributes and not the data. Raises ValueError if the file is
+        not a valid project.
+        """
         if file is None:
             file = self.filename
         hdf = h5py.File(file, 'r')
@@ -89,6 +102,11 @@ class MetaDataSet:
         hdf.close()
 
     def export_hdf5(self, file=None, vars_only=False, delete=False):
+        """Write the spectra and variables to an HDF5 file, or to the current file by default.
+
+        Spectra are renumbered from 0. ``vars_only=True`` skips the data arrays. ``delete=True`` first removes
+        all existing spectra and combined grids from the file. A ``file`` given here becomes the current one.
+        """
         if file is None:
             file = self.filename
         else:
@@ -127,13 +145,16 @@ class MetaDataSet:
         self.len = len(self.spectra)
         hdf.close()
 
-    def export_vars(self, file=None):
-        for s in self.spectra:
-            if s.ignore == 1:
-                return
+    def export_vars(self):
+        """Save only the variables and attributes of every spectrum, including ignored ones, to the current file."""
         self.export_hdf5(vars_only=True)
 
     def import_grids(self):
+        """Load the combined mass and m/z data from the HDF5 file.
+
+        ``massdat`` and ``mzdat`` are N x 2 sums over all spectra. ``massgrid`` and ``mzgrid`` have shape
+        (spectra, points, 2). Return the number of spectra in the grids, or 0 if they do not agree.
+        """
         hdf = h5py.File(self.filename, 'r')
         msdataset = hdf.require_group(self.topname)
         # Mass Space
@@ -169,6 +190,10 @@ class MetaDataSet:
         return num if num == mass_num else 0
 
     def import_peaks(self):
+        """Load the peaks, extracts, and scores from the HDF5 file.
+
+        ``exgrid`` has shape (peaks, spectra).
+        """
         hdf = h5py.File(self.filename, 'r+')
         pdataset = hdf.require_group("/peaks")
         self.peaks = get_dataset(pdataset, "peakdata")
@@ -179,6 +204,7 @@ class MetaDataSet:
         hdf.close()
 
     def export_unichrom_scores(self, scores, uniscore):
+        """Store the UniChrom peak scores and overall UniScore, and save them if a file is open."""
         self.unichrom_scores = np.asarray(scores, dtype=float)
         self.uniscore = float(uniscore)
         if self.filename is None:
@@ -197,6 +223,7 @@ class MetaDataSet:
         hdf.close()
 
     def export_fits(self):
+        """Save the extract fits and their parameters in the HDF5 file."""
         hdf = h5py.File(self.filename, 'r+')
         pdataset = hdf.require_group("/peaks")
         replace_dataset(pdataset, "fit_extracts", self.fitgrid)
@@ -204,6 +231,10 @@ class MetaDataSet:
         hdf.close()
 
     def import_grids_and_peaks(self, refresh=True):
+        """Load the combined grids and peaks, first recalculating them if ``refresh`` is True.
+
+        If the grids do not match the number of spectra, the file is saved and the grids are made again.
+        """
         if len(self.spectra) > 0:
             if refresh:
                 self.eng.make_grids()
@@ -217,6 +248,7 @@ class MetaDataSet:
                 self.import_peaks()
 
     def new_file(self, path):
+        """Start an empty project at ``path``. Any existing file there is deleted."""
         self.__init__(self.eng)
         if os.path.isfile(path):
             os.remove(path)
@@ -227,6 +259,10 @@ class MetaDataSet:
         hdf.close()
 
     def add_file(self, filename=None, dirname=None, path=None):
+        """Average all scans in a data file, add the result as a new spectrum, and save.
+
+        Give either ``path`` or both ``filename`` and ``dirname``.
+        """
         if path is None:
             path = os.path.join(dirname, filename)
         else:
@@ -236,6 +272,12 @@ class MetaDataSet:
         self.add_data(data, name=filename)
 
     def add_data(self, data, name="", attrs=None, export=True):
+        """Add an N x 2 array of m/z and intensity as a new spectrum.
+
+        Names with CID, SID, or TEMP followed by an underscore and a number, such as ``sample_CID_20``, set
+        the first variable. The input is not copied, so do not change it afterward. Saves the project unless
+        ``export`` is False.
+        """
         print("Adding:", name, "to", self.topname)
         snew = Spectrum(self.topname, self.len, self.eng)
         snew.rawdata = data
@@ -282,16 +324,19 @@ class MetaDataSet:
             self.export_hdf5()
 
     def remove_data(self, indexes):
+        """Delete the spectra at the given positions, and save the project."""
         for i in sorted(indexes, reverse=True):
             del self.spectra[i]
         self.export_hdf5(delete=True)
         print("Removed")
 
     def clear(self):
+        """Delete all spectra, including those in the HDF5 file."""
         self.spectra = []
         self.export_hdf5(delete=True)
 
     def get_spectra(self):
+        """Return the spectra that are not ignored."""
         spectra = []
         for i, s in enumerate(self.spectra):
             if s.ignore == 0:
@@ -299,6 +344,7 @@ class MetaDataSet:
         return spectra
 
     def safemax(self, s):
+        """Return the highest processed intensity in a spectrum, or 0 if it has no data."""
         try:
             maxval = np.amax(s.data2[:, 1])
         except:
@@ -306,6 +352,7 @@ class MetaDataSet:
         return maxval
 
     def get_max_data2(self):
+        """Return the highest processed intensity across all spectra, or 0 without data."""
         maxes = [self.safemax(s) for s in self.spectra]
         try:
             maxval = np.amax(maxes)
@@ -314,6 +361,7 @@ class MetaDataSet:
         return maxval
 
     def get_bool(self):
+        """Return a boolean array that is False for ignored spectra."""
         bool_array = []
         for i, s in enumerate(self.spectra):
             if s.ignore == 0:
@@ -323,6 +371,11 @@ class MetaDataSet:
         return np.array(bool_array)
 
     def import_vars(self, get_vnames=True, hdfobj=None):
+        """Update the variables from the spectrum attributes.
+
+        Reads the two variable names from the HDF5 file. With ``get_vnames=False``, writes the current names
+        to the file instead.
+        """
         if hdfobj is None:
             hdf = h5py.File(self.filename, 'r' if get_vnames else 'a')
         else:
@@ -349,6 +402,11 @@ class MetaDataSet:
         self.update_var_array()
 
     def update_var_array(self):
+        """Fill ``var1`` and ``var2`` from the attributes named by ``v1name`` and ``v2name``.
+
+        A missing first variable becomes the position of the spectrum, and a missing second one becomes 0.
+        Each array is numeric if all of its values are.
+        """
         self.var1 = []
         self.var2 = []
         for i in range(0, len(self.spectra)):
@@ -382,13 +440,14 @@ class MetaDataSet:
         # print("Variable 1:", self.var1)
 
     def attrs_to_df(self):
+        """Return a DataFrame of the attributes, with one row per spectrum."""
         df = pd.DataFrame()
         for i, s in enumerate(self.spectra):
             df = pd.concat([df, pd.DataFrame(s.attrs, index=[i])])
         return df
 
-    # Return array of a specific attribute in spectra defined by the function input
     def get_attr(self, attr):
+        """Return an array of one attribute for every spectrum, with None where it is missing."""
         attr_array = []
         for i, s in enumerate(self.spectra):
             try:
@@ -397,8 +456,8 @@ class MetaDataSet:
                 attr_array.append(None)
         return np.array(attr_array)
 
-    # Return array of color values for each spectrum
     def get_colors(self):
+        """Return an array of the plot color of each spectrum."""
         colors = []
         for i, s in enumerate(self.spectra):
             colors.append(s.color)
@@ -406,6 +465,12 @@ class MetaDataSet:
 
 
 class Spectrum:
+    """One spectrum in a MetaUniDec HDF5 project, with its deconvolution results.
+
+    ``rawdata`` and ``data2`` are N x 2 arrays of m/z and intensity before and after processing.
+    ``massdat`` and ``zdata`` are the same for mass (Da) and charge.
+    """
+
     def __init__(self, topname, index, eng):
         # self.fitdat = np.array([])
         # self.baseline = np.array([])
@@ -432,6 +497,11 @@ class Spectrum:
         self.eng = eng
 
     def write_hdf5(self, file=None, vars_only=False, hdfobj=None):
+        """Write this spectrum to its group in the HDF5 file.
+
+        ``vars_only=True`` writes only the attributes. Pass an open file as ``hdfobj`` to write to it and
+        leave it open.
+        """
         if hdfobj is None:
             if file is None:
                 file = self.filename
@@ -459,6 +529,11 @@ class Spectrum:
             hdf.close()
 
     def read_hdf5(self, file=None, speedy=False, hdfobj=None):
+        """Load this spectrum from its group in the HDF5 file.
+
+        ``speedy=True`` loads only the attributes. If ``config.datanorm`` is 1, the processed, mass, and charge
+        data are scaled to a maximum of 1. Pass an open file as ``hdfobj`` to read it and leave it open.
+        """
         if hdfobj is None:
             if file is None:
                 file = self.filename
@@ -511,6 +586,7 @@ class Spectrum:
             hdf.close()
 
     def setup_peaks(self):
+        """Rebuild ``pks`` from the N x 3 ``peaks`` array of mass, height, and score."""
         self.pks = Peaks()
         self.pks.add_peaks(self.peaks, scores_included=True)
         self.pks.default_params()

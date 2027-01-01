@@ -1,3 +1,5 @@
+"""Settings panel for the MetaUniDec and UniChrom windows."""
+
 from operator import index
 from pathlib import Path
 

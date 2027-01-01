@@ -1,3 +1,5 @@
+"""Window for viewing peak scores."""
+
 import numpy as np
 import os
 import wx

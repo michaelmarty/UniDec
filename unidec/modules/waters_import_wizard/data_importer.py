@@ -1,3 +1,5 @@
+"""File conversion and parameter reading for the Waters import wizard."""
+
 import os
 from math import floor
 import sys

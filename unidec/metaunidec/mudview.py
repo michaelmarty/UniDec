@@ -1,3 +1,5 @@
+"""Main window layout for MetaUniDec."""
+
 import os
 
 import wx

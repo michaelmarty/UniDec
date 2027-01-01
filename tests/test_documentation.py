@@ -116,6 +116,24 @@ TIER1 = {
     },
 }
 
+# Expert functions that docs/api/utilities.md tells script authors to call.
+TIER2 = (
+    "unidec.tools.datachop",
+    "unidec.tools.integrate",
+    "unidec.tools.peakdetect",
+    "unidec.tools.simple_mass_defect",
+    "unidec.tools.kendrick_analysis",
+    "unidec.engine.UniDec.dscore",
+    "unidec.engine.UniDec.kendrick_continuous",
+    "unidec.modules.CDEng.UniDecCD.dscore",
+    "unidec.modules.ChromEng.chromatographic_peak_scores",
+    "unidec.modules.fitting.fit_peak",
+    "unidec.modules.MassFitter.MassFitter",
+    "unidec.modules.matchtools.site_match",
+    "unidec.modules.matchtools.sitematch_to_excel",
+    "unidec.modules.isotopetools.fast_calc_averagine_isotope_dist",
+)
+
 HEADLESS_EXAMPLES = {
     "api/configuration.md": ("validate-parameters",),
     "api/data-and-peaks.md": ("inspect-peak-container",),
@@ -169,6 +187,13 @@ class TestSupportedDocumentation(unittest.TestCase):
                 for member in members:
                     with self.subTest(symbol=f"{name}.{member}"):
                         self.check_docstring(pkgutil.resolve_name(f"{name}.{member}"))
+
+    def test_expert_symbols_have_contract_docstrings(self):
+        page = (DOCS / "api" / "utilities.md").read_text(encoding="utf-8")
+        for name in TIER2:
+            with self.subTest(symbol=name):
+                self.assertIn(name.rsplit(".", 1)[1], page)
+                self.check_docstring(pkgutil.resolve_name(name))
 
     def check_docstring(self, obj):
         docstring = inspect.cleandoc(obj.__doc__ or "")

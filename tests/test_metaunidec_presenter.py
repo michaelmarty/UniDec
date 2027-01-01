@@ -400,6 +400,7 @@ class TestMetaUniDecPresenter(unittest.TestCase):
         handlers = self.stub_handlers("on_replot", "import_config")
         dialogs = [Mock(value=value) for value in ("Rt", "Energy", "time", "dose", "Time", "Dose")]
         self.view.ypanel.list.get_list.return_value = [["first", "1.25", "4.5"], ["second", "2.5", "8"]]
+        self.view.ypanel.list.GetItemData.side_effect = [0, 2]
         with patch.object(self.gui.miscwindows, "SingleInputDialog", side_effect=dialogs):
             self.app.rename_var1()
             self.app.rename_var2()
@@ -411,9 +412,10 @@ class TestMetaUniDecPresenter(unittest.TestCase):
             self.view.ypanel.list.populate.assert_called_once_with(self.data)
             self.app.export_vars_dialog()
         self.assertEqual((self.data.v1name, self.data.v2name), ("Time", "Dose"))
-        self.assertEqual(self.data.var1, ["1.25", "2.5", "3"])
-        self.assertEqual(self.data.var2, ["4.5", "8", "6"])
-        self.assertEqual((self.data.spectra[1].var1, self.data.spectra[1].var2), ("2.5", "8"))
+        # The second visible row is the third spectrum, as when the one between them is hidden.
+        self.assertEqual(self.data.var1, ["1.25", "2", "2.5"])
+        self.assertEqual(self.data.var2, ["4.5", "5", "8"])
+        self.assertEqual((self.data.spectra[2].var1, self.data.spectra[2].var2), ("2.5", "8"))
         self.data.export_vars.assert_called_once_with()
 
     def test_mass_matching_writes_only_matches_aligned_to_current_peaks(self):

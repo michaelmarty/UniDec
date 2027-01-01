@@ -1,4 +1,5 @@
-# base class for all plotting windows used in unidec
+"""Base class with the drawing functions shared by all UniDec plots."""
+
 # contains basic setup functionality
 from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator

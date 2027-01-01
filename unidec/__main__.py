@@ -1,3 +1,5 @@
+"""Command-line entry point for ``python -m unidec``."""
+
 import sys
 from unidec.engine import UniDec
 

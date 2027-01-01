@@ -1,3 +1,5 @@
+"""Table of files for the Waters import wizard."""
+
 from unidec.modules.gui_elements.import_wizard import WizardGrid as WizardGridBase
 from unidec.modules.waters_import_wizard import TagTypes as tt
 

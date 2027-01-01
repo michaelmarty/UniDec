@@ -1,3 +1,5 @@
+"""FFT analysis window for the spectra in a MetaUniDec project."""
+
 import os
 import numpy as np
 import wx

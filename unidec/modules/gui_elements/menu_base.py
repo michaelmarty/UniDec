@@ -1,3 +1,5 @@
+"""Shared File menu and preset items for the application menus."""
+
 import os
 
 import numpy as np

@@ -1,3 +1,5 @@
+"""Folder tree for the Waters import wizard."""
+
 import os
 
 import wx

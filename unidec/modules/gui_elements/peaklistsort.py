@@ -1,3 +1,5 @@
+"""Sortable list of picked peaks."""
+
 import wx
 import wx.lib.mixins.listctrl as listmix
 import numpy as np

@@ -1,3 +1,5 @@
+"""Settings panel for the UniDecCD window."""
+
 from operator import index
 
 from math import isfinite

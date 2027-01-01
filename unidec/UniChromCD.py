@@ -1,3 +1,5 @@
+"""UniChromCD application for chromatography with charge detection mass spectrometry."""
+
 from unidec.UniDecCD import UniDecCDApp
 import multiprocessing
 import unidec.modules.HTEng as HTEng

@@ -1,3 +1,5 @@
+"""Panel for changing and saving the appearance of plots."""
+
 import matplotlib as mpl
 import wx
 from unidec.modules.plotting.PlottingWindow import Plot1d

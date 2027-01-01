@@ -1,3 +1,5 @@
+"""Fitting of overlapping peaks in a mass defect distribution."""
+
 import numpy as np
 import unidec.tools as ud
 import scipy.optimize as opt

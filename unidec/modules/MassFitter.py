@@ -1,3 +1,5 @@
+"""Fitting of overlapping peaks in a deconvolved mass spectrum."""
+
 import numpy as np
 import scipy.optimize as opt
 

@@ -1,3 +1,5 @@
+"""2D grid extraction window for masses made of two repeating units."""
+
 import os
 import numpy as np
 import wx

@@ -1,3 +1,5 @@
+"""Simulation of mass spectra from known masses."""
+
 import numpy as np
 from unidec import tools as ud
 from unidec.modules import isotopetools as iso

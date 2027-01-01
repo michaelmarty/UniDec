@@ -1,3 +1,5 @@
+"""Shared base for the main application windows."""
+
 import wx
 import wx.lib.scrolledpanel as scrolled
 import platform, os
@@ -343,7 +345,7 @@ class MainwindowBase(wx.Frame):
         """
         Save all figures as EPS
         :param e: Dummy wx event
-        :return: None
+        :return: lists of the saved figure numbers and file names
         """
         self.SetStatusText("Saving", number=5)
         figureflags, files = self.save_all_figures("eps")
@@ -366,7 +368,7 @@ class MainwindowBase(wx.Frame):
         """
         Saves all figures as PDF
         :param e: Dummy wx event
-        :return: None
+        :return: lists of the saved figure numbers and file names
         """
         self.SetStatusText("Saving", number=5)
         figureflags, files = self.save_all_figures("pdf")
@@ -377,7 +379,7 @@ class MainwindowBase(wx.Frame):
         """
         Open dialog box to set the parameters for figure type, size, and path to save.
         :param e: Dummy wx event
-        :return: None
+        :return: lists of the saved figure numbers and file names
         """
         figsize = self.plots[0].GetSize()
         dpi = wx.ScreenDC().GetPPI()

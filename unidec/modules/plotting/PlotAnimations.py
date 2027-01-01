@@ -1,3 +1,5 @@
+"""Window for animating a series of plots."""
+
 import numpy as np
 from matplotlib.animation import FuncAnimation
 import wx

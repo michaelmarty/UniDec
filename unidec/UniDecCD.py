@@ -1,3 +1,5 @@
+"""UniDecCD application for charge detection mass spectrometry (CD-MS)."""
+
 import time
 import os
 import wx

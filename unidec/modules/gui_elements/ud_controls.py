@@ -1,3 +1,5 @@
+"""Settings panel for the main UniDec window."""
+
 import wx
 import wx.lib.agw.foldpanelbar as fpb
 from unidec.modules.gui_elements.fold_panels import add_section_content, caption_style

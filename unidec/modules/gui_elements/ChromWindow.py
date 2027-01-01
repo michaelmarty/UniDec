@@ -1,3 +1,5 @@
+"""Main window layout for UniChrom."""
+
 from operator import index
 
 import wx

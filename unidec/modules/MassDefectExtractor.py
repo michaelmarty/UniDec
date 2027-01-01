@@ -1,3 +1,5 @@
+"""Window for extracting intensities at chosen mass defects across spectra."""
+
 import os
 import numpy as np
 import wx

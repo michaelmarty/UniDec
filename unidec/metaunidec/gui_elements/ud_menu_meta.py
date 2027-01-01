@@ -1,3 +1,5 @@
+"""Menu bar for the MetaUniDec and UniChrom windows."""
+
 import os
 
 import wx

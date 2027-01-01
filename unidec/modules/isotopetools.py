@@ -1,3 +1,5 @@
+"""Isotope distribution calculations, including averagine models."""
+
 import numpy as np
 import time
 # Legacy isojim implementation used numpy.fft; IsoGen now handles these calculations.

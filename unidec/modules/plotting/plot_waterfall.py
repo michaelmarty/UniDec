@@ -1,3 +1,5 @@
+"""3D waterfall plot and window for a series of spectra."""
+
 from matplotlib.collections import PolyCollection
 from matplotlib import colors as mcolors
 import numpy as np

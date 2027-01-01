@@ -1,3 +1,5 @@
+"""Extraction of Waters MS and ion mobility data to text files."""
+
 import os, sys
 
 try:

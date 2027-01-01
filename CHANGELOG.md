@@ -34,6 +34,8 @@ This release also includes the changes prepared for 9.0.3, which was never relea
 - UniChrom defaults, MetaUniDec CSV import, and opening CSV files with a UTF-8 header from the Launcher now work.
 - On a Mac, dialogs such as peak width, NativeZ, and figure settings no longer ignore what you enter, and the autocorrelation window opens. Sorting the peak list on a Mac or Linux keeps your selection.
 - In Python, `fit_all_masses` now returns the curve described by its fitted peaks. The curve was rescaled to the tallest data point, so it did not match the fitted areas. The fitted masses, widths, and areas are unchanged.
+- In MetaUniDec and UniChrom, hiding spectra no longer moves Variable 1 and 2 values onto the wrong spectra, and changes to the variables are now saved while spectra are hidden.
+- Running a batch table from Python no longer changes the working directory, and the table can be given as a relative path. Relative paths inside the table still start from its folder.
 - UniDec no longer installs pymzML 2.7.2, which could hang while opening some mzML files that have no index. This affected only Python 3.13 and newer.
 
 **Installation**

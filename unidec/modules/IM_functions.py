@@ -1,3 +1,5 @@
+"""Ion mobility data processing and collision cross section calculations."""
+
 import math
 
 import numpy as np

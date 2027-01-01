@@ -1,3 +1,5 @@
+"""Main UniDec engine for processing, deconvolution, peak detection, and export."""
+
 # noinspection PyUnresolvedReferences
 import os
 import time

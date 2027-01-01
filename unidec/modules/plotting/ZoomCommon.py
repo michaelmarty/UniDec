@@ -1,3 +1,5 @@
+"""Shared behavior for the plot zoom tools."""
+
 import numpy as np
 from matplotlib.collections import PathCollection
 from matplotlib.transforms import Bbox, TransformedBbox

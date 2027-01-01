@@ -1,3 +1,5 @@
+"""Settings panel for the IsoDec window."""
+
 from operator import index
 
 import wx

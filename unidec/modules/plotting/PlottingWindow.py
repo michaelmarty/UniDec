@@ -1,4 +1,5 @@
-# base class for all plotting windows used in unidec
+"""Plot panels that embed Matplotlib figures in wxPython windows."""
+
 # contains basic setup functionality
 
 import wx
