@@ -5,6 +5,8 @@ import os
 
 class HelpDlg(wx.Frame):
     def __init__(self, num, *args, **kw):
+        if not args:
+            kw.setdefault("parent", None)
         kw.setdefault("title", "Help")
         super().__init__(*args, **kw)
         pathtofile = os.path.dirname(os.path.abspath(__file__))
