@@ -84,11 +84,8 @@ def correctassignments(manlist, xdat, ydat):
 
 def range_overlap(a_min, a_max, b_min, b_max):
     """
-    Checks whether two specific ranges of [a_min,a_max] and [b_min,b_max] overlap.
-    :param a_min:
-    :param a_max:
-    :param b_min:
-    :param b_max:
+    Check whether the ranges [a_min, a_max] and [b_min, b_max] overlap. Ranges that only touch count as overlapping.
+
     :return: True if overlapping, False if not.
     """
     return not ((a_min > b_max) or (b_min > a_max))
@@ -371,11 +368,6 @@ class _SelectionDialog(ModalDialog):
         self.EndModal(wx.ID_CANCEL)
 
     def on_clear(self, e):
-        """
-        Clear the listctrl.
-        :param e: Unused event
-        :return: None
-        """
         self.masslistbox.list.clear()
 
     def on_add(self, e):

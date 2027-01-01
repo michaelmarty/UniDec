@@ -12,9 +12,11 @@ lipids = {"POPC": 760.076, "POPG": 749.02, "PGPC75": 757.312, "PGPC50": 754.548,
 
 def make_nanodiscs(array):
     """
-    :param array: Array of different nanodiscs of form:
-     N x 6 [belt mass, lipid mass, lipid num, lipid std dev, mass sig, z, zstd dev]
-    :return:
+    Simulate and plot the combined mass spectrum of one or more nanodiscs.
+
+    :param array: N x 7 array with one row for each nanodisc:
+        [belt mass, lipid mass, lipid num, lipid std dev, mass sig, z, z std dev]
+    :return: None
     """
     arrays = []
     for n in array:

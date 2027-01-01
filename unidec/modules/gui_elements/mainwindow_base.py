@@ -17,6 +17,8 @@ class MainwindowBase(wx.Frame):
         :param parent: GUniDec Presenter -> self.pres
         :param title: Window title (string)
         :param config: UniDecConfig object ->self.config
+        :param iconfile: Path to the window icon. Default is None, which uses config.iconfile or logo.ico.
+        :param tabbed: 1 to put the plots in tabs, 0 to show them together. Default is None, which decides from the display width.
         :return: None
         """
         wx.Frame.__init__(self, None, title=title)
@@ -244,7 +246,9 @@ class MainwindowBase(wx.Frame):
     def bind_peakpanel(self, meta=False):
         """
         Bind peakpanel events to presenter functions.
-        :return:
+
+        :param meta: If True, binds the charge state event to on_charge_states_mud instead of on_charge_states
+        :return: None
         """
         self.Bind(self.peakpanel.EVT_DELETE_SELECTION_2, self.pres.on_delete, self.peakpanel)
         if meta:
@@ -285,7 +289,9 @@ class MainwindowBase(wx.Frame):
 
     def clear_all_plots(self, flag=0):
         """
-        Clear All Plots
+        Clear every plot and reset the zoom.
+
+        :param flag: Not used
         :return: None
         """
         for plot in self.plots:
@@ -418,8 +424,11 @@ class MainwindowBase(wx.Frame):
 
     def shrink_figure(self, plot, figsize=None, rect=None):
         """
-        Automatically shrinks the plot to a figure size in inches set in self.figsize.
+        Resize a plot to a set figure size.
+
         :param plot: Plot object to shrink
+        :param figsize: Width and height in inches. Default is self.figsize.
+        :param rect: Position of the axes as fractions [left, bottom, width, height]. Default is self.rect.
         :return: None
         """
         if figsize is None:
@@ -430,13 +439,11 @@ class MainwindowBase(wx.Frame):
             except:
                 rect = [0.11, 0.11, 0.8, 0.8]
                 self.rect = rect
-        print(self.rect)
         r02 = rect[0] + rect[2]
         cbarpad = 0.02
         if plot.flag:
             dpi = wx.ScreenDC().GetPPI()
             figsize2 = (int(figsize[0] * dpi[0]), int(figsize[1] * dpi[1]))
-            print(figsize2, figsize)
             plot.resize = 0
             plot.canvas.SetSize(figsize2)
             plot.canvas.draw()
@@ -448,8 +455,11 @@ class MainwindowBase(wx.Frame):
 
     def shrink_all_figures(self, figsize=None, rect=None):
         """
-        Shrinks all figures to the size specified in self.figsize
-        :return: A list of plot objects that we shrunk
+        Resize all plots to a set figure size.
+
+        :param figsize: Width and height in inches. Default is self.figsize.
+        :param rect: Position of the axes as fractions [left, bottom, width, height]. Default is self.rect.
+        :return: List of the plot objects
         """
         if figsize is None:
             figsize = self.figsize
@@ -478,11 +488,6 @@ class MainwindowBase(wx.Frame):
         self.plotpanel.SetFocus()
 
     def on_about(self, e):
-        """
-        Displays message about program
-        :param e:
-        :return:
-        """
         dlg = wx.MessageDialog(self,
                                "UniDec GUI version " + self.version +
                                "\nPlease contact mtmarty@utexas.edu with any questions, bugs, or features to add.\n"
@@ -494,9 +499,4 @@ class MainwindowBase(wx.Frame):
         dlg.Destroy()
 
     def on_exit(self, e=None):
-        """
-        Exit the Program
-        :param e: Dummy wx event
-        :return: None
-        """
         self.Close(True)

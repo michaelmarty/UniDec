@@ -30,13 +30,13 @@ def native_diagnostic_excerpt(diagnostic):
 
 def exe_call(call, silent=False, cwd=None, return_diagnostics=False):
     """
-    Run the  binary specified in the call.
-    If silent is False (default), the output from exepath will be printed to the standard out.
-    If silent is True, the output is suppressed.
+    Run the binary specified in the call.
 
-    :param call: Call arguments to be passed ot the shell
-    :param silent: Whether to print the output of exepath to the standard out
-    :return: Standard error of exepath execution
+    :param call: Call arguments to be passed to the executable
+    :param silent: If False, prints the standard output of the executable
+    :param cwd: Working directory for the executable
+    :param return_diagnostics: Whether to also return the captured diagnostic text
+    :return: Exit code, or (exit code, diagnostics) if return_diagnostics is True
     """
     result = _run_executable(call, silent, cwd)
     out = result.returncode
@@ -63,7 +63,7 @@ def unidec_call(config, silent=False, conv=False, **kwargs):
     :param config: Config object
     :param silent: Whether to print the output of exepath to the standard out
     :param conv: Whether to call the convolution function only rather than the standard deconvolution
-    :param kwargs:
+    :param kwargs: Not used
     :return: Exit code of the executable. UNIDEC_EXIT_NO_SIGNAL means blank outputs were written.
     """
 

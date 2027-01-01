@@ -25,10 +25,11 @@ class UniChromCDApp(UniDecCDApp):
 
     def init(self, *args, **kwargs):
         """
-        Initialize Engine and View. Load defaults.
-        :param args:
-        :param kwargs:
-        :return:
+        Create the engine and the main window and load the default settings.
+
+        :param args: Not used
+        :param kwargs: "path" opens a file at startup
+        :return: None
         """
         self.eng = HTEng.UniChromCDEng()
 
@@ -776,6 +777,7 @@ class UniChromCDApp(UniDecCDApp):
         """
         Select a time range and create a 2D m/z vs z sum from that time range post-HT.
         :param range: Time range to select. Default None, which should be all times
+        :param raw: If True, uses the data from before demultiplexing
         :return: None
         """
         if raw:

@@ -20,6 +20,7 @@ from unidec.metaunidec.gui_elements.um_list_ctrl import DCDropTarget, ListCtrlPa
 import numpy as np
 import wx
 from wx.lib.scrolledpanel import ScrolledPanel
+from unidec.modules.gui_elements.help_menu import append_help_menu
 
 def read_attr(thing, string, config):
     if string in list(config.attrs.keys()):
@@ -124,6 +125,7 @@ class DataCollector(wx.Frame):
         self.menuBar = wx.MenuBar()
         self.menuBar.Append(self.filemenu, "&File")
         self.menuBar.Append(self.toolsmenu, "Tools")
+        append_help_menu(self, self.menuBar)
         self.SetMenuBar(self.menuBar)
 
         self.panel = wx.Panel(self)
@@ -725,7 +727,9 @@ class DataCollector(wx.Frame):
         self.plot1.repaint()
 
     def on_save_fig(self, e):
-        """Finished"""
+        """
+        Save both plots as Figure1.png and Figure2.png in the selected directory.
+        """
         self.update_get(e)
         name1 = os.path.join(self.directory, "Figure1.png")
         if self.plot1.flag:
@@ -737,7 +741,9 @@ class DataCollector(wx.Frame):
             print(name2)
 
     def on_save_figPDF(self, e):
-        """Finished"""
+        """
+        Save both plots as Figure1.pdf and Figure2.pdf in the selected directory.
+        """
         self.update_get(e)
         name1 = os.path.join(self.directory, "Figure1.pdf")
         if self.plot1.flag:
@@ -749,7 +755,9 @@ class DataCollector(wx.Frame):
             print(name2)
 
     def on_local_path(self, e):
-        """Finished"""
+        """
+        Show the file paths relative to the selected directory.
+        """
         self.update_get(0)
         if self.directory and self.localpath != 1:
             for row in self.yvals:
@@ -758,7 +766,9 @@ class DataCollector(wx.Frame):
         self.localpath = 1
 
     def on_absolute_path(self, e):
-        """Finished"""
+        """
+        Show the file paths as absolute paths.
+        """
         self.update_get(0)
         for i, l in enumerate(self.yvals):
             filename = l[0]
@@ -768,7 +778,9 @@ class DataCollector(wx.Frame):
         self.localpath = 0
 
     def on_ylabel(self, e):
-        """Finished"""
+        """
+        Ask for a new axis label for variable 1 and replot.
+        """
         dlg = miscwindows.SingleInputDialog(self)
         dlg.initialize_interface(title="Set Variable 1 Label", message="Variable 1 axis label:", defaultvalue="")
         dlg.ShowModal()
@@ -781,7 +793,6 @@ class DataCollector(wx.Frame):
         pass
 
     def on_choose_dir(self, e):
-        """Finished"""
         dlg = wx.DirDialog(None, "Choose Top Directory", "", wx.DD_DEFAULT_STYLE | wx.DD_DIR_MUST_EXIST)
         if dlg.ShowModal() == wx.ID_OK:
             self.directory = dlg.GetPath()
@@ -1189,12 +1200,12 @@ class BarGraphWindow(wx.Frame):
 
     def save_all_figures(self, extension, e=0, header=None, **kwargs):
         """
-        Save All of the Figures. Will name as header+extension2+_FigureX.+exetension
+        Save all of the figures. Each is named header + self.plotname + _index.extension.
+
         :param extension: Figure type (pdf, eps, png). Anything accepted by matplotlib
-        :param extension2: Additional text to include in the figure header.
         :param e: Dummy wx Event
-        :param header: Option to add different header. Default of none yields self.outfname as the path header
-        :param kwargs: Any keywards to pass to the matplotlib savefig command such as Transparent or DPI
+        :param header: Text to put before self.plotname. Default is None, which adds nothing.
+        :param kwargs: Any keywords to pass to the matplotlib savefig command such as Transparent or DPI
         :return: figureflags, files (the figures that were successfully saved and the files that they were saved to)
         """
         figureflags = []

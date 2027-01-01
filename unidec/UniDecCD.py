@@ -25,10 +25,7 @@ class UniDecCDApp(UniDecApp):
 
     def __init__(self, *args, **kwargs):
         """
-        Initialize App
-        :param args:
-        :param kwargs:
-        :return: UniDecApp object
+        Initialize the application. All arguments are passed to self.init.
         """
         UniDecPres.__init__(self, *args, **kwargs)
         self.init(*args, **kwargs)
@@ -36,10 +33,11 @@ class UniDecCDApp(UniDecApp):
 
     def init(self, *args, **kwargs):
         """
-        Initialize Engine and View. Load defaults.
-        :param args:
-        :param kwargs:
-        :return:
+        Create the engine and the main window and load the default settings.
+
+        :param args: Not used
+        :param kwargs: "path" opens a file at startup
+        :return: None
         """
         self.eng = CDEng.UniDecCD()
         self.view = CDWindow.CDMainwindow(self, "UCD: UniDec for Charge Detection-Mass Spectrometry", self.eng.config)
@@ -73,6 +71,7 @@ class UniDecCDApp(UniDecApp):
         :param directory: Directory containing file
         :param path: Full path to file
         :param refresh: Refresh the data ranges from the file. Default False.
+        :param skipengine: If True, updates the window from data already loaded in the engine instead of opening the file
         :return: None
         """
         if skipengine:
@@ -90,9 +89,12 @@ class UniDecCDApp(UniDecApp):
 
     def on_open_cdms_file(self, filename, directory, path=None, refresh=False):
         """
-        Opens a file. Run self.eng.open_file.
+        Open a CD-MS file with self.eng.open_file and prepare the data unless in batch mode.
+
         :param filename: File name
         :param directory: Directory containing file
+        :param path: Full path to the file. Default is None. If given, it replaces filename and directory.
+        :param refresh: If True, rereads the source file instead of using cached data
         :return: None
         """
         self.export_config()

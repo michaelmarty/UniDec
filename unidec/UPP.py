@@ -11,6 +11,7 @@ from unidec.GUniDec import UniDecApp
 from unidec.modules.html_writer import array_to_html, gen_style_str
 from unidec.modules.isolated_packages.spreadsheet import SpreadsheetPanel
 from unidec.modules.matchtools import file_to_df
+from unidec.modules.gui_elements.help_menu import add_documentation_item
 
 
 class HelpDlg(wx.Frame):
@@ -230,10 +231,11 @@ class HelpDlg(wx.Frame):
 
 
 class MyFileDropTarget(wx.FileDropTarget):
-    """"""
+    """
+    Load the first file dropped on the UPP window.
+    """
 
     def __init__(self, window):
-        """Constructor"""
         wx.FileDropTarget.__init__(self)
         self.window = window
 
@@ -245,10 +247,11 @@ class MyFileDropTarget(wx.FileDropTarget):
 
 
 class UPPApp(wx.Frame):
-    """"""
+    """
+    Main window of the UniDec Processing Pipeline (UPP).
+    """
 
     def __init__(self, nrows=2, ncolumns=2, title="UniDec Processing Pipeline"):
-        """Constructor"""
         wx.Frame.__init__(self, parent=None, title=title, size=(1800, 600))
         self.use_decon = True
         self.use_converted = False
@@ -289,6 +292,7 @@ class UPPApp(wx.Frame):
         self.Bind(wx.EVT_MENU, self.clear_all, clear_everything_menu_item)
 
         help_menu = wx.Menu()
+        add_documentation_item(self, help_menu)
         # Open File Menu
         help_manu_item = help_menu.Append(wx.ID_ANY, "Help Me!", "Open a help page")
         self.Bind(wx.EVT_MENU, self.on_help_page, help_manu_item)

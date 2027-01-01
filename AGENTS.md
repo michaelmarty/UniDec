@@ -21,7 +21,7 @@ has additional instructions in `unidec/AGENTS.md`.
 ## Documentation
 
 Keep the top-level package README focused on what UniDec does, installation,
-getting started, and release notes. Put detailed workflows and API behavior in
+and getting started. Put release notes in `CHANGELOG.md`. Put detailed workflows and API behavior in
 the relevant guides or reference pages under `docs/`. Put debugging procedures
 in the contributor documentation. Keep development-only feature details in
 development plans until they are ready for public documentation.

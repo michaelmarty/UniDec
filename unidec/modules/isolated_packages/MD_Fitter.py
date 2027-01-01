@@ -5,14 +5,18 @@ import scipy.optimize as opt
 
 def make_mass_list(massdat, arrayin, psfun, posarray, nparam=3, maxshift=None, *args):
     """
-    For parameters in arrayin, make mass peaks to be fit to massdat.
-    Arrayin must be P x 3 array of (mid, fwhm, area).
-    :param massdat: Data to be fit
-    :param arrayin: Parameters defining peaks
+    Simulate the sum of the peaks defined in arrayin, scaled to the maximum of massdat.
+
+    The intensity is cut to 10% if any width or area is negative and again if any peak moves more than maxshift.
+
+    :param massdat: Data to be fit (N x 2)
+    :param arrayin: Peak parameters in groups of nparam, starting with (mid, fwhm, area)
     :param psfun: Peak shape function integer code
-    :param startarray: Starting array (not currently used but can be used to restrict some guesses)
-    :param args: Extra arguments (such as nonorm to prevent normalization)
-    :return:
+    :param posarray: Reference position of each peak
+    :param nparam: Number of parameters for each peak
+    :param maxshift: Largest shift allowed from posarray. Default is None, which sets no limit.
+    :param args: Not used
+    :return: Array of summed peak intensities (length N)
     """
     length = len(massdat)
     output = np.zeros(length)
@@ -44,6 +48,9 @@ def least_squares_minimize(massdat, array, psfun, posarray, nparam=3, maxshift=N
     :param array: Array of parameters for defining peaks that will be fit
     :param psfun: Peak shape function integer code
     :param args: Extra arguments for make_mass_list
+    :param posarray: Reference position of each peak
+    :param nparam: Number of parameters for each peak
+    :param maxshift: Largest shift allowed from posarray. Default is None, which sets no limit.
     :return: Best fit of values in array
     """
 

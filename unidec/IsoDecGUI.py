@@ -45,8 +45,10 @@ class IsoDecPres(UniDecPres):
         """
         Opens a file. Run self.eng.open_file.
         :param filename: File name
-        :param directory: Directory containing file
+        :param directory: Directory containing file. Default is None, which takes it from filename.
         :param skipengine: Boolean, Whether to skip running the engine (used when loading state)
+        :param refresh: Passed to self.eng.open_file. If True, rereads the source file instead of using cached data.
+        :param kwargs: Additional keywords passed to self.eng.open_file
         :return: None
         """
         # tstart =time.perf_counter()
@@ -81,7 +83,7 @@ class IsoDecPres(UniDecPres):
 
         # Plot 1D
         if self.eng.config.batchflag == 0:
-            self.makeplot1(imfit=False)
+            self.makeplot1()
 
         self.import_config()
         self.view.SetStatusText("Ready", number=5)
@@ -120,9 +122,10 @@ class IsoDecPres(UniDecPres):
             if self.eng.config.filename is not None:
                 self.on_open_file(self.eng.config.filename, self.eng.config.dirname)
 
-    def makeplot1(self, e=None, intthresh=False, imfit=True):
+    def makeplot1(self, e=None):
         """
-        Plot data and fit in self.view.plot1 and optionally in plot1fit
+        Plot the processed data as centroids in self.view.plot1.
+
         :param e: unused event
         :return: None
         """
@@ -130,13 +133,10 @@ class IsoDecPres(UniDecPres):
         axes = self.view.plot1.subplot1
         self._spectrum_plot_artists = tuple(len(artists) for artists in
                                             (axes.lines, axes.texts, axes.collections, axes.patches))
-        # self.eng.makeplot1(plot=self.view.plot1, intthresh=intthresh, imfit=imfit)
 
     def makeplot2(self, e=None):
         """
-        Plot mass spectrum in
-        :param e: unused event
-        :return: None
+        Plot the mass spectrum as centroids in self.view.plot2.
         """
         self.view.plot2.centroid_plot(self.eng.data.massdat, xlabel="Mass", ylabel="Intensity", color="k")
 
@@ -179,7 +179,7 @@ class IsoDecPres(UniDecPres):
         self.import_config()
         self.view.clear_all_plots()
         self.view.peakpanel.clear_list()
-        self.makeplot1(imfit=False, intthresh=True)
+        self.makeplot1()
         self.view.SetStatusText("Data Length: " + str(len(self.eng.data.data2)), number=2)
         self.view.SetStatusText("Data Prep Done", number=5)
         pass
@@ -327,7 +327,7 @@ class IsoDecPres(UniDecPres):
             and artist_counts == getattr(self, "_spectrum_plot_artists", None)
         )
         if not clean_spectrum_plot:
-            self.makeplot1(imfit=False)
+            self.makeplot1()
         if pks.peaks:
             self.eng.data.massdat = self.isodeceng.pks_to_mass(self.eng.config.massbins)
             self.translate_pks()
@@ -460,6 +460,10 @@ class IsoDecPres(UniDecPres):
         Triggered by right click "plot charge states" on self.view.peakpanel.
         Plots a line with text listing the charge states of a specific peak.
         :param e: unused event
+        :param mass: Mass of the peak. Default is None, which uses the first mass selected in the peak panel.
+        :param plot: Plot to label. Default is self.view.plot4.
+        :param peakpanel: Panel with the selected peak. Default is self.view.peakpanel.
+        :param data: Processed data, used for the label heights. Default is self.eng.data.data2.
         :return: None
         """
         if plot is None:
@@ -500,10 +504,13 @@ class IsoDecPres(UniDecPres):
 
     def on_label_integral(self, e=None, peakpanel=None, pks=None, plot=None, dataobj=None):
         """
-        Triggered by right click "Label Masses" on self.view.peakpanel.
-        Plots a line with text listing the mass of each specific peak.
-        Updates the peakpanel to show the masses.
+        Label the selected peaks, or all peaks if none are selected, with their heights.
+
         :param e: unused event
+        :param peakpanel: Panel with the selected peaks. Default is self.view.peakpanel.
+        :param pks: Peaks object. Default is self.eng.pks.
+        :param plot: Plot to label. Default is self.view.plot2.
+        :param dataobj: Data object, used for the label positions. Default is self.eng.data.
         :return: None
         """
         if peakpanel is None:

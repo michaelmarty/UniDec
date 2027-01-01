@@ -54,10 +54,6 @@ class CorrListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEdit
             self.SetItemBackgroundColour(i, col=color)
 
     def clear_list(self):
-        """
-        Clears the list.
-        :return: None
-        """
         self.DeleteAllItems()
 
 
@@ -106,6 +102,7 @@ class AutocorrWindow(ModalDialog):
         Initilizes dialog and the layout. Calls run_autocorr.
         :param config: UniDecConfig object
         :param massdat: Array of mass distribution (N x 2)
+        :param window: Stored as self.window. Default is None.
         :return: None
         """
         self.config = config
@@ -167,17 +164,7 @@ class AutocorrWindow(ModalDialog):
         self.listpanel.list.populate(pks2)
 
     def on_close(self, e):
-        """
-        Close dialog.
-        :param e: Unused event
-        :return: None
-        """
         self.EndModal(wx.ID_OK)
 
     def on_close_cancel(self, e):
-        """
-        Cancel the dialog.
-        :param e: Unused event
-        :return: None
-        """
         self.EndModal(wx.ID_CANCEL)

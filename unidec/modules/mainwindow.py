@@ -29,6 +29,8 @@ class Mainwindow(MainwindowBase):
         :param parent: GUniDec Presenter -> self.pres
         :param title: Window title (string)
         :param config: UniDecConfig object ->self.config
+        :param iconfile: Path to the window icon. Default is None, which uses config.iconfile or logo.ico.
+        :param tabbed: 1 to put the plots in tabs, 0 to show them together. Default is None, which decides from the display width.
         :return: None
         """
         config.imflag = self.mode_imflag

@@ -59,6 +59,7 @@ def subtract_complex_2d(igrid, config, y_width=None):
     Creates a baseline using min_array, smooths it using smooth_2d, and subtracts it.
     :param igrid: 2D numpy array
     :param config: UniDecConfig object specifying width parameters in x and y dimensions
+    :param y_width: Width in the y dimension. Default is None, which uses config.subbufdt.
     :return: igrid with background subtraction applied
     """
     if y_width is None:

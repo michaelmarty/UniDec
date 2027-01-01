@@ -134,7 +134,6 @@ class PeakTools1d(ModalDialog):
         """
         Reset the plot to the full range.
         :param e: Unused event
-        :return: 
         """
         self.ctlmzsig.SetValue(str(self.config.mzsig))
         newmin = np.amin(self.data[:, 0])
@@ -203,9 +202,9 @@ class PeakTools2d(ModalDialog):
     def __init__(self, *args, **kwargs):
         """
         Create a dialog for fitting peak shapes in 2D IM-MS data. Fits 1D first in MS then flips to other dimension.
-        :param args:
-        :param kwargs:
-        :return:
+
+        :param args: Passed to ModalDialog
+        :param kwargs: Passed to ModalDialog
         """
         ModalDialog.__init__(self, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER, *args, **kwargs)
         self.SetSize((700, 750))
@@ -238,6 +237,7 @@ class PeakTools2d(ModalDialog):
         :param data3: 2D IM-MS data
         :param data2: 1D MS data
         :param config: UniDecConfig Object
+        :param width_field: Name of the config parameter that receives the width fit in the second dimension
         :return: None
         """
         # Initialize the parameters
@@ -450,8 +450,6 @@ class PeakTools2d(ModalDialog):
     def on_fit(self, e):
         """
         Fits the spectrum and outputs the results.
-        :param e:
-        :return:
         """
         self.on_center(e)
         if self.flipflag == 0:

@@ -217,8 +217,6 @@ class NativeZ(ModalDialog):
     def update(self, e):
         """
         Update self.zoffs from the self.zlistctrl. Update the intensities for each zoffset value.
-        :param e:
-        :return:
         """
         self.zoffs = self.zlistctrl.return_data()
         zfunction = interp1d(self.offset_totals[:, 0], self.offset_totals[:, 1])
@@ -300,7 +298,7 @@ class NativeZ(ModalDialog):
             guess.append([z.offset, z.intensity * 1 / (0.5 * np.sqrt(2 * np.pi))])
         guess = np.array(guess)
         mf = MassFitter.MassFitter(self.offset_totals, guess, 0, "smallguess")
-        fitspec, fitres = mf.perform_fit("nonorm", "smallguess")
+        fitspec, fitres = mf.perform_fit("smallguess")
         print("Output", fitres)
 
         for i in range(0, len(self.zoffs)):
@@ -374,8 +372,8 @@ class NativeZ(ModalDialog):
         :param f: Charge offset
         :param width: Width of the extraction (+/- from charge offset)
         :param eshape: Shape of the extraction
-        0 = Box (+/- is a hard cutoff)
-        1 = Gaussian (+/- is std deviation of Gaussian)
+            0 = Box (+/- is a hard cutoff)
+            1 = Gaussian (+/- is std deviation of Gaussian)
         :return: masked intensity values from self.igrid for a specific charge offset
         """
         return offset_tools.select_offset(self.offset_grid, self.igrid, f, width, gaussian=eshape == 1)
@@ -521,8 +519,6 @@ class NativeZ(ModalDialog):
     def on_close(self, e):
         """
         Close the window and update the parameters
-        :param e:
-        :return:
         """
         self.update(e)
         self.config.zoffs = self.zoffs
@@ -635,7 +631,6 @@ class ColorList(wx.Panel):
         """
         Adds a new line from a Zoffset object.
         :param zoff: Zoffset object.
-        :return:
         """
         index = self.ultimateList.InsertStringItem(sys.maxsize, str(zoff.offset))
         self.ultimateList.SetStringItem(index, 1, str(zoff.intensity))

@@ -6,6 +6,7 @@ from unidec.modules.waters_import_wizard import import_wizard_treectrl
 from unidec.modules.waters_import_wizard import import_wizard_grid, data_importer
 from unidec.modules.gui_elements.import_wizard import ImportWizardFrame
 from unidec.modules.isolated_packages import FileDialogs
+from unidec.modules.gui_elements.help_menu import append_help_menu
 
 
 class ImportWizard(ImportWizardFrame):
@@ -35,6 +36,7 @@ class ImportWizard(ImportWizardFrame):
         self.file_set = wx.Menu()
         self.file_set.Append(wx.ID_CLOSE, 'Close')
         menubar.Append(self.file_set, '&File')
+        append_help_menu(self, menubar)
         self.SetMenuBar(menubar)
 
     def add_actions(self, panel, actions):

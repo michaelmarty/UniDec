@@ -57,7 +57,13 @@ class TestMetaMenu(unittest.TestCase):
 
     def test_chrom_menu_opens_example_and_recent_project_and_toggles_dia(self):
         frame, menu, pres, example = self.make_menu("Chrom", 0)
-        self.assertEqual(menu.menuBar.FindMenu("Help"), self.wx.NOT_FOUND)
+        from unidec.modules.gui_elements.help_menu import DOCUMENTATION_URL
+
+        help_menu = menu.menuBar.GetMenu(menu.menuBar.FindMenu("Help"))
+        [documentation] = help_menu.GetMenuItems()
+        with patch("unidec.modules.gui_elements.help_menu.webbrowser.open") as browser:
+            self.dispatch(frame, documentation)
+        browser.assert_called_once_with(DOCUMENTATION_URL)
         self.assertTrue(menu.dia_ptcr_toggle.IsChecked())
         for flag in (False, True):
             self.dispatch(frame, menu.dia_ptcr_toggle, checked=flag)

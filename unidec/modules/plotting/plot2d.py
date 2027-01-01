@@ -51,6 +51,11 @@ class Plot2dBase(PlotBase):
         :param repaint: If true, will repaint the plot after it is done.
         :param nticks: Number of ticks on the x-axis. If None, will use default.
         :param test_kda: If true, will decide if the x-axis is better displayed in Da or kDa units.
+        :param discrete: 1 to draw a fast image, 0 to draw a contour plot. Default is None, which uses config.discreteplot.
+        :param ticloc: Tick locations for the x-axis
+        :param ticlab: Tick labels for the x-axis
+        :param order: Order of the intensities in dat: "C" if y varies fastest, "F" if x varies fastest and y descends.
+            Default is None, which detects it.
         :return: None
         """
         # Clear Plot
@@ -215,13 +220,14 @@ class Plot2dBase(PlotBase):
 
     def plot_native_z(self, offset, col, xvals, width=0, alpha=1, shape=0, mode="mass"):
         """
-        Plots a showing the native charge offsets.
+        Plots a line showing the native charge offsets.
         :param offset: Offset value
         :param col: Color
-        :param xvals: x-axis (mass)
+        :param xvals: x-axis (mass or m/z)
         :param width: Width of charge distribution.
         :param alpha: Transparency of plot overlay
-        :param shape: Indicates whether the width defines a step function of a Gaussian distribution
+        :param shape: 0 if the width defines a step function, 1 for a Gaussian distribution
+        :param mode: Type of x-axis, "mass" or "mz"
         :return: None
         """
         x1, x2, y1, y2 = self.subplot1.axis()

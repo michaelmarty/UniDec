@@ -50,10 +50,6 @@ class IMListCtrl(EditableListCtrl):
         self.Bind(wx.EVT_LIST_ITEM_RIGHT_CLICK, self.on_right_click, self)
 
     def clear_list(self):
-        """
-        Clear list.
-        :return: None
-        """
         self.DeleteAllItems()
 
     def add_line(self, val=0):
@@ -221,50 +217,50 @@ class IMTools(ModalDialog):
         self.controls = []
         if not self.twave:
             # Linear Mode controls
-            self.ctlvolt = add_numeric_control(self.controls, panel, "volt", size1, tooltip="")
+            self.ctlvolt = add_numeric_control(self.controls, panel, "volt", size1)
             gbox1c.Add(self.ctlvolt, (0, 1), span=(1, 1))
             gbox1c.Add(wx.StaticText(panel, label="Voltage (V): "), (0, 0), flag=wx.ALIGN_CENTER_VERTICAL)
 
-            self.ctlpressure = add_numeric_control(self.controls, panel, "pressure", size1, tooltip="")
+            self.ctlpressure = add_numeric_control(self.controls, panel, "pressure", size1)
             gbox1c.Add(self.ctlpressure, (1, 1), span=(1, 1))
             gbox1c.Add(wx.StaticText(panel, label="Pressure (Torr): "), (1, 0), flag=wx.ALIGN_CENTER_VERTICAL)
 
-            self.ctltemp = add_numeric_control(self.controls, panel, "temp", size1, tooltip="")
+            self.ctltemp = add_numeric_control(self.controls, panel, "temp", size1)
             gbox1c.Add(self.ctltemp, (2, 1), span=(1, 1))
             gbox1c.Add(wx.StaticText(panel, label="Temperature (\u00B0C): "), (2, 0),
                        flag=wx.ALIGN_CENTER_VERTICAL)
 
-            self.ctlgasmass = add_numeric_control(self.controls, panel, "gasmass", size1, tooltip="")
+            self.ctlgasmass = add_numeric_control(self.controls, panel, "gasmass", size1)
             gbox1c.Add(self.ctlgasmass, (3, 1), span=(1, 1))
             gbox1c.Add(wx.StaticText(panel, label="Gas Mass (Da): "), (3, 0), flag=wx.ALIGN_CENTER_VERTICAL)
 
-            self.ctlto = add_numeric_control(self.controls, panel, "tnaught", size1, tooltip="")
+            self.ctlto = add_numeric_control(self.controls, panel, "tnaught", size1)
             gbox1c.Add(self.ctlto, (4, 1), span=(1, 1))
             gbox1c.Add(wx.StaticText(panel, label="Dead Time (t\u2080 in ms): "), (4, 0),
                        flag=wx.ALIGN_CENTER_VERTICAL)
 
-            self.ctldriftlength = add_numeric_control(self.controls, panel, "driftlength", size1, tooltip="")
+            self.ctldriftlength = add_numeric_control(self.controls, panel, "driftlength", size1)
             gbox1c.Add(self.ctldriftlength, (5, 1), span=(1, 1))
             gbox1c.Add(wx.StaticText(panel, label="Drift Cell Length (m)"), (5, 0),
                        flag=wx.ALIGN_CENTER_VERTICAL)
 
         else:
             # T-Wave Controls
-            self.ctltcal1 = add_numeric_control(self.controls, panel, "tcal1", size1, tooltip="")
+            self.ctltcal1 = add_numeric_control(self.controls, panel, "tcal1", size1)
             gbox1c.Add(self.ctltcal1, (0, 1), span=(1, 1))
             gbox1c.Add(wx.StaticText(panel, label="Calibration Parameter 1: "), (0, 0),
                        flag=wx.ALIGN_CENTER_VERTICAL)
 
-            self.ctltcal2 = add_numeric_control(self.controls, panel, "tcal2", size1, tooltip="")
+            self.ctltcal2 = add_numeric_control(self.controls, panel, "tcal2", size1)
             gbox1c.Add(self.ctltcal2, (1, 1), span=(1, 1))
             gbox1c.Add(wx.StaticText(panel, label="Calibration Parameter 2: "), (1, 0),
                        flag=wx.ALIGN_CENTER_VERTICAL)
 
-            self.ctledc = add_numeric_control(self.controls, panel, "edc", size1, tooltip="")
+            self.ctledc = add_numeric_control(self.controls, panel, "edc", size1)
             gbox1c.Add(self.ctledc, (2, 1), span=(1, 1))
             gbox1c.Add(wx.StaticText(panel, label="EDC Parameter: "), (2, 0), flag=wx.ALIGN_CENTER_VERTICAL)
 
-            self.ctlgasmass = add_numeric_control(self.controls, panel, "gasmass", size1, tooltip="")
+            self.ctlgasmass = add_numeric_control(self.controls, panel, "gasmass", size1)
             gbox1c.Add(self.ctlgasmass, (3, 1), span=(1, 1))
             gbox1c.Add(wx.StaticText(panel, label="Gas Mass (Da): "), (3, 0), flag=wx.ALIGN_CENTER_VERTICAL)
 

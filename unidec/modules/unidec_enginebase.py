@@ -205,8 +205,9 @@ class UniDecEngine:
 
     def check_badness(self):
         """
-        Check for problematic variables, such as upper bounds less than lower bounds and raise warning if found.
-        :return:
+        Check for problematic variables, such as upper bounds less than lower bounds, and print a warning if found.
+
+        :return: Badness value from self.config.check_badness
         """
         badness, warning = self.config.check_badness()
         if warning != "":
@@ -288,10 +289,10 @@ class UniDecEngine:
 
     def integrate(self, limits, data=None):
         """
-        Trapezoid ntegrate data between limits[0] and limits[1]
+        Integrate data with the trapezoid rule between limits[0] and limits[1]
         :param limits: [min,max] list of lower and upper bounds on integration
         :param data: N x 2 array of data (mass, intensity)
-        If data is None (default), self.data.massdat is used.
+            If data is None (default), self.data.massdat is used.
         :return: None
         """
         if data is None:
@@ -468,8 +469,8 @@ class UniDecEngine:
         :param plot: plot object to use. If none, will create one
         :param pks: peak structure to use. If none, will use self.pks
         :param show: What parameter to plot
-        "height" will plot p.height for p in self.eng.pks.peaks
-        "integral" will plot p.integral
+            "height" will plot p.height for p in self.eng.pks.peaks
+            "integral" will plot p.integral
         :param config: config object to use. If none, will use self.config
         :return: plot object
         """
@@ -563,6 +564,7 @@ class UniDecEngine:
         :param data: 2D data with mass in the first column and intensity in the second. Default is self.data.massdat
         :param pks: Peaks object. Default is self.pks
         :param config: Config objet. Default is self.config
+        :param silent: If True, does not print the plotting time
         :return plot: The Plot object
         """
         if plot is None:
@@ -600,6 +602,7 @@ class UniDecEngine:
         :param data: 2D data with m/z in the first column and intensity in the second. Default is self.data.data2
         :param pks: Peaks object. Default is self.pks
         :param config: Config objet. Default is self.config
+        :param silent: If True, does not print the plotting time
         :return plot: The Plot object
         """
         if plot is None:
@@ -652,11 +655,13 @@ class UniDecEngine:
         Generate an HTML report of the current UniDec run.
         :param event: Unused Event
         :param outfile: Output file name. Default is None, which will use the default name.
-        :param plots: List of plots to include in the report. Must be 2D with row and column format.
+        :param plots: Plots to include in the report. A 2D list gives the rows and columns. A 1D list is split into rows of two.
         :param interactive: Retained for compatibility; interactive plots are disabled.
         :param open_in_browser: If True, will open the report in the default browser. Default is True.
         :param results_string: String to include in the report. Default is None.
         :param del_columns: List of columns to delete from the report. Default is None.
+        :param findex: Number added to the end of the file name. Default is None, which adds nothing.
+        :param allpng: Whether to save all plots as PNG. If False, 1D plots are saved as SVG.
         :return: None
         """
         if outfile is None:

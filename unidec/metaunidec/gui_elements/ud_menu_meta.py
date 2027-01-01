@@ -4,6 +4,7 @@ import wx
 
 import unidec.modules.isolated_packages.preset_manager as pm
 from unidec.modules.gui_elements.menu_base import _BuiltInPresets, _FileMenu
+from unidec.modules.gui_elements.help_menu import add_documentation_item
 
 
 class meta_menu(_BuiltInPresets, _FileMenu):
@@ -353,8 +354,10 @@ class meta_menu(_BuiltInPresets, _FileMenu):
             self.menuautorefreshstop = self.experimentalmenu.Append(wx.ID_ANY, "Stop Auto Refresh")
             self.parent.Bind(wx.EVT_MENU, self.pres.auto_refresh_stop, self.menuautorefreshstop)
 
+        # Help Menu
+        add_documentation_item(self.parent, self.helpmenu)
         if self.type == "Meta":
-            # Help Menu
+            self.helpmenu.AppendSeparator()
             self.getstarted = self.helpmenu.Append(wx.ID_ANY, "Getting Started")
             self.listconts = self.helpmenu.Append(wx.ID_ANY, "The Spectra Table")
             self.plotwindow = self.helpmenu.Append(wx.ID_ANY, "Plot Window")
@@ -409,8 +412,7 @@ class meta_menu(_BuiltInPresets, _FileMenu):
         self.menuBar.Append(self.analysismenu, "Analysis")
         self.menuBar.Append(self.advancedmenu, "Advanced")
         self.menuBar.Append(self.experimentalmenu, "Experimental")
-        if self.type == "Meta":
-            self.menuBar.Append(self.helpmenu, "Help")
+        self.menuBar.Append(self.helpmenu, "&Help")
         # self.Append(self.filemenu, "&File")
         # self.Append(self.toolsmenu, "Tools")
         # self.Append(self.analysismenu, "Analysis")

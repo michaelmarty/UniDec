@@ -222,7 +222,8 @@ def string_to_int(s, default=False):
     """
     Try to convert string to integer.
     :param s: String
-    :return: Integer if possible. Otherwise, False
+    :param default: Value to return if the conversion fails
+    :return: Integer if possible. Otherwise, default
     """
     try:
         v = int(s)
@@ -560,7 +561,8 @@ def mergedata2d(x1, y1, x2, y2, z2, method="linear"):
     :param y1: Reference y-value grid (N x M)
     :param x2: Data x-value grid (N2 x M2)
     :param y2: Data y-value grid (N2 x M2)
-    :param z2: Data intensity grdi (N2 x M2)
+    :param z2: Data intensity grid (N2 x M2)
+    :param method: Interpolation method for scipy griddata: "nearest", "linear", or "cubic"
     :return: z2 interpolated onto x1 y1 2D grid (N x M)
     """
     oldx = np.ravel(x2)
@@ -731,12 +733,13 @@ def make_peaks_mztab(mzgrid, pks, adductmass, index=None):
     For each peak in pks, get the charge state distribution.
 
     The intensity at each charge state is determined from mzgrid and stored in a list as peak.mztab.
-    An array of the results is also output for help speeding up make_peaks_mztab_spectrum
+    An array of the results is also output to help speed up make_peaks_mztab_spectrum
 
     :param mzgrid: 2D grid of m/z vs charge (N x Z)
     :param pks: Peaks object (length P)
     :param adductmass: Mass of electrospray adduct.
-    :return: P x Z array
+    :param index: If None, sets peak.mztab. Otherwise, appends the result to the list in peak.mztab.
+    :return: P x Z x 3 array of (m/z, intensity, index of the nearest m/z)
     """
     xvals = np.unique(mzgrid[:, 0])
     xmin = np.amin(xvals)
@@ -770,7 +773,7 @@ def makespecfun(i, k, peaks_masses, adductmass, charges, xvals, ftab, xmax, xmin
     :param ftab: List of interpolation functions
     :param xmax: Maximum x value
     :param xmin: Minimum x value
-    :return:
+    :return: Array of [m/z, intensity, index of the nearest x-value]. The intensity is 0 outside of the x range.
     """
     intx = np.true_divide((peaks_masses[i] + adductmass * charges[k]), charges[k])
     if xmin < intx < xmax:
@@ -788,10 +791,13 @@ def make_peaks_mztab_spectrum(mzgrid, pks, data2, mztab, index=None):
 
     Perform the same things as make_peaks_mztab, but instead of using the deconvolved intensities,
     it takes the intensity directly from the spectrum.
+
     :param mzgrid: m/z grid (N x Z)
     :param pks: Peaks object
     :param data2: Processed data 1D
     :param mztab: Prior mztab from make_peaks_mztab
+    :param index: If None, sets peak.mztab2. Otherwise, uses entry number index of the list in peak.mztab and appends
+        the result to peak.mztab2.
     :return: mztab but with intensities replaced by value at the spectrum.
     """
     zvals = np.unique(mzgrid[:, 1])
@@ -880,11 +886,16 @@ def calc_FWHM(peak, data, factor=0.5):
 
 def peaks_error_FWHM(pks, data, level=0.5):
     """
-    Calculates the error of each peak in pks using FWHM.
-    Looks for the left and right point of the peak that is 1/2 the peaks max intensity, rightmass - leftmass = error
-    :param pks:
+    Calculate the FWHM and centroid of each peak in pks.
+
+    Finds the points on the left and right of each peak where the data drop to the set level. If one side is much wider
+    than the other, it is shortened and the peak is flagged with badFWHM. Sets errorFWHM, intervalFWHM, badFWHM, and
+    centroid on each peak.
+
+    :param pks: Peaks object
     :param data: self.data.massdat
-    :return:
+    :param level: Fraction of the peak height where the width is measured
+    :return: None
     """
     pmax = np.amax([p.height for p in pks.peaks])
     try:
@@ -961,14 +972,17 @@ def peaks_error_FWHM(pks, data, level=0.5):
 
 def peaks_error_mean(pks, data, ztab, massdat, config):
     """
-    Calculates error using the masses at different charge states.
-    For each peak, finds the local max of the peak at each charge state, and does a weighted mean and weighted std. dev.
-    :param pks:
+    Calculate the error of each peak from its masses at different charge states.
+
+    For each peak, finds the local max at each charge state and takes the weighted standard deviation of their masses.
+    Charge states below 1% of the largest are left out. Sets errormean, errormasses, and errorints on each peak.
+
+    :param pks: Peaks object
     :param data: self.data.massgrid
     :param ztab: self.data.ztab
     :param massdat: self.data.massdat
     :param config: self.config
-    :return:
+    :return: None
     """
     # Reshape the data
     length = len(data) / len(ztab)

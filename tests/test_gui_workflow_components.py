@@ -13,6 +13,9 @@ import numpy as np
 
 from tests._test_support import has_gui_display
 
+if find_spec("wx"):
+    import wx.html  # Registers its HTML support, which fails after another test destroys its wx.App
+
 
 @unittest.skipUnless(find_spec("wx") and has_gui_display(), "wxPython requires a graphical display")
 class TestGUIWorkflowComponents(unittest.TestCase):

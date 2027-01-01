@@ -65,8 +65,6 @@ class SingleInputDialog(ModalDialog):
         self.Bind(wx.EVT_CLOSE, self.on_close_cancel)
 
     def on_close_cancel(self, e):
-        """
-        """
         self.EndModal(wx.ID_CANCEL)
 
     def on_close(self, e):
@@ -96,6 +94,14 @@ class DoubleInputDialog(ModalDialog):
 
     def initialize_interface(self, title="", message="", defaultvalue="", message2="", default2=""):
         """
+        Create a dialog with two text boxes.
+
+        :param title: Title for the frame
+        :param message: Label of the first box
+        :param defaultvalue: Starting value of the first box
+        :param message2: Label of the second box
+        :param default2: Starting value of the second box
+        :return: None
         """
         self.SetTitle(title)
         pnl = wx.Panel(self)
@@ -121,12 +127,11 @@ class DoubleInputDialog(ModalDialog):
         self.Bind(wx.EVT_CLOSE, self.on_close_cancel)
 
     def on_close_cancel(self, e):
-        """
-        """
         self.EndModal(wx.ID_CANCEL)
 
     def on_close(self, e):
         """
+        Close the dialog and store the two entries as strings in self.value and self.value2.
         """
         self.value = self.inputbox.GetValue()
         self.value2 = self.inputbox2.GetValue()
@@ -152,6 +157,12 @@ class MultiInputDialog(ModalDialog):
 
     def initialize_interface(self, messages, title="", defaultvalues=None):
         """
+        Create a dialog with one text box for each message.
+
+        :param messages: List of labels for the boxes
+        :param title: Title for the frame
+        :param defaultvalues: List of starting values. Default is None, which leaves the boxes blank.
+        :return: None
         """
         self.SetTitle(title)
         pnl = wx.Panel(self)
@@ -185,12 +196,11 @@ class MultiInputDialog(ModalDialog):
         self.Bind(wx.EVT_CLOSE, self.on_close_cancel)
 
     def on_close_cancel(self, e):
-        """
-        """
         self.EndModal(wx.ID_CANCEL)
 
     def on_close(self, e):
         """
+        Close the dialog and store the entries as a list of strings in self.values.
         """
         self.values = []
         for inputbox in self.inputboxes:
@@ -338,7 +348,6 @@ class SaveFigureDialog(ModalDialog):
         """
         Initialize the GUI.
         :param config: UniDecConfig
-        :return: 
         """
         self.config = config
         self.directory, self.header = os.path.split(self.config.outfname)

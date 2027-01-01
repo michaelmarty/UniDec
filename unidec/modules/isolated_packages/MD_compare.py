@@ -7,6 +7,13 @@ from unidec.modules.plotting import PlottingWindow, ColorPlot
 class MassDefectCompareWindow(wx.Frame):
     def __init__(self, parent, datalist=None, filelist=None, config=None, ):
         """
+        Open a window that compares the mass defects of two data sets.
+
+        :param parent: Parent window
+        :param datalist: Data sets to compare. Default is None, which loads them from filelist.
+        :param filelist: Paths of the two files to load. Default is None, which uses config.defectcomparefiles.
+        :param config: UniDecConfig object. Default is None, which creates a new one.
+        :return: None
         """
         wx.Frame.__init__(self, parent, title="Mass Defect Comparison")  # ,size=(-1,-1))
         file1 = None

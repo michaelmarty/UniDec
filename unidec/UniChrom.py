@@ -15,12 +15,6 @@ class ChromApp(MetaUniDecBase):
     dev_startup_name = "UniChrom"
 
     def __init__(self, *args, **kwargs):
-        """
-        Initialize ChromApp
-        :param args:
-        :param kwargs:
-        :return: ChromeApp object
-        """
         MetaUniDecBase.__init__(self, *args, **kwargs)
         self.init(*args, **kwargs)
 

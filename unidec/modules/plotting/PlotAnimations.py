@@ -13,14 +13,16 @@ __author__ = 'Michael.Marty'
 class AnimationWindow(wx.Frame):
     def __init__(self, parent, data_list, config=None, yvals=None, mode="1D", pks=None, pksmode="mz", *args, **kwargs):
         """
-        A simple window for animating mulitple 1D or 2D plots in a sequence.
+        A simple window for animating multiple 1D or 2D plots in a sequence.
         :param parent: Parent window. Passed to wx.Frame.
         :param data_list: List of data to be plotted
         :param config: UniDecConfig object
         :param yvals: Titles for the plots.
-        :param mode: 1 = 1D plots, 2 = 2D plots
-        :param args:
-        :param kwargs: 
+        :param mode: "1D" for 1D plots or "2D" for 2D plots
+        :param pks: Peaks object with peaks to mark on the plots. Default is None, which marks none.
+        :param pksmode: Type of x-axis: "mz", "CCS", or "mass"
+        :param args: Not used
+        :param kwargs: Not used
         :return: None
         """
         wx.Frame.__init__(self, parent, title="Plot Animations", size=(-1, -1))

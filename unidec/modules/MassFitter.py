@@ -8,14 +8,16 @@ __author__ = 'Michael.Marty'
 
 def make_mass_list(massdat, arrayin, psfun, startarray, *args):
     """
-    For parameters in arrayin, make mass peaks to be fit to massdat.
-    Arrayin must be P x 3 array of (mid, fwhm, area).
-    :param massdat: Data to be fit
-    :param arrayin: Parameters defining peaks
+    Simulate the sum of the peaks defined in arrayin on the mass axis of massdat.
+
+    The intensity is cut to 10% if any width or area is negative to steer the fit away from those values.
+
+    :param massdat: Data to be fit (N x 2)
+    :param arrayin: P x 3 array of peak parameters (mid, fwhm, area)
     :param psfun: Peak shape function integer code
     :param startarray: Starting array (not currently used but can be used to restrict some guesses)
-    :param args: Extra arguments (such as nonorm to prevent normalization)
-    :return:
+    :param args: Not used. Accepts the options passed to the fit.
+    :return: Array of summed peak intensities (length N)
     """
     length = len(massdat)
     output = np.zeros(length)
@@ -24,11 +26,6 @@ def make_mass_list(massdat, arrayin, psfun, startarray, *args):
 
     for i in range(0, len(array)):
         output += ud.make_peak_shape(massdat[:, 0], psfun, array[i, 1], array[i, 0], norm_area=True) * array[i, 2]
-    if np.amax(output) != 0 and "nonorm" in args:
-        output = output / np.amax(output) * np.amax(massdat[:, 1])
-        # if "smallguess" in args:
-        #    if np.any(array[:,1])>3:
-        #        output=output*0
     if np.any(array[:, 1:] < 0):
         output *= 0.1
     # if (np.any(array[:,1]>startarray[:,1]*100000) or np.any(np.ravel(array)<0)):

@@ -51,7 +51,7 @@ TIER1 = {
         ),
     },
     "configuration.md": {
-        "unidec.modules.unidecstructure.ParameterSpec": (),
+        "unidec.modules.unidec_parameters.ParameterSpec": (),
         "unidec.modules.unidecstructure.UniDecConfig": (
             "parameter_schema",
             "parameter_values",
@@ -60,7 +60,7 @@ TIER1 = {
         ),
     },
     "data-and-peaks.md": {
-        "unidec.modules.unidecstructure.DataContainer": (),
+        "unidec.modules.unidec_data.DataContainer": (),
         "unidec.modules.peakstructure.Peak": (),
         "unidec.modules.peakstructure.Peaks": (
             "add_peaks",

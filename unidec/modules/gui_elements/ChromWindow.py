@@ -49,7 +49,7 @@ class ChromWindow(mainwindow_base.MainwindowBase):
 
         self.window_controls = []
         self.ctlchromatogram = add_choice_control(
-            self.window_controls, self.panel, "chromatogram_type", "Chromatogram Type", show_tooltip=False,
+            self.window_controls, self.panel, "chromatogram_type", "Chromatogram Type",
             selection_type=index, majorDimension=2, style=wx.RA_SPECIFY_COLS
         )
         self.Bind(wx.EVT_RADIOBOX, self.pres.on_chromatogram_type, self.ctlchromatogram)
@@ -249,10 +249,11 @@ class ChromWindow(mainwindow_base.MainwindowBase):
 
 
 class ChromDropTarget(wx.FileDropTarget):
-    """"""
+    """
+    Import a dropped _conf.dat file, open a single dropped file, or run several dropped files as a batch.
+    """
 
     def __init__(self, window):
-        """Constructor"""
         wx.FileDropTarget.__init__(self)
         self.window = window
 

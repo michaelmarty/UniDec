@@ -124,14 +124,11 @@ def make_peak_shape(xaxis, psfun, fwhm, mid, norm_area=False, speedy=False):
     Make a peak of width fwhm centered at mid for given x axis.
 
     :param xaxis: Array of x axis values
-    :param psfun: Integer
-
-    0=Gaussian
-    1=Lorentzian
-    2=Split Gaussian/Lorentzian
-
+    :param psfun: Peak shape: 0 or 3 = Gaussian, 1 = Lorentzian, 2 = Split Gaussian/Lorentzian
     :param fwhm: Full width at half maximum in the same units as xaxis
     :param mid: Midpoint of peak
+    :param norm_area: Whether to normalize to the area instead of the maximum
+    :param speedy: If True, calculates only the region within 2 x fwhm of mid and sets the rest to 0
     :return: Peak shape centered at the midpoint.
     """
     if speedy:

@@ -358,6 +358,8 @@ class main_controls(wx.Panel):
         self.ctlnegmode = wx.CheckBox(panel2b, label="Negative Mode")
         gbox2b.Add(self.ctlnegmode, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         self.parent.Bind(wx.EVT_CHECKBOX, self.export_gui_to_config, self.ctlnegmode)
+        self.ctlnegmode.SetToolTip(
+            "Use negative ion mode. This makes the adduct mass negative.")
         i += 1
 
         mlsizer = wx.BoxSizer(wx.HORIZONTAL)

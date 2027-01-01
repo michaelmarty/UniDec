@@ -32,6 +32,7 @@ class MassListCtrl(EditableListCtrl):
         :param pos: Passed to wx.ListCtrl
         :param size: Passed to wx.ListCtrl
         :param style: Passed to wx.ListCtrl
+        :param coltitle: Title of the column
         :return: None
         """
         id_value = wx.NewIdRef()
@@ -57,10 +58,6 @@ class MassListCtrl(EditableListCtrl):
             self.SetItemData(index, i)
 
     def clear(self):
-        """
-        Clear the list.
-        :return: None
-        """
         self.DeleteAllItems()
 
     def add_line(self):
@@ -149,17 +146,12 @@ class OligomerListCtrl(EditableListCtrl):
         self.Bind(wx.EVT_LIST_ITEM_RIGHT_CLICK, self.on_right_click_oligolist, self)
 
     def clear(self):
-        """
-        Clear the list.
-        :return: None
-        """
         self.DeleteAllItems()
         self.index = 0
 
     def add_line(self, a=0, b=0, c=0, d=1, e=None):
         """
-        Add a blank line to the list.
-        :return: None
+        Add a line to the end of the list. The default values are a blank oligomer.
         """
         index = self.InsertItem(10000, str(a))
         if e is None:
@@ -290,10 +282,6 @@ class MatchListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEdi
         self.Bind(wx.EVT_LIST_ITEM_RIGHT_CLICK, self.on_right_click, self)
 
     def clear(self):
-        """
-        Clear the list
-        :return: None
-        """
         self.DeleteAllItems()
         self.index = 0
 
@@ -317,6 +305,8 @@ class MatchListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin, listmix.TextEdi
 
     def get_list(self):
         """
+        Read the matches from the list.
+
         :return: List items in a nested list
         """
         count = self.GetItemCount()
@@ -433,10 +423,6 @@ class CommonMasses(wx.ListCtrl,  # listmix.ListCtrlAutoWidthMixin,
         self.parent.on_add_to_ss(e)
 
     def clear(self, e=None):
-        """
-        Clear the list
-        :return: None
-        """
         self.DeleteAllItems()
         self.index = 0
         self.data = []
@@ -462,6 +448,8 @@ class CommonMasses(wx.ListCtrl,  # listmix.ListCtrlAutoWidthMixin,
 
     def get_list(self):
         """
+        Read the common masses from the list.
+
         :return: List items in a nested list
         """
         count = self.GetItemCount()
@@ -482,7 +470,11 @@ class CommonMasses(wx.ListCtrl,  # listmix.ListCtrlAutoWidthMixin,
 
     def add_line(self, name=None, mass="0", type="User"):
         """
-        Add a line to the list.
+        Add a line to the end of the list.
+
+        :param name: Name of the species. Default is None, which uses the next letter of the alphabet.
+        :param mass: Mass of the species
+        :param type: Category of the species
         :return: None
         """
         if name is None:
@@ -1178,27 +1170,12 @@ class MassSelection(ModalDialog):
         self.masslistbox.populate(np.unique(masses))
 
     def on_clear_masslist(self, e):
-        """
-        Clears the mass list.
-        :param e: Unused event
-        :return: None
-        """
         self.masslistbox.clear()
 
     def on_clear_oligolist(self, e):
-        """
-        Clears the oligomer list.
-        :param e: Unused Event
-        :return: None
-        """
         self.oligomerlistbox.clear()
 
     def on_clear_sites(self, e):
-        """
-        Clears the site list.
-        :param e: Unused Event
-        :return: None
-        """
         self.ss.ss.clear_all()
 
     def on_add_mass(self, e):

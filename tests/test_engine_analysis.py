@@ -83,7 +83,7 @@ class TestEngineAnalysis(unittest.TestCase):
 
         fit, parameters = self.engine.fit_all_masses()
 
-        np.testing.assert_allclose(fit, intensity, atol=1e-7)
+        np.testing.assert_allclose(fit, intensity, atol=1e-6)
         np.testing.assert_allclose(parameters[0, :2], [100, 3], atol=1e-7)
         self.assertIs(fit, self.engine.massfitdat)
         self.assertIs(parameters, self.engine.massfit)

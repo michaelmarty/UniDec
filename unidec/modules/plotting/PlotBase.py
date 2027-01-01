@@ -38,12 +38,9 @@ class PlotBase(object):
         """
         Initialize plot window parameters.
 
-        Optional keywords:
-        figsize: size of figure in inches
-
-        :param args: Arguments
-        :param kwargs: Keywords
-        :return:
+        :param args: Not used
+        :param kwargs: "figsize" sets the figure size in inches. "axes" sets the axes position as fractions
+            [left, bottom, width, height].
         """
         self.defaultfigsize = (6. * 0.9, 5. * 0.9)
         if "figsize" in kwargs:
@@ -284,7 +281,7 @@ class PlotBase(object):
         :param xmax: Maximum value of hlines
         :param nopaint: Don't paint it
         :param kwargs: Keywords
-        If range=(a,b) is specified, adds a line from a to b and vertical lines at a and b.
+            If range=(a,b) is specified, adds a line from a to b and vertical lines at a and b.
         :return: None
         """
         if ymax is None:
@@ -334,9 +331,8 @@ class PlotBase(object):
 
     def clear_plot(self, *args):
         """
-        Clear the plot and rest some of the parameters.
-        :param args: Arguments
-        :return:
+        Clear the plot and reset some of the parameters.
+        :param args: Include "nopaint" to skip the repaint
         """
         self.figure.clear()
         self.flag = False
@@ -383,9 +379,8 @@ class PlotBase(object):
 
     def set_color(self, rgbtuple=None):
         """
-        Sets background color
-        :param rgbtuple: background color
-        :return:
+        Sets the background color of the figure
+        :param rgbtuple: Color as [R, G, B] from 0 to 255. Default is white.
         """
         # Set figure and canvas colours to be the same
         if not rgbtuple:

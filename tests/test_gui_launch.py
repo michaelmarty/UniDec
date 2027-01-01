@@ -466,6 +466,14 @@ else:
         app = app_type(ignore_args=True)
 try:
     assert app.view is not None
+    menu_bar = app.view.GetMenuBar()
+    help_menu = menu_bar.GetMenu(menu_bar.FindMenu("Help"))
+    assert help_menu.FindItem("Documentation") != wx.NOT_FOUND, "Missing Documentation menu item"
+    windows = [app.view]
+    for window in windows:
+        windows.extend(window.GetChildren())
+        if hasattr(window, "spec"):
+            assert window.GetToolTipText(), f"No tooltip for {{window.spec.attribute}}"
     if {has_lazy_workflows!r}:
         from tests.test_parameter_panels import check_lazy_workflows
         check_lazy_workflows(app)

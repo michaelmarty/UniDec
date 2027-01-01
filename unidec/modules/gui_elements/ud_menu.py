@@ -5,6 +5,7 @@ import wx
 
 import unidec.modules.isolated_packages.preset_manager as pm
 from unidec.modules.gui_elements.menu_base import _BuiltInPresets, _SpectrumFileMenu
+from unidec.modules.gui_elements.help_menu import append_help_menu
 
 #from UniDecImporter.ImportTests import ImportTests
 
@@ -404,6 +405,7 @@ class main_menu(_BuiltInPresets, _SpectrumFileMenu):
         self.menuBar.Append(self.analysismenu, "Analysis")
         self.menuBar.Append(self.advancedmenu, "Advanced")
         self.menuBar.Append(self.experimentalmenu, "Experimental")
+        append_help_menu(self.parent, self.menuBar)
         self.parent.SetMenuBar(self.menuBar)
         # self.Append(self.filemenu, "&File")
         # self.Append(self.toolsmenu, "Tools")

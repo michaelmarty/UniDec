@@ -11,12 +11,6 @@ from unidec.modules.plotting.PlotBase import PlotBase
 
 class Plot1dBase(PlotBase):
     def __init__(self, *args, **kwargs):
-        """
-        Inherit from PlottingWindow
-        :param args:
-        :param kwargs:
-        :return:
-        """
         PlotBase.__init__(self, *args, **kwargs)
         self.mlist = []
         self.x1, self.x2 = None, None
@@ -115,7 +109,8 @@ class Plot1dBase(PlotBase):
         :param yvals: y values
         :param colval: Color
         :param newlabel: Label
-        :param nopaint: Boolean, whether to repaint or not
+        :param nopaint: If True, does not repaint
+        :param kwargs: Additional keywords passed to the matplotlib plot function
         :return: None
         """
         self.subplot1.plot(np.array(xvals) / self.kdnorm, yvals, color=colval, label=newlabel, **kwargs)
@@ -431,13 +426,12 @@ class Plot1dBase(PlotBase):
     def centroid_plot(self, centroids, color=None, xlabel="m/z", ylabel="", title="", zoom="box", repaint=True):
         """
         Create a centroid line plot.
-        :param xarr: x value array
-        :param yarr: y value array
-        :param color: List of colors for the various dots
+        :param centroids: Array of x values and intensities (N x 2)
+        :param color: Line color
         :param xlabel: Label for x axis
         :param ylabel: Label for y axis
         :param title: Plot title
-        :param zoom: Type of zoom ('box' or 'span)
+        :param zoom: Type of zoom ('box' or 'span')
         :param repaint: Boolean, whether to repaint or not when done.
         :return: None
         """

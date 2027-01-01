@@ -30,20 +30,19 @@ class UniDecApp(UniDecPres):
 
     def __init__(self, *args, **kwargs):
         """
-        Initialize App
-        :param args:
-        :param kwargs:
-        :return: UniDecApp object
+        Initialize the application. All arguments are passed to self.init.
         """
         UniDecPres.__init__(self, *args, **kwargs)
         self.init(*args, **kwargs)
 
     def init(self, *args, **kwargs):
         """
-        Initialize Engine and View. Load defaults.
-        :param args:
-        :param kwargs:
-        :return:
+        Create the engine and the main window and load the default settings.
+
+        :param args: Not used
+        :param kwargs: "path" opens a file at startup. "agent_bridge_file" starts the agent bridge, as does the
+            UNIDEC_GUI_BRIDGE_FILE environment variable.
+        :return: None
         """
         self.eng = unidec.UniDec(ignore_args=True)
         self.view = mainwindow.Mainwindow(self, "UniDec", self.eng.config)
@@ -117,8 +116,10 @@ class UniDecApp(UniDecPres):
         """
         Opens a file. Run self.eng.open_file.
         :param filename: File name
-        :param directory: Directory containing file
+        :param directory: Directory containing file. Default is None, which takes it from filename.
         :param skipengine: Boolean, Whether to skip running the engine (used when loading state)
+        :param refresh: Passed to self.eng.open_file. If True, rereads the source file instead of using cached data.
+        :param kwargs: Additional keywords passed to self.eng.open_file
         :return: None
         """
         # tstart =time.perf_counter()
@@ -217,6 +218,7 @@ class UniDecApp(UniDecPres):
         Loads a saved file state by running self.eng.load_state and then updating self.view.
         Runs several engine components rather than importing.
         :param e: unused space for event
+        :param filenew: Path of the saved .zip file. Default is None, which opens a file dialog.
         :return: None
         """
         if filenew is None:
@@ -263,7 +265,7 @@ class UniDecApp(UniDecPres):
         """
         Opens a file dialog for opening a raw file. Runs self.eng.raw_process and then opens the processed file.
         :param e: unused space for event
-        :return:
+        :param dirname: Path of the raw file. Default is None, which opens the dialog.
         """
         self.export_config(self.eng.config.confname)
         if dirname is None:
@@ -535,6 +537,8 @@ class UniDecApp(UniDecPres):
         """
         Plot data and fit in self.view.plot1 and optionally in plot1fit
         :param e: unused event
+        :param intthresh: Passed to self.eng.makeplot1. Whether to draw the intensity threshold.
+        :param imfit: Passed to self.eng.makeplot1. Whether to plot the fit for ion mobility data.
         :return: None
         """
         self.eng.makeplot1(plot=self.view.plot1, intthresh=intthresh, imfit=imfit)
@@ -544,8 +548,8 @@ class UniDecApp(UniDecPres):
         Plots bar chart of peak heights or areas in self.view.plot6.
         :param e: unused event
         :param show: What parameter to plot
-        "height" will plot p.height for p in self.eng.pks.peaks
-        "integral" will plot p.integral
+            "height" will plot p.height for p in self.eng.pks.peaks
+            "integral" will plot p.integral
         :return: None
         """
         self.eng.makeplot6(plot=self.view.plot6, show=show)
@@ -750,6 +754,8 @@ class UniDecApp(UniDecPres):
         Batch process Waters .Raw files into .txt files.
         Opens a multiple directory dialog and then sends the results to self.eng.raw_process
         :param e: unused event
+        :param dirs: List of .Raw directories. Default is None, which opens the dialog.
+        :param clip: Whether to convert the directory names from the dialog to full C: drive paths
         :return: None
         """
         if not (self.eng.config.system == "Windows"):
@@ -970,8 +976,6 @@ class UniDecApp(UniDecPres):
         Get limits from plot2.
         Get Center of Mass from self.eng.center_of_mass
         Reports these as text on plot2.
-        :param e:
-        :return:
         """
         if not ud.isempty(self.eng.data.massdat):
             limits = self.view.plot2.subplot1.get_xlim()
@@ -1031,21 +1035,16 @@ class UniDecApp(UniDecPres):
 
     def on_batch(self, e=None, flag=0, batchfiles=None):
         """
-        Batch processing!
-        Spawns a directory to select multiple files.
-        Feeds the file names into a loop that:
-        Opens the file (self.on_open_file)
-        Prepares the data (self.on_dataprep_button)
-        Runs UniDec (self.unidec_button)
-        Picks Peaks (self.on_pick_peaks)
-        Exports Peak Parameters (self.on_export_params)
-        Saves State (self.on_save_state)
-        If uses self.eng.config.batchflag to prevent certain things from plotting and all key parameters from changing.
-        If batchflag is 2 (flag=1), all key paramters are kept, but the data ranges are refreshed from the individual files.
-        :param e: event passed to some function (unused)
-        :param flag: flag added to self.eng.config.batchflag
-        :param batchfiles: List of files to run in batch. If None, will open dialog.
-        :return:
+        Process several files with the current settings.
+
+        For each file, this opens the file, prepares the data, runs UniDec, picks peaks, and exports the peak parameters.
+        While it runs, self.eng.config.batchflag is set to 1 + flag to skip plotting and keep the key parameters from
+        changing. With flag=1, the key parameters are kept, but the data ranges are refreshed from each file.
+
+        :param e: unused event
+        :param flag: Number added to self.eng.config.batchflag
+        :param batchfiles: List of files to run. Default is None, which opens a file dialog.
+        :return: None
         """
         if batchfiles is None:
             batchfiles = FileDialogs.open_multiple_files_dialog(

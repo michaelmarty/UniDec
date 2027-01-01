@@ -223,7 +223,8 @@ CONVENTIONAL_PARAMETER_SPECS = (
                   tooltip="Background subtraction parameters.\nMinimum: 0=off 1=on"
                           "\nLine: The first and last n data points will be averaged;"
                           "\n a line between the two averages will be subtracted.\nCurved: Width of smoothed background"),
-    ParameterSpec("subtype", int, "subtype", "subtype", public=False, default=2),
+    ParameterSpec("subtype", int, "subtype", "subtype", public=False, default=2,
+                  tooltip="Background subtraction method. Set its strength in the box beside it; 0 turns it off."),
     ParameterSpec("smooth", float, "smooth", "smooth", public=False, default=0,
                   tooltip="Gaussian smooth sigma in units of data point number."),
     ParameterSpec("normthresh", int, "normthresh", "normthresh", public=False, default=1,
@@ -399,6 +400,7 @@ CDMS_PARAMETER_SPECS = (
                   modes=("cdms", "uccd"), affects="processing",
                   default=0,
                   choice_labels=("Slope: S/N per z", "Slope: Intensity per z"),
+                  tooltip="Units of the calibration slope: signal-to-noise per charge or intensity per charge.",
                   description="CD-MS calibration branch. Use 0 for noise-scaled calibration or 1 for direct calibration with a positive slope."),
 )
 
@@ -407,6 +409,7 @@ CHROMATOGRAM_TYPE_SPEC = ParameterSpec(
     "chromatogram_type", int, "chromatogram_type", "chromatogram_type",
     choices=(0, 1), modes=("unichrom", "uccd"), affects="windowing",
     default=0, default_scope="construction", choice_labels=("TIC", "BPC"),
+    tooltip="Use the total ion chromatogram (TIC) or the base peak chromatogram (BPC).",
     description="Chromatogram selection. Use 0 for TIC or 1 for BPC.",
 )
 
@@ -458,7 +461,8 @@ HT_PARAMETER_SPECS = (
                   default=0, units="scans",
                   description="Scan compression factor. Values at or below one leave scans unchanged."),
     ParameterSpec("chromatogram_norm", int, "chromatogram_norm", "chromatogram_norm",
-                  public=False, default=0, default_scope="construction"),
+                  public=False, default=0, default_scope="construction",
+                  tooltip="Scale each plotted chromatogram to a maximum of 1."),
     ParameterSpec("HTmaxscans", int, "HTmaxscans", modes=("uccd",), affects="processing",
                   default=-1, default_scope="construction", units="scans",
                   description="Maximum acquisition scan count. Negative values infer the count from the data."),
@@ -627,9 +631,11 @@ WORKFLOW_PARAMETER_SPECS = (
     ParameterSpec("calc_unichrom_scores", bool, "calc_unichrom_scores", "calc_unichrom_scores", public=False,
                   default=False, default_scope="construction"),
     ParameterSpec("sw_time_window", float, "sw_time_window", "sw_time_window", public=False,
-                  default=1.0, default_scope="construction"),
+                  default=1.0, default_scope="construction",
+                  tooltip="Width of each sliding window in minutes."),
     ParameterSpec("sw_scan_offset", float, "sw_scan_offset", "sw_scan_offset", public=False,
-                  default=10.0, default_scope="construction"),
+                  default=10.0, default_scope="construction",
+                  tooltip="Number of scans between the starts of neighboring sliding windows."),
     ParameterSpec("meta_fast", int, "meta_fast", "meta_fast", choices=(0, 1), public=False, default=0,
                   default_scope="initialize", choice_labels=("Full", "Fast"),
                   tooltip="Fast omits per-spectrum m/z grids, mass grids, and charge distributions."),

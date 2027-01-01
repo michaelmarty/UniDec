@@ -284,6 +284,7 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
         self.ctltypelist.Set(["None", "Rna", "Peptide"])
         gbox2b.Add(self.ctltypelist, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         self.parent.Bind(wx.EVT_COMBOBOX, self.export_gui_to_config, self.ctltypelist)
+        self.ctltypelist.SetToolTip(wx.ToolTip("Type of molecule used to model the isotope distributions"))
         i+=1
 
 
@@ -435,6 +436,12 @@ class MainControls(wx.Panel):  # scrolled.ScrolledPanel):
         sequence_sizer.Add(settings, 0, wx.BOTTOM, 6)
         self.ctlmultiplemonoisotopics = wx.CheckBox(panel4, label="Match Multiple Monoisotopics")
         self.ctlmultiplemonoisotopics.SetValue(True)
+        self.ctlsequence.SetToolTip(wx.ToolTip(
+            "Sequence to match, in ProForma notation. Header lines starting with > are ignored."))
+        self.ctlfragmentation.SetToolTip(wx.ToolTip("Fragmentation method, which sets the ion types to match"))
+        self.ctlfragmentppm.SetToolTip(wx.ToolTip("Largest mass error allowed for a fragment match, in ppm"))
+        self.ctlmultiplemonoisotopics.SetToolTip(wx.ToolTip(
+            "Match all candidate monoisotopic masses of each peak.\nUncheck to match only its main monoisotopic mass."))
         sequence_sizer.Add(self.ctlmultiplemonoisotopics, 0, wx.BOTTOM, 6)
         self.matchsequencebutton = wx.Button(panel4, label="Match to Sequence")
         self.parent.Bind(wx.EVT_BUTTON, self.pres.on_match_sequence, self.matchsequencebutton)

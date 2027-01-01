@@ -3,6 +3,7 @@ import os
 import wx
 
 from unidec.modules.gui_elements.menu_base import _SpectrumFileMenu
+from unidec.modules.gui_elements.help_menu import append_help_menu
 
 
 class main_menu(_SpectrumFileMenu):
@@ -130,6 +131,7 @@ class main_menu(_SpectrumFileMenu):
         # self.menuBar.Append(self.analysismenu, "Analysis")
         self.menuBar.Append(self.advancedmenu, "Advanced")
         self.menuBar.Append(self.experimentalmenu, "Experimental")
+        append_help_menu(self.parent, self.menuBar)
         self.parent.SetMenuBar(self.menuBar)
 
     def on_example_data(self, e):

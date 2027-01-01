@@ -139,7 +139,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         sizercontrol1.Add(wx.StaticText(panel1, label="m/z Bin Size: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
-        self.subtypectl = add_dropdown_control(self.controls, panel1, "CDcalmode", show_tooltip=False)
+        self.subtypectl = add_dropdown_control(self.controls, panel1, "CDcalmode")
         self.subtypectl.Bind(wx.EVT_MOUSEWHEEL, self.on_mousewheel)
         self.subtypectl.SetSelection(0)
         sizercontrol1.Add(self.subtypectl, (i, 0))
@@ -158,7 +158,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         if self.chrom_mode:
             # Control for scan compression
             self.ctlscancompress = add_numeric_control(
-                self.controls, panel1, "CDScanCompress", size1, tooltip="", parser=float
+                self.controls, panel1, "CDScanCompress", size1, parser=float
             )
             sizercontrol1.Add(self.ctlscancompress, (i, 1), span=(1, 2))
             sizercontrol1.Add(wx.StaticText(panel1, label="Scan Compression: "), (i, 0),
@@ -166,7 +166,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             i += 1
 
             self.ctlchromatogram = add_choice_control(
-                self.controls, panel1, "chromatogram_type", "Chromatogram Type", show_tooltip=False,
+                self.controls, panel1, "chromatogram_type", "Chromatogram Type",
                 selection_type=index, majorDimension=2, style=wx.RA_SPECIFY_COLS
             )
             self.ctlchromatogram.load(self.config)
@@ -196,10 +196,10 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         i = 0
 
         self.ctlscanstart = add_numeric_control(
-            self.controls, panel1b, "CDScanStart", (60, -1), tooltip="", parser=float
+            self.controls, panel1b, "CDScanStart", (60, -1), parser=float
         )
         self.ctlscanend = add_numeric_control(
-            self.controls, panel1b, "CDScanEnd", (60, -1), tooltip="", parser=float
+            self.controls, panel1b, "CDScanEnd", (60, -1), parser=float
         )
         scanrange = wx.BoxSizer(wx.HORIZONTAL)
         scanrange.Add(wx.StaticText(panel1b, label="Scan Range: "), 0, wx.ALIGN_CENTER_VERTICAL)
@@ -210,7 +210,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         i += 1
 
         self.ctlzbins = add_numeric_control(
-            self.controls, panel1b, "CDzbins", size1, tooltip="", parser=float
+            self.controls, panel1b, "CDzbins", size1, parser=float
         )
         gbox1b.Add(self.ctlzbins, (i, 1))
         gbox1b.Add(wx.StaticText(panel1b, label="Charge Bin Size: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
@@ -256,7 +256,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         gbox1b.Add(self.ctlbuff, (i, 1))
         gbox1b.Add(wx.StaticText(panel1b, label=" m/z"), (i, 2), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
-        self.ctlsubbuffdt = add_numeric_control(self.controls, panel1b, "subbufz", size1, tooltip="")
+        self.ctlsubbuffdt = add_numeric_control(self.controls, panel1b, "subbufz", size1)
         gbox1b.Add(self.ctlsubbuffdt, (i, 1))
         gbox1b.Add(wx.StaticText(panel1b, label=" Z"), (i, 2), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
@@ -338,28 +338,28 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             i += 1
 
             # Text Control for Kernel Smoothing
-            self.ctlkernelsmooth = add_numeric_control(self.controls, paneldm, "HTksmooth", size1, tooltip="")
+            self.ctlkernelsmooth = add_numeric_control(self.controls, paneldm, "HTksmooth", size1)
             sizercontrolht1.Add(self.ctlkernelsmooth, (i, 1), span=(1, 1))
             sizercontrolht1.Add(wx.StaticText(paneldm, label="Smoothing: "), (i, 0),
                                 flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
             # Text Control for Analysis Time
-            self.ctlanalysistime = add_numeric_control(self.controls, paneldm, "HTanalysistime", size1, tooltip="")
+            self.ctlanalysistime = add_numeric_control(self.controls, paneldm, "HTanalysistime", size1)
             sizercontrolht1.Add(self.ctlanalysistime, (i, 1), span=(1, 1))
             sizercontrolht1.Add(wx.StaticText(paneldm, label="Analysis Time: "), (i, 0),
                                 flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
             # Text control for max scans
-            self.ctlmaxscans = add_numeric_control(self.controls, paneldm, "HTmaxscans", size1, tooltip="")
+            self.ctlmaxscans = add_numeric_control(self.controls, paneldm, "HTmaxscans", size1)
             sizercontrolht1.Add(self.ctlmaxscans, (i, 1), span=(1, 1))
             sizercontrolht1.Add(wx.StaticText(paneldm, label="Max Scans: "), (i, 0),
                                 flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
             # Text control for timepad
-            self.ctltimepad = add_numeric_control(self.controls, paneldm, "HTtimepad", size1, tooltip="")
+            self.ctltimepad = add_numeric_control(self.controls, paneldm, "HTtimepad", size1)
             sizercontrolht1.Add(self.ctltimepad, (i, 1), span=(1, 1))
             sizercontrolht1.Add(wx.StaticText(paneldm, label="Time Padding: "), (i, 0),
                                 flag=wx.ALIGN_CENTER_VERTICAL)
@@ -388,8 +388,8 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             i += 1
 
             # Time Range for Demultiplexing
-            self.ctltime1 = add_numeric_control(self.controls, paneldmplot, "HToutputlb", size1, tooltip="")
-            self.ctltime2 = add_numeric_control(self.controls, paneldmplot, "HToutputub", size1, tooltip="")
+            self.ctltime1 = add_numeric_control(self.controls, paneldmplot, "HToutputlb", size1)
+            self.ctltime2 = add_numeric_control(self.controls, paneldmplot, "HToutputub", size1)
             trange = wx.BoxSizer(wx.HORIZONTAL)
             trange.Add(wx.StaticText(paneldmplot, label="DM Time Range: "), 0, wx.ALIGN_CENTER_VERTICAL)
             trange.Add(self.ctltime1)
@@ -461,7 +461,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             i += 1
 
             # Text Control for HTtimeshift
-            self.ctlhttimeshift = add_numeric_control(self.controls, panelht, "HTtimeshift", size1, tooltip="")
+            self.ctlhttimeshift = add_numeric_control(self.controls, panelht, "HTtimeshift", size1)
             sizercontrolht1.Add(self.ctlhttimeshift, (i, 1), span=(1, 1))
             sizercontrolht1.Add(wx.StaticText(panelht, label="Time Shift: "), (i, 0),
                                 flag=wx.ALIGN_CENTER_VERTICAL)
@@ -469,7 +469,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
 
             # Text control for cycle index
             self.ctlcycleindex = add_numeric_control(
-                self.controls, panelht, "HTcycleindex", size1, tooltip="", parser=float
+                self.controls, panelht, "HTcycleindex", size1, parser=float
             )
             sizercontrolht1.Add(self.ctlcycleindex, (i, 1), span=(1, 1))
             sizercontrolht1.Add(wx.StaticText(panelht, label="Cycle Length: "), (i, 0),
@@ -478,7 +478,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
 
             # Text control for HTmaskn
             self.ctlhtmaskn = add_numeric_control(
-                self.controls, panelht, "HTmaskn", size1, tooltip="", parser=float
+                self.controls, panelht, "HTmaskn", size1, parser=float
             )
             sizercontrolht1.Add(self.ctlhtmaskn, (i, 1), span=(1, 1))
             sizercontrolht1.Add(wx.StaticText(panelht, label="mHT Iterations: "), (i, 0),
@@ -487,7 +487,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
 
             # Text control for HTwin
             self.ctlhtwin = add_numeric_control(
-                self.controls, panelht, "HTwin", size1, tooltip="", parser=float
+                self.controls, panelht, "HTwin", size1, parser=float
             )
             sizercontrolht1.Add(self.ctlhtwin, (i, 1), span=(1, 1))
             sizercontrolht1.Add(wx.StaticText(panelht, label="mHT Masks/Iter: "), (i, 0),
@@ -506,13 +506,13 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             i = 0
 
             # Text Control for FTstart and FTend
-            self.ctlftstart = add_numeric_control(self.controls, panelft, "FTstart", size1, tooltip="")
+            self.ctlftstart = add_numeric_control(self.controls, panelft, "FTstart", size1)
             sizercontrolht1.Add(self.ctlftstart, (i, 1), span=(1, 1))
             sizercontrolht1.Add(wx.StaticText(panelft, label="FT Start (Hz): "), (i, 0),
                                 flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
-            self.ctlftend = add_numeric_control(self.controls, panelft, "FTend", size1, tooltip="")
+            self.ctlftend = add_numeric_control(self.controls, panelft, "FTend", size1)
             sizercontrolht1.Add(self.ctlftend, (i, 1), span=(1, 1))
             sizercontrolht1.Add(wx.StaticText(panelft, label="FT End (Hz): "), (i, 0),
                                 flag=wx.ALIGN_CENTER_VERTICAL)
@@ -534,7 +534,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             i += 1
 
             # Add text input for post smoothing
-            self.ctlftsmooth = add_numeric_control(self.controls, panelft, "FTsmooth", size1, tooltip="")
+            self.ctlftsmooth = add_numeric_control(self.controls, panelft, "FTsmooth", size1)
             self.ctlftsmooth.load(self.config)
             sizercontrolht1.Add(self.ctlftsmooth, (i, 1), span=(1, 1))
             sizercontrolht1.Add(wx.StaticText(panelft, label="Post Smoothing: "), (i, 0),
@@ -564,40 +564,40 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             gbox1c.Add(self.runeicccs, (i, 0), span=(1, 2), flag=wx.EXPAND)
             i += 1
 
-            self.ctlvolt = add_numeric_control(self.controls, panel1c, "volt", size1, tooltip="")
+            self.ctlvolt = add_numeric_control(self.controls, panel1c, "volt", size1)
             gbox1c.Add(self.ctlvolt, (i, 1), span=(1, 1))
             gbox1c.Add(wx.StaticText(panel1c, label="Voltage (V): "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
-            self.ctlpressure = add_numeric_control(self.controls, panel1c, "pressure", size1, tooltip="")
+            self.ctlpressure = add_numeric_control(self.controls, panel1c, "pressure", size1)
             gbox1c.Add(self.ctlpressure, (i, 1), span=(1, 1))
             gbox1c.Add(wx.StaticText(panel1c, label="Pressure (Torr): "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
-            self.ctltemp = add_numeric_control(self.controls, panel1c, "temp", size1, tooltip="")
+            self.ctltemp = add_numeric_control(self.controls, panel1c, "temp", size1)
             gbox1c.Add(self.ctltemp, (i, 1), span=(1, 1))
             gbox1c.Add(wx.StaticText(panel1c, label="Temperature (\u00B0C): "), (i, 0),
                        flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
-            self.ctlgasmass = add_numeric_control(self.controls, panel1c, "gasmass", size1, tooltip="")
+            self.ctlgasmass = add_numeric_control(self.controls, panel1c, "gasmass", size1)
             gbox1c.Add(self.ctlgasmass, (i, 1), span=(1, 1))
             gbox1c.Add(wx.StaticText(panel1c, label="Gas Mass (Da): "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
-            self.ctlto = add_numeric_control(self.controls, panel1c, "tnaught", size1, tooltip="")
+            self.ctlto = add_numeric_control(self.controls, panel1c, "tnaught", size1)
             gbox1c.Add(self.ctlto, (i, 1), span=(1, 1))
             gbox1c.Add(wx.StaticText(panel1c, label="Dead Time (t\u2080 in ms): "), (i, 0),
                        flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
-            self.ctldriftlength = add_numeric_control(self.controls, panel1c, "driftlength", size1, tooltip="")
+            self.ctldriftlength = add_numeric_control(self.controls, panel1c, "driftlength", size1)
             gbox1c.Add(self.ctldriftlength, (i, 1), span=(1, 1))
             gbox1c.Add(wx.StaticText(panel1c, label="Drift Cell Length (m)"), (i, 0),
                        flag=wx.ALIGN_CENTER_VERTICAL)
             i += 1
 
-            self.ctlccsbins = add_numeric_control(self.controls, panel1c, "ccsbins", size1, tooltip="")
+            self.ctlccsbins = add_numeric_control(self.controls, panel1c, "ccsbins", size1)
             gbox1c.Add(self.ctlccsbins, (i, 1), span=(1, 2))
             gbox1c.Add(wx.StaticText(panel1c, label="Sample CCS Every (\u212B\u00B2): "), (i, 0),
                        flag=wx.ALIGN_CENTER_VERTICAL)
@@ -719,8 +719,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         gbox2b.Add(self.ctlpsfun, (i, 0), span=(1, 2))
         i += 1
 
-        self.ctlpsfun2 = add_choice_control(self.controls, panel2b, "psfunz", "Charge Peak Shape Function",
-                                           show_tooltip=False)
+        self.ctlpsfun2 = add_choice_control(self.controls, panel2b, "psfunz", "Charge Peak Shape Function")
         gbox2b.Add(self.ctlpsfun2, (i, 0), span=(1, 2))
         i += 1
 
@@ -730,7 +729,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         gbox2b.Add(self.ctlnumit, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
 
-        self.ctlcdzsig = add_numeric_control(self.controls, panel2b, "cdzsig", size1, tooltip="")
+        self.ctlcdzsig = add_numeric_control(self.controls, panel2b, "cdzsig", size1)
         gbox2b.Add(wx.StaticText(panel2b, label="Charge Smoothing: "), (i, 0), flag=wx.ALIGN_CENTER_VERTICAL)
         gbox2b.Add(self.ctlcdzsig, (i, 1), flag=wx.ALIGN_CENTER_VERTICAL)
         i += 1
@@ -1116,6 +1115,12 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             wx.ToolTip("Subtract, linearize, smooth, threshold, and write data to file. (Ctrl+D)"))
         self.ctlbselect.SetToolTip(wx.ToolTip(
             "Select whether to suppress deconvolution artifacts"))
+        self.ctlnegmode.SetToolTip(
+            "Use negative ion mode. This makes the adduct mass negative.")
+        self.ctlpselect.SetToolTip(wx.ToolTip(
+            "Select whether to smooth nearby data points to have similar charge assignments"))
+        self.ctlmsmoothcheck.SetToolTip(
+            wx.ToolTip("Select whether to assume a smooth distribution spaced by a known mass difference"))
         # TODO: Set several of these that are gone. Edit the others.
         '''
         self.ctlmasslistflag.SetToolTip(wx.ToolTip(
@@ -1126,11 +1131,6 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             "Use isotopic distributions in deconvolution.\nOutput either monoisotopic or average masses"))
         self.ctlmanualassign.SetToolTip(wx.ToolTip("Use manual assignments. See Tools>Manual Assignment"))
 
-        self.ctlpselect.SetToolTip(wx.ToolTip(
-            "Select whether to smooth nearby data points to have similar charge assignments"))
-        
-        self.ctlmsmoothcheck.SetToolTip(
-            wx.ToolTip("Select whether to assume a smooth distribution spaced by a known mass difference"))
         self.ctlpeakwidthcheck.SetToolTip(
             wx.ToolTip("Select whether to incorporated the automatic peak width in deconvolution"))    
         '''
@@ -1153,6 +1153,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             self.ctlscancompress.SetToolTip(wx.ToolTip(
                 "Average each n scans together. This reduces the number of scans by a factor of n."))
 
+            self.ctllegends.SetToolTip(wx.ToolTip("Show legends on the chromatogram plots."))
             self.ctlkernelsmooth.SetToolTip(wx.ToolTip(
                 "Smooth the data with a Gaussian kernel of this many data points."))
             self.ctlhtseq.SetToolTip(wx.ToolTip(

@@ -39,10 +39,6 @@ class CDListCtrl(EditableListCtrl):
         self.Bind(wx.EVT_LIST_ITEM_RIGHT_CLICK, self.on_right_click, self)
 
     def clear_list(self):
-        """
-        Clear list.
-        :return: None
-        """
         self.DeleteAllItems()
 
     def add_line(self, val="File Name"):
@@ -108,8 +104,9 @@ class CDCalDialog(wx.Frame):
     def __init__(self, parent, *args, **kwargs):
         """
         Initialize the dialog window.
-        :param args: Passed to wx.Dialog
-        :param kwargs: Passed to wx.Dialog
+        :param parent: Parent window
+        :param args: Passed to wx.Frame
+        :param kwargs: Passed to wx.Frame
         :return: None
         """
         # super(IMTools, self).__init__(*args, **kwargs)

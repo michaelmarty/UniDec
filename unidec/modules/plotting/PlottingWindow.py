@@ -66,13 +66,16 @@ class PlottingWindowBase(PlotBase, wx.Panel):
         Initialize plot window parameters.
 
         Optional keywords:
-        figsize: size of figure in inches
-        integrate: 1 routes right clicks to the integration callback.
-        smash: 1 enables peak selection and smash actions. 2 emits only the m/z limits event on right click.
 
-        :param args: Arguments
-        :param kwargs: Keywords
-        :return:
+        - figsize: size of figure in inches
+        - axes: position of the axes as fractions [left, bottom, width, height]
+        - integrate: 1 routes right clicks to the integration callback.
+        - smash: 1 enables peak selection and smash actions. 2 emits only the m/z limits event on right click.
+        - swoop: True enables swoop selection.
+        - parent: parent object, stored as self.parent
+
+        :param args: Passed to wx.Window
+        :param kwargs: Keywords listed above
         """
 
         PlotBase.__init__(self, *args, **kwargs)
@@ -284,10 +287,7 @@ class PlottingWindowBase(PlotBase, wx.Panel):
 
     def size_handler(self, event=None, *args, **kwargs):
         """
-        Resizes the plots
-        :param args:
-        :param kwargs:
-        :return: None
+        Resize the plot to match the window after the current burst of resize events. Small sizes are skipped.
         """
         newsize = self.GetSize()
         if newsize == self.active_size:
@@ -482,12 +482,6 @@ class Plot1d(PlottingWindowBase, Plot1dBase):
     """
 
     def __init__(self, *args, **kwargs):
-        """
-        Inherit from PlottingWindow
-        :param args:
-        :param kwargs:
-        :return:
-        """
         Plot1dBase.__init__(self, *args, **kwargs)
         PlottingWindowBase.__init__(self, *args, **kwargs)
 

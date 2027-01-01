@@ -257,17 +257,17 @@ def get_sitematch_list(gdf, sites=None, probs_cutoff=0,
     The names of the columns specifying each site are specified by the sites parameter.
     :param gdf: A pandas DataFrame with the species as rows and the mass, name, and probabilities for each site as columns
     :param sites: A list of the column names for each of the sites.
-    Probabilites are provided in each column for each species row at that site.
+        Probabilites are provided in each column for each species row at that site.
     :param probs_cutoff: Cutoff to remove probabilities below a certain value. Specified in percent.
     :param masscolumn: The name of the mass
     :param namecolumn: The name of the column in the DF specifying the species. Default is "Glycan".
     :param percent: True/False, specifies whether to assume probabilities are provided in percent and thus to divide by 100.
     :param sort: None to leave lists unsorted, "mass" to sort by mass, "prob" to sort by probabilities
     :return: indexes, masses, probs, names. Lists, all the same length. Each row a possible combination of site mods.
-    Indexes is the index from the possible mods of each site for combination.
-    Masses is the mass of that possible combination.
-    Probs is the probability of that possible combination based on the product of each site.
-    Names is the list of names in each site.
+        Indexes is the index from the possible mods of each site for combination.
+        Masses is the mass of that possible combination.
+        Probs is the probability of that possible combination based on the product of each site.
+        Names is the list of names in each site.
     """
     # Make data frames for each site with only the glycans with non-zero probability
     if sites is None:
@@ -312,11 +312,11 @@ def sitematch_to_target(targetmass, indexes, masses, probs, tolerance=5):
     Function to match a particular target mass to combinations provided
     :param targetmass: Mass to match to
     :param indexes: Indexes from get_sitematch_list
-    :param masses: Masses from get_sitematch_liist
+    :param masses: Masses from get_sitematch_list
     :param probs: Probabilities from get_sitematch_list
     :param tolerance: Tolerance (in mass units) of the match.
     :return: Selected indexes, masses, and probs arrays where all masses in the returned arrays are +/- tolerance away
-    from the targetmass
+        from the targetmass
     """
     b1 = np.abs(masses - targetmass) < tolerance
     return indexes[b1], masses[b1], probs[b1]
@@ -563,6 +563,7 @@ def calc_pairs(row, remove_zeros=True, fmoddf=None, keywords=None):
     :param row: Row from a df with Sequence N in the column heading designating the sequence. Seq N + Seq M will look for a pair.
     :param remove_zeros: Boolean to remove the pairs with masses of 0 from the output. Default is True.
     :param fmoddf: DataFrame of the Fixed Modifications to use for the sequences. If None, will not use any.
+    :param keywords: Column labels to look for in the row. Default is None, which uses known_labels.
     :return: Masses of pairs, labels of potential pairs
     """
     labels = []
@@ -933,13 +934,16 @@ def UPP_check_peaks(row, pks, tol, vmoddf=None, fmoddf=None, favor="Closest", in
 def dar_calc(pks, protein_mass, drug_mass, min_drugs, max_drugs, tolerance, integrate=False):
     """
     Calculate the DAR for a given ADC. This is the weighted average of the number of drugs conjugated to the antibody.
+    Matched peaks are labeled and colored green. All other peaks are colored yellow.
+
     :param pks: The peaklist object
     :param protein_mass: The mass of the protein
     :param drug_mass: The mass of the drug
     :param min_drugs: The minimum number of drugs conjugated
     :param max_drugs: The maximum number of drugs conjugated, inclusive
     :param tolerance: The tolerance for matching the ADC mass to a peak
-    :return: The DAR
+    :param integrate: Whether to weight by the peak integrals instead of the heights
+    :return: The DAR, or -1 if there are no peaks or no matches
     """
     # Get the peaks
     peak_masses = np.array([p.mass for p in pks.peaks])

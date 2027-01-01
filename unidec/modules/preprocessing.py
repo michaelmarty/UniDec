@@ -293,10 +293,9 @@ def nonlinear_axis(start, end, res, bracket=False):
 
 def linear_interpolation(x1, x2, x):
     """
-    :param x1:
-    :param x2:
-    :param x:
-    :return: float(x - x1) / float(x2 - x1)
+    Find the fractional position of x between x1 and x2.
+
+    :return: 0 at x1, 1 at x2, and linear in between
     """
     return float(x - x1) / float(x2 - x1)
 
@@ -313,7 +312,7 @@ def lintegrate(datatop, intx, fastmode=False):
     :param intx: New x-axis for data
     :param fastmode: If True, uses a faster but less accurate method of integration that just picks the nearest point.
     :return: Integration of intensity from original data onto the new x-axis.
-    Same shape as the old data but new length.
+        Same shape as the old data but new length.
     """
     inty = np.zeros_like(intx, dtype=float)
     if len(intx) == 0:
@@ -475,10 +474,11 @@ def linearize(datatop, binsize, linflag):
 
 def nonlinearize(datatop, num_compressed):
     """
-    Compress the data in a simple and nonlinear way.
+    Compress the data by averaging each group of neighboring points, leaving the spacing nonlinear.
+
     :param datatop: Data array (N x 2)
-    :param num_compressed:
-    :return:
+    :param num_compressed: Number of points to average together. 0 returns the data unchanged.
+    :return: Compressed data array
     """
     num_compressed = int(num_compressed)
     if num_compressed == 0:
@@ -789,7 +789,9 @@ def peakdetect_nonlinear(data, config=None, window=1, threshold=0):
     The mass and intensity of peaks meeting these criteria are output as a P x 2 array.
 
     :param data: Mass data array (N x 2) (mass intensity)
-    :param config: UniDecConfig object
+    :param config: UniDecConfig object. If given, it sets window and threshold.
+    :param window: Window used if config is None
+    :param threshold: Threshold used if config is None
     :return: Array of peaks positions and intensities (P x 2) (mass intensity)
     """
     if config is not None:

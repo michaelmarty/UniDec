@@ -20,6 +20,7 @@ import locale
 import unidec
 from unidec._version import __version__
 from unidec.modules import isodec_paths  # Every app opened from here uses the same IsoDec.
+from unidec.modules.gui_elements.help_menu import append_help_menu
 
 _text_locale = locale.setlocale(locale.LC_CTYPE)
 locale.setlocale(locale.LC_ALL, 'C')
@@ -32,12 +33,6 @@ class UniDecLauncher(object):
     """Show the window that opens each UniDec application."""
 
     def __init__(self, *args, **kwargs):
-        """
-        Initialize App
-        :param args:
-        :param kwargs:
-        :return: UniDecApp object
-        """
         self.wx_app = wx.App(redirect=False)
         self.init(*args, **kwargs)
 
@@ -108,6 +103,7 @@ class Lview(wx.Frame):
         about_item = file_menu.Append(wx.ID_ABOUT, "About")
         exit_item = file_menu.Append(wx.ID_EXIT, "Exit")
         menu_bar.Append(file_menu, "File")
+        append_help_menu(self, menu_bar)
         self.SetMenuBar(menu_bar)
         self.Bind(wx.EVT_MENU, self.on_run_tests, self.run_tests_item)
         self.Bind(wx.EVT_MENU, self.on_about, about_item)

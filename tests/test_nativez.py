@@ -89,7 +89,7 @@ class TestNativeZ(unittest.TestCase):
         with patch.object(self.module.MassFitter, "MassFitter") as fitter:
             fitter.return_value.perform_fit.return_value = (None, fits)
             dialog.fit(None)
-            fitter.return_value.perform_fit.assert_called_once_with("nonorm", "smallguess")
+            fitter.return_value.perform_fit.assert_called_once_with("smallguess")
             np.testing.assert_allclose(fitter.call_args.args[1][:, 0], [0, 1])
             self.assertEqual(rows.GetItem(0, 0).GetText(), "-0.25")
             self.assertAlmostEqual(dialog.zoffs[1].intensity, 3 / (0.5 * np.sqrt(2 * np.pi)))

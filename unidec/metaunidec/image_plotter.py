@@ -43,6 +43,11 @@ class ImagingWindow(wx.Frame):
 
     def init(self, data, config=None):
         """
+        Load the imaging data and build the menus and controls.
+
+        :param data: Data passed to self.init_data
+        :param config: UniDecConfig object. Default is None, which creates a new one.
+        :return: None
         """
         self.config = config
         if self.config is None:

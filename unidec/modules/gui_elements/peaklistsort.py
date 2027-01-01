@@ -24,6 +24,9 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
         """
         Initialize list_ctrl, bind events, and setup events to be broadcast back.
         :param parent: Parent of panel that will be created
+        :param meta: True for MetaUniDec and UniChrom, where the fourth column starts blank instead of "Area"
+        :param size: Size of the list in pixels
+        :param isodec: True for IsoDec, which uses its own column widths and mass format
         :return: None
         """
         wx.Panel.__init__(self, parent, -1, style=wx.WANTS_CHARS)
@@ -135,14 +138,11 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
     def add_data(self, pks, show="area", collab1="Mass (Da)", show2="height"):
         """
         Add data from a Peaks object to the list_ctrl
+
         :param pks: Peaks object
-        :param show: Keyword describing what to show in column 1
-
-        area = p.area
-        integral = p.integral
-        diff = p.diff
-
-        :param collab1: Column 1 label
+        :param show: What to show in column 3: "area", "integral", "diff", "avgcharge", "mscore", "dscore", or "zs"
+        :param collab1: Column 1 label. "Avg Mass" shows the average mass.
+        :param show2: What to show in column 2: "height", "apexvar1", or "avgvar1"
         :return: None
         """
         selected = {id(self._item_peak(row)) for row in range(self.list_ctrl.GetItemCount())
@@ -439,9 +439,7 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
 
     def on_popup_four(self, event=None):
         """
-        Gets the selected items and adds it self.selection2. Triggers EVT_CHARGE_STATE.
-        :param event:
-        :return:
+        Store the masses of the selected peaks in self.selection2 and trigger EVT_CHARGE_STATE.
         """
         # Label Charge State
         item = self.list_ctrl.GetFirstSelected()
@@ -456,9 +454,7 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
 
     def on_popup_ten(self, event=None):
         """
-        Gets the selected items and adds it self.selection2. Triggers EVT_MASSES.
-        :param event:
-        :return:
+        Store the masses of the selected peaks in self.selection2 and trigger EVT_MASSES.
         """
         # Label Masses
         item = self.list_ctrl.GetFirstSelected()
@@ -473,9 +469,7 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
 
     def on_popup_eleven(self, event=None):
         """
-        Gets the selected items and adds it self.selection2. Triggers EVT_MASSES.
-        :param event:
-        :return:
+        Store the masses of all peaks in self.selection2 and trigger EVT_MASSES.
         """
         self.selection2 = [p.mass for p in self.pks.peaks]
         newevent = wx.PyCommandEvent(self.EVT_MASSES._getEvtType(), self.GetId())
@@ -483,9 +477,7 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
 
     def on_popup_label_names_all(self, event=None):
         """
-        Gets the selected items and adds it self.selection2. Triggers EVT_NAMES.
-        :param event:
-        :return:
+        Store the masses of all peaks in self.selection2 and trigger EVT_NAMES.
         """
         self.selection2 = [p.mass for p in self.pks.peaks]
         newevent = wx.PyCommandEvent(self.EVT_NAMES._getEvtType(), self.GetId())
@@ -493,9 +485,7 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
 
     def on_popup_label_names_select(self, event=None):
         """
-        Gets the selected items and adds it self.selection2. Triggers EVT_NAMES.
-        :param event:
-        :return:
+        Store the masses of the selected peaks in self.selection2 and trigger EVT_NAMES.
         """
         # Label Masses
         item = self.list_ctrl.GetFirstSelected()
@@ -510,9 +500,7 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
 
     def on_popup_label_areas_all(self, event=None):
         """
-        Gets the selected items and adds it self.selection2. Triggers EVT_AREAS.
-        :param event:
-        :return:
+        Store the masses of all peaks in self.selection2 and trigger EVT_AREAS.
         """
         self.selection2 = [p.mass for p in self.pks.peaks]
         newevent = wx.PyCommandEvent(self.EVT_AREAS._getEvtType(), self.GetId())
@@ -520,9 +508,7 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
 
     def on_popup_label_areas_select(self, event=None):
         """
-        Gets the selected items and adds it self.selection2. Triggers EVT_AREAS.
-        :param event:
-        :return:
+        Store the masses of the selected peaks in self.selection2 and trigger EVT_AREAS.
         """
         # Label Masses
         item = self.list_ctrl.GetFirstSelected()
@@ -537,9 +523,7 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
 
     def on_popup_color_peaks(self, event=None):
         """
-        Gets the selected items and adds it self.selection2. Triggers EVT_COLOR_PEAKS.
-        :param event:
-        :return:
+        Store the masses of the selected peaks in self.selection2 and trigger EVT_COLOR_PEAKS.
         """
         # Label Masses
         item = self.list_ctrl.GetFirstSelected()
@@ -554,9 +538,7 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
 
     def on_popup_color_peaks_all(self, event=None):
         """
-        Gets the selected items and adds it self.selection2. Triggers EVT_COLOR_PEAKS.
-        :param event:
-        :return:
+        Store the masses of all peaks in self.selection2 and trigger EVT_COLOR_PEAKS.
         """
         self.selection2 = [p.mass for p in self.pks.peaks]
         newevent = wx.PyCommandEvent(self.EVT_COLOR_PEAKS._getEvtType(), self.GetId())
@@ -615,9 +597,7 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
 
     def on_popup_seven(self, event=None):
         """
-        Replaces the third and fourth columns with the FWHM and mean errors.
-        :param event:
-        :return:
+        Show the centroid, FWHM, and mean or replicate error of each peak in place of the mass, area, and name.
         """
         col = self.list_ctrl.GetColumn(3)
         col.SetText("FWHM")
@@ -647,9 +627,7 @@ class PeakListCtrlPanel(wx.Panel, listmix.ColumnSorterMixin):
 
     def on_popup_eight(self, event=None):
         """
-        Hides the error stuff brought up by on_popup_seven
-        :param event:
-        :return:
+        Restore the columns that were replaced by on_popup_seven.
         """
         col = self.list_ctrl.GetColumn(1)
         col.SetText("Mass")
@@ -755,11 +733,6 @@ class SelectMarker(MarkerDialog):
         self.show_markers(pks.textmarkers)
 
     def on_close(self, e):
-        """
-        Close the window.
-        :param e:  Event
-        :return: None
-        """
         id = e.GetId()
         marker = self.pks.markers[id]
         textmarker = self.pks.textmarkers[id]

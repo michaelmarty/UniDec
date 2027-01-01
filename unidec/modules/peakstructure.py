@@ -181,8 +181,9 @@ class Peaks:
     def add_peaks(self, parray, massbins=0, scores_included=False):
         """
         Create peak objects from an array
-        :param parray: N x 2 array containing (mass, height) of each peak.
+        :param parray: N x 2 array containing (mass, height) of each peak, or N x 3 with the DScore if scores_included is True.
         :param massbins: Describes the precision of the mass inputs by describing the bin size on the mass axis.
+        :param scores_included: Whether the third column of parray holds the DScores
         :return: None
         """
         for p in parray:

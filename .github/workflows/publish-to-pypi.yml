@@ -395,6 +395,8 @@ jobs:
       - name: Build Windows ARM64 wheel
         run: |
           rm -rf build
+          # Only the x64 build uses these Intel libraries.
+          rm unidec/bin/libiomp5md.dll unidec/bin/libmmd.dll unidec/bin/svml_dispmd.dll
           cp native-artifacts/windows-arm64/* unidec/bin/
           python -m build --wheel --outdir dist-arm64
           python -m wheel tags --platform-tag win_arm64 --remove dist-arm64/*.whl
@@ -455,6 +457,9 @@ jobs:
                   packaged = archive.read(f'unidec/bin/{name}')
                   if packaged != source:
                       raise RuntimeError(f'Windows ARM64 wheel has a stale native binary: {name}')
+              for name in ('libiomp5md.dll', 'libmmd.dll', 'svml_dispmd.dll'):
+                  if f'unidec/bin/{name}' in archive.namelist():
+                      raise RuntimeError(f'Windows ARM64 wheel contains an Intel x64 library: {name}')
           with zipfile.ZipFile(macos_arm_wheel) as archive:
               names = set(archive.namelist())
               if 'unidec/bin/libunideclib.dylib' not in names:
@@ -831,7 +836,7 @@ jobs:
             found && heading ~ /^v\.? ?[0-9]/ { exit }
             found { print }
             END { if (!found) exit 1 }
-          ' readme.md > release-notes.md
+          ' CHANGELOG.md > release-notes.md
           test -s release-notes.md
 
       - name: Create GitHub release

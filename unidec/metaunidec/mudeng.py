@@ -537,10 +537,21 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
     def import_mzml(self, paths, timestep=1.0, scanstep=None, starttp=None, endtp=None, name=None,
                     startscan=None, endscan=None):
         """
-        Tested
-        :param paths:
-        :param timestep:
-        :return:
+        Convert mzML or Thermo Raw files to HDF5 files.
+
+        By default, each file becomes its own HDF5 file with one spectrum per time or scan step, and files that fail are
+        reported and skipped. If starttp or startscan is set, that one window is taken from each file, and all files are
+        combined into a single HDF5 file. The path of the last file written is stored in self.outpath.
+
+        :param paths: List of file paths
+        :param timestep: Time step in minutes
+        :param scanstep: Number of scans to combine. If set, it is used in place of timestep.
+        :param starttp: Start of the time window in minutes
+        :param endtp: End of the time window in minutes
+        :param name: Name of the combined HDF5 file
+        :param startscan: First scan of the scan window
+        :param endscan: End of the scan window
+        :return: None
         """
         errors = []
         self.outpath = None
@@ -564,12 +575,14 @@ class MetaUniDec(unidec_enginebase.UniDecEngine):
     def should_import_dia_ptcr(self, path):
         return self.dia_ptcr_enabled and dia_ptcr.is_dia_ptcr(path)
 
-    def parse_file(self, p, timestep=None, scanstep=None, timepoint=None):
+    def parse_file(self, p, timestep=None, scanstep=None):
         """
-        Tested
-        :param p:
-        :param timestep:
-        :return:
+        Convert one mzML or Thermo Raw file to an HDF5 file. DIA-PTCR files are detected and use their own conversion.
+
+        :param p: Path of the file
+        :param timestep: Time step in minutes, used if scanstep is None
+        :param scanstep: Number of scans to combine
+        :return: Path of the HDF5 file
         """
         dirname = os.path.dirname(p)
         filename = os.path.basename(p)

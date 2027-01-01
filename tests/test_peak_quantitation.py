@@ -349,14 +349,15 @@ class TestFwhmAndFitting(unittest.TestCase):
                 np.testing.assert_allclose(parameters, expected_rows, atol=1e-5)
                 np.testing.assert_allclose(fit_data, y, atol=1e-6)
 
-    def test_mass_model_scales_peak_height_and_preserves_zero_model(self):
+    def test_mass_model_uses_the_peak_area_and_preserves_zero_model(self):
         data = np.array([[-1.0, 1.0], [0.0, 8.0], [1.0, 1.0]])
         peak = np.array([[0.0, 2.0, 1.0]])
-        scaled = MassFitter.make_mass_list(data, peak, 0, peak, "nonorm")
-        np.testing.assert_allclose(scaled, [4.0, 8.0, 4.0])
+        height = np.sqrt(np.log(2.0) / np.pi)  # Unit-area Gaussian with a FWHM of 2
+        model = MassFitter.make_mass_list(data, peak, 0, peak)
+        np.testing.assert_allclose(model, [height / 2, height, height / 2])
 
         zero_area = np.array([[0.0, 2.0, 0.0]])
-        zero_model = MassFitter.make_mass_list(data, zero_area, 0, peak, "nonorm")
+        zero_model = MassFitter.make_mass_list(data, zero_area, 0, peak)
         np.testing.assert_array_equal(zero_model, [0.0, 0.0, 0.0])
 
     def test_mass_model_penalizes_negative_area(self):

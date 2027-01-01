@@ -184,7 +184,7 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             i += 1
 
         self.subtypectl = add_dropdown_control(
-            self.controls, panel1b, "subtype", choices=self.backgroundchoices, show_tooltip=False
+            self.controls, panel1b, "subtype", choices=self.backgroundchoices
         )
         self.subtypectl.Bind(wx.EVT_MOUSEWHEEL, self.on_mousewheel)
         self.ctlbuff = add_numeric_control(self.controls, panel1b, "subbuff", size1)
@@ -724,8 +724,8 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
             ("ctlpressure", "pressure", "Pressure (Torr): ", None),
             ("ctltemp", "temp", "Temperature (\u00B0C): ", None),
             ("ctlgasmass", "gasmass", "Gas Mass (Da): ", "Mass of gas in drift cell.\nDefault is for Helium."),
-            ("ctlto", "tnaught", "Dead Time (t\u2080 in ms): ", "Set Drift Cell Length in meters."),
-            ("ctldriftlength", "driftlength", "Drift Cell Length (m)\nor Beta (Agilent)", ""),
+            ("ctlto", "tnaught", "Dead Time (t\u2080 in ms): ", None),
+            ("ctldriftlength", "driftlength", "Drift Cell Length (m)\nor Beta (Agilent)", None),
         )
         wave_fields = (
             ("ctltcal1", "tcal1", "Calibration Parameter 1: ", None),
@@ -913,11 +913,17 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         self.rununidec.SetToolTip(wx.ToolTip("Write Configuration File, Run UniDec, and Plot Results. (Ctrl+R)"))
         self.dataprepbutton.SetToolTip(
             wx.ToolTip("Subtract, linearize, smooth, threshold, and write data to file. (Ctrl+D)"))
+        self.ctlbackcheck.SetToolTip(wx.ToolTip(
+            "Subtract a curved background with a width of 100.\nA filled box means custom background settings are in use."))
+        self.ctlmanualassign.SetToolTip(wx.ToolTip("Use manual assignments. See Tools>Manual Assignment"))
+        self.ctlsmashflag.SetToolTip(wx.ToolTip("Remove Noise Peaks. See Tools>Select Noise Peaks"))
+        self.ctlnegmode.SetToolTip(
+            "Use negative ion mode. This makes the adduct mass negative.")
         if self.config.imflag == 0:
             # self.ctlisotopemode.SetToolTip(wx.ToolTip(
             #     "Use isotopic distributions in deconvolution.\nOutput either monoisotopic or average masses"))
-            self.ctlmanualassign.SetToolTip(wx.ToolTip("Use manual assignments. See Tools>Manual Assignment"))
-            self.ctlsmashflag.SetToolTip(wx.ToolTip("Remove Noise Peaks. See Tools>Select Noise Peaks"))
+            self.doubledecflag.SetToolTip(wx.ToolTip(
+                "Deconvolve the mass distribution with the kernel file after the charge deconvolution."))
             self.ctlpselect.SetToolTip(wx.ToolTip(
                 "Select whether to smooth nearby data points to have similar charge assignments"))
             self.ctlbselect.SetToolTip(wx.ToolTip(
@@ -931,6 +937,8 @@ class main_controls(wx.Panel):  # scrolled.ScrolledPanel):
         self.ppbutton.SetToolTip(wx.ToolTip("Pick Peaks (Ctrl+P)"))
         self.autobutton.SetToolTip(wx.ToolTip("Process Data, Run UniDec, Pick Peaks (Ctrl+E)"))
         if self.config.imflag == 1:
+            self.ctlconvertflag.SetToolTip(wx.ToolTip(
+                "Bin the m/z axis at the Bin Every value when converting a raw file.\nUncheck to convert at full resolution."))
             self.cubeplotbutton.SetToolTip(wx.ToolTip("Plot the cubes!"))
             self.ctltwave.SetToolTip(wx.ToolTip("Change between Linear Cell and Travelling Wave"))
         self.ctlmsmoothcheck.SetToolTip(

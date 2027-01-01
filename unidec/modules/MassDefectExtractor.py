@@ -378,11 +378,6 @@ class MassDefectExtractorWindow(wx.Frame):
             self.masslistbox.populate(importmass)
 
     def on_clear_masslist(self, e):
-        """
-        Clears the mass list.
-        :param e: Unused event
-        :return: None
-        """
         self.masslistbox.clear()
 
     def on_add_mass(self, e):
@@ -394,11 +389,6 @@ class MassDefectExtractorWindow(wx.Frame):
         self.masslistbox.add_line()
 
     def on_close(self, e):
-        """
-        Close the window.
-        :param e: Unused event
-        :return: None
-        """
         self.Destroy()
         # self.MakeModal(False)
 

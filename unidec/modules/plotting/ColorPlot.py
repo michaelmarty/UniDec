@@ -19,12 +19,6 @@ class ColorPlot2D(PlottingWindowBase):
     """
 
     def __init__(self, *args, **kwargs):
-        """
-        Initialize by inheriting from Plotting Window and setting the axes dimensions.
-        :param args:
-        :param kwargs:
-        :return: ColorPlot2D object
-        """
         PlottingWindowBase.__init__(self, *args, **kwargs)
         self._axes = [0.1, 0.1, 0.64, 0.8]
         self.is2d = True

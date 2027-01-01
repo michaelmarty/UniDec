@@ -668,10 +668,8 @@ class SpreadsheetPanel:
 
 
 class SpreadsheetFrame(wx.Frame):
-    """"""
 
     def __init__(self, nrows, ncolumns, title=""):
-        """Constructor"""
         wx.Frame.__init__(self, parent=None, title=title)
         panel = wx.Panel(self)
 

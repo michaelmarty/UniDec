@@ -7,6 +7,7 @@ from unidec.metaunidec.meta_import_wizard import meta_data_importer, meta_import
 from unidec.modules.gui_elements.import_wizard import ImportWizardFrame
 from unidec.modules.isolated_packages import FileDialogs
 from unidec.ImportWizard import ImportWizard as IW
+from unidec.modules.gui_elements.help_menu import append_help_menu
 
 
 class ImportWizard(ImportWizardFrame):
@@ -41,6 +42,7 @@ class ImportWizard(ImportWizardFrame):
         self.file_set.AppendSeparator()
         self.file_set.Append(wx.ID_CLOSE, 'Close')
         menubar.Append(self.file_set, '&File')
+        append_help_menu(self, menubar)
         self.SetMenuBar(menubar)
         self.Bind(wx.EVT_MENU, self.import_file, id=wx.ID_OPEN)
         self.Bind(wx.EVT_MENU, self.export_file, id=wx.ID_SAVE)

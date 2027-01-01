@@ -125,10 +125,11 @@ class HTEng:
     def setup_ht(self, cycleindex=None, seq=None):
         """
         Sets up the HT kernel for deconvolution. This is a binary sequence that is convolved with the data to
-        deconvolve the data. The sequence is defined by the htseq variable. The timepad and timeshift variables
+        deconvolve the data. The sequence is defined by the config.htseq variable. The timepad and timeshift variables
         shift the sequence in time. The config.HTksmooth variable smooths the kernel to reduce ringing.
         :param cycleindex: The length of a cycle in number of scans.
-        If not specified, default is the full number of scans divided by the number of cycles.
+            If not specified, default is the full number of scans divided by the number of cycles.
+        :param seq: Binary sequence as a string. Default is None, which uses the sequence for config.htbit.
         :return: None
         """
         if seq is None:
@@ -244,9 +245,10 @@ class HTEng:
         """
         Overarching function to demultiplex data. Calls each demultiplexing type based on config parameter
         :param data: 1D array of data to be deconvolved. Should be same dimension as self.htkernel if HT mode.
-        :param mode: Type of demultiplexing. Default is HT.
-        :param kwargs: Additional keyword arguments.
-        :return: Demultiplexed data. Same length as input.
+        :param mode: Type of demultiplexing. Default is None, which uses config.demultiplexmode.
+        :param kwargs: Additional keywords passed to the demultiplexing function.
+        :param chop: Whether to trim the output
+        :return: Demultiplexed data, input data after processing
         """
         if mode is None:
             mode = self.config.demultiplexmode
@@ -334,8 +336,8 @@ class HTEng:
         Deconvolve the data using the HT kernel. Need to call setup_ht first.
         :param data: 1D array of data to be deconvolved. Should be same dimension as self.htkernel.
         :param kwargs: Keyword arguments. Currently supports "normalize" which normalizes the output to the maximum
-        value. Also supports "gsmooth" which smooths the data with a Gaussian filter before deconvolution.
-        Also supports "sgsmooth" which smooths the data with a Savitzky-Golay filter before deconvolution.
+            value. Also supports "gsmooth" which smooths the data with a Gaussian filter before deconvolution.
+            Also supports "sgsmooth" which smooths the data with a Savitzky-Golay filter before deconvolution.
         :return: Demultiplexed data. Same length as input.
         """
         # Whether to smooth the data before deconvolution
@@ -414,9 +416,10 @@ class HTEng:
 
     def setup_ft(self, FTstart=None, FTend=None, nzp=None):
         """
-        Set up the Fourier Transform Deconvolution. Sets self.decontime with drift time axis.
-        :param FTstart: Starting frequence (hz)
-        :param FTend: Ending frequence (hz)
+        Set up the Fourier Transform Deconvolution. Sets self.decontime with the drift time axis in ms.
+        :param FTstart: Starting frequency (hz)
+        :param FTend: Ending frequency (hz)
+        :param nzp: Zero padding factor. Default is None, which uses config.HTtimepad.
         :return: None
         """
         if FTstart is None:
@@ -462,7 +465,8 @@ class HTEng:
         :param aFT: Whether to use Absorption FT mode
         :param normalize: Whether to normalize the output to the maximum value
         :param nzp: Zero padding factor
-        :return: 1D array of demultiplexed data. Same length as input.
+        :param keepcomplex: Whether to return the complex result instead of a real one
+        :return: 1D array of demultiplexed data, input data after processing
         """
         if np.amax(data) == 0:
             return np.zeros(len(self.decontime), dtype=complex if keepcomplex else float), data
@@ -959,8 +963,9 @@ class UniChromCDEng(HTEng, UniDecCD):
     def histogramLC(self, x=None, y=None, w=None):
         """
         Histogram function used for LC-CD-MS data.
-        :param x: x-axis (m/z)
-        :param y: y-axis (charge)
+        :param x: x-axis (m/z). Default is the m/z values in self.farray.
+        :param y: y-axis (charge). Default is self.zarray.
+        :param w: Weights, used only if config.CDiitflag is set. Default is the injection times in self.farray.
         :return: Histogram array
         """
         # X is m/z
@@ -1172,8 +1177,11 @@ class UniChromCDEng(HTEng, UniDecCD):
     def get_swoop_eic(self, sarray, mode="h", **kwargs):
         """
         Extract an EIC based on the Swoop selection.
+
         :param sarray: Swoop array, m/z mid, z mid, z spread (vertical), z width (horizontal)
         :param kwargs: Keywords to be passed down to create_chrom
+        :param mode: "h" to extract from the histogram stack or "f" to extract from the ion list.
+            "f" is always used if there is no histogram stack.
         :return: Data Object
         """
         if self.fullhstack is None:
@@ -1435,7 +1443,8 @@ class UniChromCDEng(HTEng, UniDecCD):
         """
         Transforms a histogram stack from m/z to mass
         :param array: Histogram stack. Shape is time vs. charge vs. m/z.
-        :return: Transformed array
+        :param dtype: Data type of the output
+        :return: Mass array (time vs. mass), mass stack (time vs. mass vs. charge)
         """
         mlen = len(self.massaxis)
         zlen = len(self.ztab)
@@ -1583,9 +1592,10 @@ class UniChromCDEng(HTEng, UniDecCD):
 
     def transform_dt_ccs_array(self, array, keepcomplex=True):
         """
-        Transforms a histogram stack from drift time to CCS
+        Transforms a histogram stack from drift time to CCS. Sets self.ccsaxis.
         :param array: Histogram Mass stack. Shape is time vs. mass vs. charge.
-        :return: Transformed array
+        :param keepcomplex: If False, uses the magnitude of complex data
+        :return: Transformed array. Shape is CCS vs. mass vs. charge.
         """
         # Create dt, mass, and z arrays in 3D
         dt3d, mass3d, ztab3d = np.meshgrid(self.decontime, self.massaxis, self.ztab, indexing='ij')

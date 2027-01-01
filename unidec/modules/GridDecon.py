@@ -196,7 +196,6 @@ class GridDeconWindow(wx.Frame):
     def getfromgui(self):
         """
         Extract parameters from GUI to self.params
-        :return:
         """
         try:
             self.params[0] = float(self.ctlm0.GetValue())
@@ -262,9 +261,7 @@ class GridDeconWindow(wx.Frame):
 
     def on_close(self, e=None):
         """
-        Close the window. Return self.config.discreteplot to its original value.
-        :param e:
-        :return:
+        Close the window and restore self.config.discreteplot to its original value.
         """
         print("Closing")
         self.config.discreteplot = self.storediscrete

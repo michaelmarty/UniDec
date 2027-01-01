@@ -177,11 +177,6 @@ class SelectMarker(MarkerDialog):
         return self.show_markers(mdkeys)
 
     def on_close(self, e):
-        """
-        Close the window.
-        :param e:  Event
-        :return: None
-        """
         id = e.GetId()
         self.textmarker = self.mdkeys[id]
         self.EndModal(wx.ID_OK)

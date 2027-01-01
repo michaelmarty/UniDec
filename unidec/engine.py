@@ -347,7 +347,7 @@ class UniDec(UniDecEngine):
         Resolve a vendor directory for conventional MS import.
         :param dirname: .raw directory name
         :param inflag: If True, it will put the output .txt file inside the existing .raw directory. If False, it will
-        put the file in the same directory that contains the .raw directory
+            put the file in the same directory that contains the .raw directory
         :param binsize: Retained for API compatibility; unused for conventional MS.
         :return: self.config.filename, self.config.dirname (name and location of created file)
         """
@@ -730,7 +730,7 @@ class UniDec(UniDecEngine):
         """
         Run Kendrick analysis on peaks (self.pks object)
         :param kmass: Kendrick mass. Default is prior kendrick mass if it exists and is >0.
-        Otherwise, default is oligomer mass (self.config.molig)
+            Otherwise, default is oligomer mass (self.config.molig)
         :param centermode: Set range for normalization 1=(0,1),0=(-0.5,0.5)
         :return: Array of [mass,defect] for each peak in self.pks.
         """
@@ -813,7 +813,7 @@ class UniDec(UniDecEngine):
         individual charge state. Otherwise, this is ignored.
         :param ztab: List of charge states (default = None)
         :return: zarea: P x Z array where P is the number of peaks and Z is the number of charge states.
-        Each value of the array is the integral of peak P at charge state Z.
+            Each value of the array is the integral of peak P at charge state Z.
         """
         bounds = self.config.resolved_integration_bounds()
         zarea = []
@@ -964,7 +964,7 @@ class UniDec(UniDecEngine):
         :return: self.massfitdat, self.massfit (fit to data, fit parameters)
         """
         self.massfitdat, self.massfit = MassFitter.MassFitter(self.data.massdat, self.peakparams,
-                                                              self.config.psfun).perform_fit("nonorm", "sort")
+                                                              self.config.psfun).perform_fit("sort")
         return self.massfitdat, self.massfit
 
     def get_charge_peaks(self):
@@ -1613,9 +1613,11 @@ class UniDec(UniDecEngine):
 
     def remove_isodists(self, data=None, dropzeros=False):
         """
-        Remove isotopic distributions from the data.
-        :param data: data to remove isotopic distributions from, if None, self.data.data2 is used
-        :return: None
+        Find isotope distributions with IsoDec and remove them from the data. The input data are not changed.
+
+        :param data: Data to remove isotope distributions from. Default is None, which uses self.data.data2.
+        :param dropzeros: Whether to remove the zeros left in the middle of the data
+        :return: Data without the isotope distributions, isotope distributions that were removed
         """
         # st = time.perf_counter()
         if data is None:

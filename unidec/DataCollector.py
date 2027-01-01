@@ -20,6 +20,7 @@ from unidec.modules.gui_elements.list_controls import (
 import h5py
 from unidec.modules.hdf5_tools import get_dataset, replace_dataset
 from unidec.modules.isolated_packages.MD_Fitter import MD_Fitter
+from unidec.modules.gui_elements.help_menu import append_help_menu
 
 __author__ = 'michael.marty'
 
@@ -293,6 +294,7 @@ class DataCollector(wx.Frame):
         self.menuBar.Append(self.filemenu, "&File")
         self.menuBar.Append(self.toolsmenu, "Tools")
         self.menuBar.Append(self.experimentalmenu, "Experimental")
+        append_help_menu(self, self.menuBar)
         self.SetMenuBar(self.menuBar)
 
         self.panel = wx.Panel(self)

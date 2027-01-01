@@ -121,13 +121,15 @@ def ldis_fit(x, s, m, a, b):
 
 def splitdis(x, mid, fwhm, a=1, norm_area=False):
     """
-    Split Gaussain/Lorentzian function normalized to a max of 1.
+    Split Gaussian/Lorentzian function normalized to a max of 1.
 
     Gaussian < mid. Lorentzian > mid.
 
     :param mid: Mid point (point of peak intensity)
     :param x: x value or values
     :param fwhm: Full Width at Half Max
+    :param a: Amplitude
+    :param norm_area: Whether to normalize to the area instead of the maximum
     :return: Split Gaussian/Lorentzian distribution at x value
     """
     sig2 = fwhm / (2 * np.sqrt(2 * np.log(2)))
@@ -287,7 +289,16 @@ def psfit(x, s, m, a=1, b=0, psfun=0):
 
 def voigt_fit(xvals, yvals, mguess=0, sguess=0.1, gguess=0, aguess=0, bguess=0):
     """
+    Fit a Voigt peak with a constant background to the data.
 
+    :param xvals: x values
+    :param yvals: y values
+    :param mguess: Guess for the midpoint
+    :param sguess: Guess for the Gaussian width, sigma
+    :param gguess: Guess for the Lorentzian width, gamma
+    :param aguess: Guess for the amplitude
+    :param bguess: Guess for the background
+    :return: Best fit parameters, standard errors of the parameters, fitted y values
     """
     guess = [mguess, sguess, gguess, aguess, bguess]
     # noinspection PyTupleAssignmentBalance

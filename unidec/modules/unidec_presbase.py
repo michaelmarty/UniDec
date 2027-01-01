@@ -308,7 +308,6 @@ class UniDecPres(object):
         """
         Resets UniDecConfig to default and then loads to self.view.
         :param e: unused space for event
-        :return:
         """
         self.eng.reset_config()
         self.import_config(None)
@@ -360,6 +359,8 @@ class UniDecPres(object):
         If possible, will plot full isolated spectra.
         :param e: unused event
         :param plot: Plot object. Default is None, which will set plot to self.view.plot4
+        :param data: Processed data. Default is self.eng.data.data2.
+        :param pks: Peaks object. Default is self.eng.pks.
         :return: None
         """
         if plot is None:
@@ -492,6 +493,10 @@ class UniDecPres(object):
         Triggered by right click "plot charge states" on self.view.peakpanel.
         Plots a line with text listing the charge states of a specific peak.
         :param e: unused event
+        :param mass: Mass of the peak. Default is None, which uses the first mass selected in the peak panel.
+        :param plot: Plot to label. Default is self.view.plot4.
+        :param peakpanel: Panel with the selected peak. Default is self.view.peakpanel.
+        :param data: Processed data, used for the label heights. Default is self.eng.data.data2.
         :return: None
         """
         if plot is None:
@@ -527,8 +532,10 @@ class UniDecPres(object):
         """
         Triggered by right click "Display Differences" on self.view.peakpanel.
         Plots a line with text listing the difference between each mass and a specific peak.
-        Updates the peakpanel to show the differences.
         :param e: unused event
+        :param pks: Peaks object. Default is self.eng.pks.
+        :param plot: Plot to label. Default is self.view.plot2.
+        :param massdat: Mass distribution, used for the label heights. Default is self.eng.data.massdat.
         :return: None
         """
 
@@ -558,9 +565,12 @@ class UniDecPres(object):
     def on_label_masses(self, e=None, peakpanel=None, pks=None, plot=None, dataobj=None):
         """
         Triggered by right click "Label Masses" on self.view.peakpanel.
-        Plots a line with text listing the mass of each specific peak.
-        Updates the peakpanel to show the masses.
+        Plots a line with text listing the mass of each selected peak.
         :param e: unused event
+        :param peakpanel: Panel with the selected peaks. Default is self.view.peakpanel.
+        :param pks: Peaks object. Default is self.eng.pks.
+        :param plot: Plot to label. Default is self.view.plot2.
+        :param dataobj: Data object, used for the label heights. Default is self.eng.data.
         :return: None
         """
         if peakpanel is None:
@@ -591,10 +601,13 @@ class UniDecPres(object):
 
     def on_label_integral(self, e=None, peakpanel=None, pks=None, plot=None, dataobj=None):
         """
-        Triggered by right click "Label Masses" on self.view.peakpanel.
-        Plots a line with text listing the mass of each specific peak.
-        Updates the peakpanel to show the masses.
+        Label the selected peaks, or all peaks if none are selected, with their integrals.
+        Uses the peak heights if the integration fails.
         :param e: unused event
+        :param peakpanel: Panel with the selected peaks. Default is self.view.peakpanel.
+        :param pks: Peaks object. Default is self.eng.pks.
+        :param plot: Plot to label. Default is self.view.plot2.
+        :param dataobj: Data object, used for the label heights. Default is self.eng.data.
         :return: None
         """
 
@@ -640,10 +653,12 @@ class UniDecPres(object):
 
     def on_label_names(self, e=None, peakpanel=None, pks=None, plot=None, dataobj=None):
         """
-        Triggered by right click "Label Masses" on self.view.peakpanel.
-        Plots a line with text listing the mass of each specific peak.
-        Updates the peakpanel to show the masses.
+        Label the selected peaks, or all peaks if none are selected, with their names.
         :param e: unused event
+        :param peakpanel: Panel with the selected peaks. Default is self.view.peakpanel.
+        :param pks: Peaks object. Default is self.eng.pks.
+        :param plot: Plot to label. Default is self.view.plot2.
+        :param dataobj: Data object, used for the label heights. Default is self.eng.data.
         :return: None
         """
 
@@ -739,9 +754,6 @@ class UniDecPres(object):
         Opens masstools window but doesn't make it visible.
         Matches results to any combination of oligomers.
         Hits ok and plots results.
-
-        :param e:
-        :return:
         """
         # TODO: Rewrite this so that it doesn't need to fake open the window
         self.on_mass_tools(0, show=False)

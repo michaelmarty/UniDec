@@ -198,13 +198,33 @@ def auto_peak_width(datatop, psfun=None, singlepeak=False):
 
 def data_extract(data, x, extract_method, window=None, **kwargs):
     """
+    Extract a single value from the data at or around x.
+
     Assumes a sorted, finite array in data[:,0]. Non-finite inputs raise
     ``ValueError`` before extraction begins.
-    :param data:
-    :param x:
-    :param extract_method:
-    :param window:
-    :return:
+
+    The extraction methods are:
+
+    - 0: Intensity at the nearest data point
+    - 1: Local maximum intensity
+    - 2: Area
+    - 3: Center of mass
+    - 4: Position of the local maximum
+    - 5: Center of mass of data above 50% of the maximum
+    - 6: Center of mass of data above 10% of the maximum
+    - 7: Center of mass with squared intensities
+    - 8: Center of mass with cubed intensities
+    - 9: Center of mass with squared intensities above 50% of the maximum
+    - 10: Center of mass with cubed intensities above 50% of the maximum
+    - 11: Area estimated from the height and width of the fitted peak shape
+    - 12: Area of data above 10% of the maximum
+
+    :param data: Data array (N x 2)
+    :param x: Position to extract
+    :param extract_method: Integer code for the extraction method
+    :param window: Half width of the range around x. Default is None, which uses the whole data range for most methods.
+    :param kwargs: Additional keywords for simple_extract, such as zero_edge
+    :return: Extracted value. 0 if the method is not recognized.
     """
     if not np.all(np.isfinite(data)):
         raise ValueError("Extraction data must contain only finite values")

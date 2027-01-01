@@ -99,8 +99,10 @@ def get_zrange(params):
 
 def get_mzrange(params, padding=1000, **kwargs):
     """
-    From paramaters defining mass spectrum, pick a reasonable m/z range.
+    From parameters defining mass spectrum, pick a reasonable m/z range.
     :param params: P x 5 array of parameters [mass, mass fwhm, z avg, z std dev, intensity]
+    :param padding: m/z to add on each side of the range
+    :param kwargs: Not used
     :return: m/z range [min m/z , max m/z]
     """
     zrange = get_zrange(params)

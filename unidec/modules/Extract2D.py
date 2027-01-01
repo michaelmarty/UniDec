@@ -202,7 +202,8 @@ class Extract2DPlot(wx.Frame):
     def getfromgui(self):
         """
         Extract parameters from GUI to self.params
-        :return:
+
+        :return: True if all of the values are valid, False if not
         """
         try:
             masses = [float(control.GetValue()) for control in (self.ctlm0, self.ctlm1, self.ctlm2)]
@@ -320,9 +321,8 @@ class Extract2DPlot(wx.Frame):
 
     def makeplottotal(self):
         """
-        Make the 2D and 1D plots for the sum of all arrays in data_list. Write outputs to _grid_2D_extract.txt and
-        _total_2D_extract.txt.
-        :return:
+        Make the 2D and 1D plots for the sum of all arrays in data_list. Write outputs to _grid_2D_Extract.txt and
+        _total_2D_Extract.txt.
         """
         grid = np.sum(self.igrid, axis=0)
         dat = grid_to_triplets(self.m1grid, self.m2grid, grid)
@@ -390,9 +390,7 @@ class Extract2DPlot(wx.Frame):
 
     def on_close(self, e=None):
         """
-        Close the window. Return self.config.discreteplot to its original value.
-        :param e:
-        :return:
+        Close the window and restore self.config.discreteplot to its original value.
         """
         print("Closing")
         self.config.discreteplot = self.storediscrete
@@ -400,9 +398,8 @@ class Extract2DPlot(wx.Frame):
 
     def on_back(self, e=None):
         """
-        PLot the extraction from the previous array in data_list.
+        Plot the extraction from the previous array in data_list.
         :param e: Unused event
-        :return:
         """
         self.move(-1)
 

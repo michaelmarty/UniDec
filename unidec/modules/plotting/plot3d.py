@@ -13,12 +13,6 @@ class CubePlot(PlottingWindowBase):
     Plotting class for cube plots. Performs isometric projections of three 2D plots onto three faces of a cube.
     """
     def __init__(self, *args, **kwargs):
-        """
-        Initialize the plotting window. Specify axes. Specify that the plot does not have normal tick marks to repaint.
-        :param args:
-        :param kwargs:
-        :return: CubePlot Object
-        """
         PlottingWindowBase.__init__(self, *args, **kwargs)
         self._axes = [0.01, 0.01, 0.99, 0.99]
         self.normaltickes = False

@@ -103,7 +103,7 @@ coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name=outputdir)
 destination = Path(DISTPATH) / outputdir
 # Frozen pymzML looks beside the executable instead of inside its package.
 shutil.copytree(pymzml_dir / "obo", destination / "obo", dirs_exist_ok=True)
-for name in ("readme.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "installer.bat"):
+for name in ("readme.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "installer.bat"):
     shutil.copy2(root / name, destination / name)
 shutil.copytree(root / "third-party-licenses", destination / "third-party-licenses", dirs_exist_ok=True)
 
